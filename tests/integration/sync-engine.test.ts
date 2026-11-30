@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
 
-import { saveConfig, setSyncDirOverride } from '../../src/config/config.js';
+import { loadConfig, saveConfig, setSyncDirOverride } from '../../src/config/config.js';
 import { loadManifestHistory, loadServerManifest, saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
 import { loadReceiverBackup, saveReceiverBackup } from '../../src/core/server.js';
 import { pullFromServer, pullFromServers, pushToServers, syncServer, syncServers } from '../../src/core/sync_engine.js';
@@ -191,7 +191,18 @@ describe('sync engine orchestration', () => {
 
     const configCall = runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
     expect(JSON.parse(configCall?.stdin ?? 'null')).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'] } });
-    await expect(loadReceiverBackup(homeDir, 'alpha')).resolves.toMatchObject({ links: { demo: [], keep: ['*'] } });
+    await expect(loadReceiverBackup(homeDir, 'alpha')).resolves.toMatchObject({ default_unlisted_links: 'all', links: { demo: [] } });
+
+    const later = join(homeDir, '.syncskill', 'skills', 'later');
+    await mkdir(later, { recursive: true });
+    await writeFile(join(later, 'SKILL.md'), '# later', 'utf8');
+    const config = await loadConfig(homeDir);
+    (config.servers.alpha as { skills: { include: string[] } }).skills.include.push('later');
+    await saveConfig(config, homeDir);
+    const next = createRuntime({ remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} }) });
+    await pushToServers(homeDir, ['alpha'], { runtime: next, now: '2026-05-01T02:00:00.000Z' });
+    const nextConfig = next.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
+    expect(JSON.parse(nextConfig?.stdin ?? 'null')).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'], later: ['*'] } });
   });
 
   it('pushes using the migrated server agents path map', async () => {

@@ -13,6 +13,7 @@ export interface ReceiverBackup {
   updated_at: string;
   remote_agents: Record<string, string>;
   links: Record<string, string[]>;
+  default_unlisted_links?: 'all';
 }
 
 type ReceiverBackupSection = 'remote_agents' | 'links';
@@ -175,6 +176,7 @@ export function mergeRefreshedReceiverBackup(
   const backup: ReceiverBackup = previous === null
     ? createEmptyReceiverBackup(server.name)
     : {
+        ...previous,
         version: 1,
         server: previous.server,
         updated_at: previous.updated_at,
@@ -277,7 +279,8 @@ function validateReceiverBackup(server: string, value: unknown): ReceiverBackup 
     server: typeof value.server === 'string' ? value.server : server,
     updated_at: typeof value.updated_at === 'string' ? value.updated_at : EMPTY_BACKUP_UPDATED_AT,
     remote_agents: normalizeStringRecord(value.remote_agents),
-    links: normalizeLinks(value.links)
+    links: normalizeLinks(value.links),
+    ...(value.default_unlisted_links === 'all' ? { default_unlisted_links: 'all' as const } : {})
   };
 }
 

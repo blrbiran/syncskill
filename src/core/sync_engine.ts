@@ -534,7 +534,8 @@ async function pushToServer(
         receiverBackup,
         config.links,
         getIncludedServerSkills(config, serverName),
-        options.now ?? new Date().toISOString()
+        options.now ?? new Date().toISOString(),
+        receiverBackup.default_unlisted_links === 'all'
       );
       if (mergedBackup !== receiverBackup) {
         // Tester #474: a dry run uses the merged links in memory and writes nothing locally.
@@ -554,16 +555,17 @@ async function pushToServer(
       if (seededBackup !== initialBackup) {
         // Only empty targets activated the matrix: retain the receiver's previous default for other skills.
         if (Object.values(seededBackup.links).every((targets) => targets.length === 0)) {
-          const defaults = Object.fromEntries(Object.keys(updated.manifest.skills)
-            .filter((skill) => !Object.hasOwn(seededBackup.links, skill))
-            .map((skill) => [skill, ['*']]));
-          seededBackup.links = { ...defaults, ...seededBackup.links };
+          seededBackup.default_unlisted_links = 'all';
         }
         if (options.dryRun !== true) await saveReceiverBackup(homeDir, seededBackup);
         receiverBackup = seededBackup;
       }
     }
     const receiverConfig = buildReceiverConfigPayload(server, receiverBackup);
+    if (receiverBackup?.default_unlisted_links === 'all') {
+      const defaults = Object.fromEntries(Object.keys(updated.manifest.skills).map((skill) => [skill, ['*']]));
+      receiverConfig.links = { ...defaults, ...receiverBackup.links };
+    }
     if (updated.remoteUnknown) includeWarnings.push({ code: 'remote-state-unknown', detail: `no syncskill receiver on ${serverName}; a dry run does not install one` });
     let manifest = applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt);
 
