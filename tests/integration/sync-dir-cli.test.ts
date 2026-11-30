@@ -295,6 +295,29 @@ describe('syncskill --sync-dir / SYNCSKILL_DIR', () => {
     expect(await exists(join(home, '.syncskill'))).toBe(false);
   });
 
+  it.each([
+    ['add', 'claude', { demo: ['codex'] }],
+    ['set', '*', {}],
+  ] as const)('validates final %s targets before saving or linking (#586)', async (verb, agent, links) => {
+    const home = await tempDir('syncskill-syncdir-home-');
+    const root = await tempDir('syncskill-syncdir-scratch-');
+    const syncDir = join(root, 'runtime');
+    const skillDir = join(syncDir, 'skills', 'demo');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(join(skillDir, 'SKILL.md'), '# demo', 'utf8');
+    await mkdir(join(root, 'unrelated-agent'), { recursive: true });
+    await mkdir(join(syncDir, '.agent-home', '.claude', 'skills'), { recursive: true });
+    const original = JSON.stringify({ version: 1, conflict_resolution: 'manual', agents: {
+      claude: '~/.claude/skills', codex: join(root, 'unrelated-agent'),
+    }, links, servers: {}, sources: {} });
+    const configPath = join(syncDir, 'config.json');
+    await writeFile(configPath, original, 'utf8');
+    const run = await runCli(home, ['--json', '--sync-dir', syncDir, 'link', verb, 'demo', agent]);
+    expect(await readFile(configPath, 'utf8'), JSON.stringify(run)).toBe(original);
+    expect(errorCodeOf(run), JSON.stringify(run)).toBe('E_AGENT_PATH_ESCAPE');
+    expect(await exists(join(syncDir, '.agent-home', '.claude', 'skills', 'demo'))).toBe(false);
+  });
+
   it('doctor reports the escaping agent path instead of "healthy" (#586)', async () => {
     const home = await tempDir('syncskill-syncdir-home-');
     const scratch = await tempDir('syncskill-syncdir-scratch-');

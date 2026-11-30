@@ -2085,6 +2085,7 @@ export function createProgram(homeDir?: string): Command {
     .action(async (skill: string, agents: string[], options: { dryRun?: boolean; yes?: boolean }) => {
       const config = await ensureLinkCommandReady();
       const nextTargets = normalizeSkillTargets(config, agents);
+      validateTargetAgents(config, expandMaterializedTargetAgents(config, nextTargets));
 
       if (options.dryRun) {
         console.log(`[dry-run] Would set ${skill} targets to ${nextTargets.join(', ')}`);
@@ -2110,6 +2111,7 @@ export function createProgram(homeDir?: string): Command {
       const nextTargets = currentTargets.includes('*')
         ? currentTargets
         : [...new Set([...currentTargets, ...agents])].sort();
+      validateTargetAgents(config, expandMaterializedTargetAgents(config, nextTargets));
 
       if (options.dryRun) {
         console.log(`[dry-run] Would link ${skill} to ${agents.join(', ')}`);
