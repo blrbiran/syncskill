@@ -7,6 +7,13 @@ import { describe, expect, it } from 'vitest';
 const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 describe('ship-readiness docs', () => {
+  it.each(['Verification', 'Docs'])('README has exactly one %s section', async (heading) => {
+    const readme = await readFile(join(rootDir, 'README.md'), 'utf8');
+    const headings = readme.split(/\r?\n/).filter((line) => line.trimEnd() === `## ${heading}`);
+
+    expect(headings).toHaveLength(1);
+  });
+
   it('top-level docs exist and link the expected entrypoints', async () => {
     const [readme, docsReadme, configGuide, usageGuide, designGuide, skillDoc] = await Promise.all([
       readFile(join(rootDir, 'README.md'), 'utf8'),
