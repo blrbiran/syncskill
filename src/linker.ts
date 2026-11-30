@@ -1,7 +1,7 @@
 import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-import { expandMaterializedTargetAgents, expandTargetAgents, getSyncPaths, KNOWN_AGENT_DIRS, loadConfig, resolveAgentPath, saveConfig, type SyncSkillConfig } from './config/config.js';
+import { expandMaterializedTargetAgents, expandTargetAgents, getSyncPaths, inspectAgentPath, KNOWN_AGENT_DIRS, loadConfig, resolveAgentPath, saveConfig, type SyncSkillConfig } from './config/config.js';
 import { ensureDefaultLinkTargets } from './core/private-agents.js';
 import { rebuildRegistryV2 } from './core/registry-builder.js';
 import { saveSkillsRegistryV2 } from './core/skills-registry.js';
@@ -371,6 +371,27 @@ function resolveMaterializedAgentPath(config: SyncSkillConfig, agent: string, ho
   return resolveAgentPath(config.agents[agent], homeDir);
 }
 
+/**
+ * Tester #586: read-only scans (link list, stale-link detection, migration) must not throw on an escaped
+ * agent path -- they only look at the disk, they never write. They fall back to the escaped location so the
+ * mismatch stays visible there; writes (`linkConfiguredSkills`, unlink) keep the throwing resolver.
+ */
+function resolveMaterializedAgentPathForRead(config: SyncSkillConfig, agent: string, homeDir: string): string | null {
+  if (agent === 'agents') {
+    return join(homeDir, '.agents', 'skills');
+  }
+
+  const configuredPath = config.agents[agent];
+  if (configuredPath === undefined) {
+    return null;
+  }
+
+  const { resolvedPath, insideBoundary } = inspectAgentPath(configuredPath, homeDir);
+  // An escaped agent directory is never scanned, so a read-only view can't lead to a write outside the
+  // relocated runtime (reconcileStaleLinks removes symlinks it finds through this same index).
+  return insideBoundary ? resolvedPath : null;
+}
+
 interface MaterializedAgentDirectory {
   representativeAgent: string;
   logicalAgents: string[];
@@ -405,7 +426,10 @@ async function buildMaterializedAgentDirectoryIndex(
   const groupedDirectories = new Map<string, Array<{ agent: string; path: string }>>();
 
   for (const agent of listMaterializedAgentNames(config)) {
-    const path = resolveMaterializedAgentPath(config, agent, homeDir);
+    const path = resolveMaterializedAgentPathForRead(config, agent, homeDir);
+    if (path === null) {
+      continue;
+    }
     const canonicalPath = await canonicalizeAgentPath(path);
     agentCanonicalPaths.set(agent, canonicalPath);
 
@@ -479,8 +503,10 @@ export async function linkConfiguredSkills(homeDir: string, request: LinkRequest
     }
 
     for (const agent of agents) {
-      const agentPath = resolveMaterializedAgentPath(config, agent, homeDir);
       try {
+        // Resolve inside the try so one escaped agent path fails only that cell during `link build`
+        // (all), while an explicit single-skill request still fails loudly (#586).
+        const agentPath = resolveMaterializedAgentPath(config, agent, homeDir);
         if (agent === 'agents' && request.requireExistingSharedDirectory && !await pathExists(agentPath)) {
           results.push({ skill, agent, state: 'missing' });
           continue;
@@ -561,7 +587,10 @@ export async function collectLinkStatus(homeDir: string, configOverride?: SyncSk
     const configuredAgents = new Set(expandMaterializedTargetAgents(config, config.links[skill] ?? []));
 
     for (const agent of agentNames) {
-      const agentPath = resolveMaterializedAgentPath(config, agent, homeDir);
+      const agentPath = resolveMaterializedAgentPathForRead(config, agent, homeDir);
+      if (agentPath === null) {
+        continue;
+      }
       const targetDir = join(agentPath, skill);
 
       try {
@@ -629,8 +658,11 @@ export async function findUnmanagedSkills(homeDir: string): Promise<UnmanagedSki
   ]);
   const unmanaged: UnmanagedSkill[] = [];
 
-  for (const [agentName, rawAgentPath] of Object.entries(config.agents)) {
-    const agentPath = resolveAgentPath(rawAgentPath, homeDir);
+  for (const agentName of Object.keys(config.agents)) {
+    const agentPath = resolveMaterializedAgentPathForRead(config, agentName, homeDir);
+    if (agentPath === null) {
+      continue;
+    }
 
     try {
       const entries = await readdir(agentPath, { withFileTypes: true });

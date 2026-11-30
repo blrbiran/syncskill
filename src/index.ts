@@ -109,7 +109,7 @@ import {
 } from './config/config-doctor.js';
 import { injectSkills, InjectError, isSafeSkillName, normalizeSkillList } from './inject.js';
 import { buildExternalInstallPlan, executeExternalInstallPlan, installSyncskillSkill } from './install.js';
-import { PROFILE_NAME_PATTERN, expandMaterializedTargetAgents, expandTargetAgents, getConfigPaths, getConfiguredServer, getSyncPaths, loadConfig, parseConfigValue, resolveAgentPath, saveConfig, setConfigValue, setSyncDirOverride, type SyncSkillConfig } from './config/config.js';
+import { PROFILE_NAME_PATTERN, expandMaterializedTargetAgents, expandTargetAgents, getConfigPaths, getConfiguredServer, getSyncPaths, loadConfig, parseConfigValue, resolveAgentPath, saveConfig, setAgentContainmentBoundary, setConfigValue, setSyncDirOverride, type SyncSkillConfig } from './config/config.js';
 import { createPromptApi, runConfigUi } from './config/config-ui.js';
 import { buildLinkMatrixJson, collectLinkStatus, discoverSkills, resolveConfiguredSkillSourceDir, findStaleLinks, findUnmanagedSkills, formatLinkStatusMatrix, linkConfiguredSkills, listLocalSkills, reconcileStaleLinks, unlinkSkill, unlinkSkillFromAgent, type StaleLinksBySkill } from './linker.js';
 import { listLocalSkillNames, loadServerManifest, saveServerManifest, setManifestPreview } from './core/manifest.js';
@@ -493,12 +493,20 @@ function buildLinkBuildPlan(homeDir: string, config: SyncSkillConfig, staleBySki
     const agents = expandMaterializedTargetAgents(config, config.links[skill] ?? []);
 
     for (const agent of agents) {
+      let to: string;
+      try {
+        to = join(resolveMaterializedAgentPath(config, agent, homeDir), skill);
+      } catch {
+        // An escaped agent path (#586) is reported as a failed cell by linkConfiguredSkills; the plan
+        // simply does not schedule a symlink for it.
+        continue;
+      }
       plan = addAction(plan, {
         op: 'create-symlink',
         skill,
         agent,
         from: join(skillsDir, skill),
-        to: join(resolveMaterializedAgentPath(config, agent, homeDir), skill)
+        to
       });
     }
   }
@@ -1514,6 +1522,9 @@ export function createProgram(homeDir?: string): Command {
       }
       setSyncDirOverride(mergedConfig.syncDir === undefined ? undefined : resolve(mergedConfig.syncDir));
       syncDirOverrideActive = mergedConfig.syncDir !== undefined;
+      // Tester #586: while the runtime is relocated, agent directories must stay inside it. The boundary is
+      // the relocated sync dir; resolveAgentPath refuses any agent path that would land outside it.
+      setAgentContainmentBoundary(mergedConfig.syncDir === undefined ? undefined : resolve(mergedConfig.syncDir));
       // Tester #488: with no explicit home, agent directories default under a synthetic home *inside* the override.
       // dirname(dirname(syncDir)) was an ancestor of the override and could leave the tree (e.g. /tmp/x -> /);
       // a contained default keeps every `~`-relative location inside the relocated runtime.
@@ -1931,6 +1942,20 @@ export function createProgram(homeDir?: string): Command {
 
       if (!config.agents[agent]) {
         return failForAgentNotConfigured(agent);
+      }
+
+      if (agent !== 'agents') {
+        // Tester #586: a --sync-dir override refuses to write outside its own tree, so a config that still
+        // names an absolute agent path fails here, before config.links is touched, instead of writing outside.
+        try {
+          resolveAgentPath(config.agents[agent], resolvedHomeDir);
+        } catch (error) {
+          return failWithOutputError(
+            'E_AGENT_PATH_ESCAPE',
+            error instanceof Error ? error.message.replace(/^E_AGENT_PATH_ESCAPE:\s*/, '') : String(error),
+            'Use a "~/..." path in config.agents so --sync-dir can relocate it'
+          );
+        }
       }
     }
   }

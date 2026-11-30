@@ -65,14 +65,63 @@ import {
   createDefaultConfig,
   detectAgents,
   expandTargetAgents,
+  getAgentContainmentBoundary,
   getConfiguredServer,
   getSyncDir,
   getSyncPaths,
+  isAgentPathContained,
   loadConfig,
+  resolveAgentPath,
   saveConfig,
+  setAgentContainmentBoundary,
   validateConfig
 } from '../../src/config/config.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
+
+describe('agent path containment (#586)', () => {
+  afterEach(() => setAgentContainmentBoundary(undefined));
+
+  it('resolves ordinary ~ and absolute paths unchanged when no boundary is set', () => {
+    expect(resolveAgentPath('~/.claude/skills', '/tmp/home')).toBe('/tmp/home/.claude/skills');
+    expect(resolveAgentPath('~', '/tmp/home')).toBe('/tmp/home');
+    // No boundary: an absolute path is the caller's own home (library callers), not an escape.
+    expect(resolveAgentPath('/srv/elsewhere/skills', '/tmp/home')).toBe('/srv/elsewhere/skills');
+  });
+
+  it('refuses an absolute agent path outside the boundary instead of returning it silently', () => {
+    setAgentContainmentBoundary('/tmp/relocated/.syncskill');
+    // mutation: drop the containment check in resolveAgentPath -> this returns '/srv/outside', red
+    expect(() => resolveAgentPath('/srv/outside/skills', '/tmp/relocated/.syncskill/.agent-home'))
+      .toThrow(/^E_AGENT_PATH_ESCAPE: .*\/srv\/outside\/skills/);
+  });
+
+  it('still resolves a contained path (and the contained default home) under an active boundary', () => {
+    setAgentContainmentBoundary('/tmp/relocated/.syncskill');
+    expect(resolveAgentPath('~/.claude/skills', '/tmp/relocated/.syncskill/.agent-home'))
+      .toBe('/tmp/relocated/.syncskill/.agent-home/.claude/skills');
+    // A path that lives inside the relocated tree is contained even when absolute.
+    expect(resolveAgentPath('/tmp/relocated/.syncskill/extra/skills', '/tmp/relocated/.syncskill/.agent-home'))
+      .toBe('/tmp/relocated/.syncskill/extra/skills');
+  });
+
+  it('reports the containment boundary only while an override is active', () => {
+    expect(getAgentContainmentBoundary()).toBeUndefined();
+    setAgentContainmentBoundary('/tmp/relocated/.syncskill');
+    expect(getAgentContainmentBoundary()).toBe('/tmp/relocated/.syncskill');
+  });
+
+  it('treats a sibling with the boundary as a prefix as outside it', () => {
+    expect(isAgentPathContained('/tmp/relocated/.syncskill-escaped/skills', '/tmp/relocated/.syncskill')).toBe(false);
+    expect(isAgentPathContained('/tmp/relocated/.syncskill/skills', '/tmp/relocated/.syncskill')).toBe(true);
+  });
+
+  it('keeps ordinary contained names that merely start with two dots', () => {
+    // `..foo` is a legal directory name, not a traversal segment.
+    expect(isAgentPathContained('/tmp/relocated/.syncskill/..foo/skills', '/tmp/relocated/.syncskill')).toBe(true);
+    expect(isAgentPathContained('/tmp/relocated/.syncskill/foo/..bar/skills', '/tmp/relocated/.syncskill')).toBe(true);
+    expect(isAgentPathContained('/tmp/relocated/.syncskill/../outside', '/tmp/relocated/.syncskill')).toBe(false);
+  });
+});
 
 describe('config path helpers', () => {
   it('returns the sync directory for a home directory', () => {

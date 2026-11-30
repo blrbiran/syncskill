@@ -258,4 +258,97 @@ describe('syncskill --sync-dir / SYNCSKILL_DIR', () => {
     expect(errorCodeOf(run)).toBe('E_USAGE_CONFIG_PATH');
     expect(await readdir(home)).toEqual([]);
   });
+
+  /**
+   * Tester #586: `--sync-dir` promises agent directories resolve under `<path>/.agent-home`, but an absolute
+   * agent path in config.json walked right out of that bucket -- `link add` wrote the symlink outside it while
+   * `doctor` still reported healthy. The boundary is now enforced at resolution and disclosed by doctor.
+   */
+  it('link add refuses an absolute agent path that escapes --sync-dir (#586)', async () => {
+    const home = await tempDir('syncskill-syncdir-home-');
+    const scratch = await tempDir('syncskill-syncdir-scratch-');
+    const syncDir = join(scratch, 'home', '.syncskill');
+    const outside = join(scratch, 'outside', 'agentdir');
+    await mkdir(join(syncDir, 'skills', 'demo'), { recursive: true });
+    await writeFile(join(syncDir, 'skills', 'demo', 'SKILL.md'), '# demo', 'utf8');
+    await mkdir(outside, { recursive: true });
+    await writeFile(
+      join(syncDir, 'config.json'),
+      JSON.stringify({
+        version: 1,
+        conflict_resolution: 'manual',
+        agents: { claude: outside },
+        links: {},
+        servers: {},
+        sources: {}
+      }),
+      'utf8'
+    );
+
+    const run = await runCli(home, ['--json', '--sync-dir', syncDir, 'link', 'add', 'demo', 'claude']);
+
+    // mutation: return the absolute path from resolveAgentPath unchanged -> rc 0 and the link lands in outside/, red
+    expect(run.code).not.toBe(0);
+    expect(errorCodeOf(run)).toBe('E_AGENT_PATH_ESCAPE');
+    expect(await exists(join(outside, 'demo'))).toBe(false);
+    // The contained home under the override is where agent directories belong.
+    expect(await exists(join(home, '.syncskill'))).toBe(false);
+  });
+
+  it('doctor reports the escaping agent path instead of "healthy" (#586)', async () => {
+    const home = await tempDir('syncskill-syncdir-home-');
+    const scratch = await tempDir('syncskill-syncdir-scratch-');
+    const syncDir = join(scratch, 'home', '.syncskill');
+    const outside = join(scratch, 'outside', 'agentdir');
+    await mkdir(join(syncDir, 'skills'), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await writeFile(
+      join(syncDir, 'config.json'),
+      JSON.stringify({
+        version: 1,
+        conflict_resolution: 'manual',
+        agents: { claude: outside },
+        links: {},
+        servers: {},
+        sources: {}
+      }),
+      'utf8'
+    );
+
+    const run = await runCli(home, ['--json', '--sync-dir', syncDir, 'doctor']);
+
+    expect(run.stdout).not.toContain('Config is healthy');
+    expect(run.stdout).toContain('AGENT_PATH_ESCAPE');
+    expect(run.stdout).toContain('claude');
+    expect(run.stdout).toContain(outside);
+  });
+
+  it('a contained ~ agent path still links under <sync-dir>/.agent-home (#488 non-regression)', async () => {
+    const home = await tempDir('syncskill-syncdir-home-');
+    const scratch = await tempDir('syncskill-syncdir-scratch-');
+    const syncDir = join(scratch, 'home', '.syncskill');
+    await mkdir(join(syncDir, 'skills', 'demo'), { recursive: true });
+    await writeFile(join(syncDir, 'skills', 'demo', 'SKILL.md'), '# demo', 'utf8');
+    // ~ resolves against the contained default home, so that directory must already exist for doctor.
+    await mkdir(join(syncDir, '.agent-home', '.claude', 'skills'), { recursive: true });
+    await writeFile(
+      join(syncDir, 'config.json'),
+      JSON.stringify({
+        version: 1,
+        conflict_resolution: 'manual',
+        agents: { claude: '~/.claude/skills' },
+        links: { demo: [] },
+        servers: {},
+        sources: {}
+      }),
+      'utf8'
+    );
+
+    const run = await runCli(home, ['--json', '--sync-dir', syncDir, 'link', 'add', 'demo', 'claude']);
+
+    expect(run.code).toBe(0);
+    const contained = join(syncDir, '.agent-home', '.claude', 'skills', 'demo');
+    expect(await exists(contained)).toBe(true);
+    expect(await exists(join(home, '.syncskill'))).toBe(false);
+  });
 });

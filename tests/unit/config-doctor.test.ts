@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { SyncSkillConfig } from '../../src/config/config.js';
+import { setAgentContainmentBoundary } from '../../src/config/config.js';
 import {
   type DiagnosticItem,
   type DiagnosticReport,
@@ -1132,5 +1133,83 @@ describe('formatDiagnosticSummary', () => {
 
     expect(output).toContain('2 issues');
     expect(output).toContain('syncskill doctor');
+  });
+});
+
+describe('agent path containment diagnostics (#586)', () => {
+  const testDir = join(tmpdir(), `config-doctor-containment-${Date.now()}`);
+
+  beforeEach(async () => {
+    await mkdir(join(testDir, '.syncskill', 'skills'), { recursive: true });
+    await mkdir(join(testDir, 'outside', 'agentdir'), { recursive: true });
+  });
+
+  afterEach(async () => {
+    setAgentContainmentBoundary(undefined);
+    await rm(testDir, { recursive: true, force: true });
+  });
+
+  it('warns with the agent name and resolved path when a path escapes an active sync dir override', async () => {
+    setAgentContainmentBoundary(join(testDir, '.syncskill'));
+    const config: SyncSkillConfig = {
+      version: 1,
+      conflict_resolution: 'manual',
+      agents: { claude: join(testDir, 'outside', 'agentdir') },
+      links: {},
+      servers: {},
+      sources: {},
+      profiles: {},
+      private_agents: []
+    };
+
+    const report = await diagnoseConfig(config, join(testDir, '.syncskill', 'skills'), join(testDir, '.syncskill', '.agent-home'));
+
+    // mutation: drop the containment check from diagnoseConfig -> no warning, isHealthy true, red
+    expect(report.isHealthy).toBe(false);
+    expect(report.canProceed).toBe(true);
+    expect(report.warnings).toContainEqual(expect.objectContaining({
+      code: DiagnosticCode.AGENT_PATH_ESCAPE,
+      severity: 'warning',
+      path: 'agents.claude',
+      message: expect.stringContaining(join(testDir, 'outside', 'agentdir'))
+    }));
+  });
+
+  it('keeps a contained agent path healthy while the boundary is active (#488 non-regression)', async () => {
+    setAgentContainmentBoundary(join(testDir, '.syncskill'));
+    await mkdir(join(testDir, '.syncskill', '.agent-home', '.claude', 'skills'), { recursive: true });
+    const config: SyncSkillConfig = {
+      version: 1,
+      conflict_resolution: 'manual',
+      agents: { claude: '~/.claude/skills' },
+      links: {},
+      servers: {},
+      sources: {},
+      profiles: {},
+      private_agents: []
+    };
+
+    const report = await diagnoseConfig(config, join(testDir, '.syncskill', 'skills'), join(testDir, '.syncskill', '.agent-home'));
+
+    expect(report.isHealthy).toBe(true);
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('leaves ordinary absolute paths alone when no boundary is active', async () => {
+    const config: SyncSkillConfig = {
+      version: 1,
+      conflict_resolution: 'manual',
+      agents: { claude: join(testDir, 'outside', 'agentdir') },
+      links: {},
+      servers: {},
+      sources: {},
+      profiles: {},
+      private_agents: []
+    };
+
+    const report = await diagnoseConfig(config, join(testDir, '.syncskill', 'skills'), join(testDir, '.syncskill', '.agent-home'));
+
+    expect(report.warnings).toEqual([]);
+    expect(report.isHealthy).toBe(true);
   });
 });

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
 
-import { loadConfig, saveConfig, type SyncSkillConfig } from '../../src/config/config.js';
+import { loadConfig, saveConfig, setAgentContainmentBoundary, setSyncDirOverride, type SyncSkillConfig } from '../../src/config/config.js';
 import { collectLinkStatus, discoverSkills, ensureLinkedDirectory, findStaleLinks, formatLinkStatusMatrix, linkConfiguredSkills, reconcileStaleLinks, unlinkSkill, unlinkSkillFromAgent } from '../../src/linker.js';
 import type { LinkStatus } from '../../src/linker.js';
 import { materializeSource } from '../../src/source.js';
@@ -1209,5 +1209,96 @@ describe('reconcileStaleLinks', () => {
     // Verify both symlinks still exist
     await expect(readlink(claudeTarget)).resolves.toBe(sourceDir);
     await expect(readlink(hermesTarget)).resolves.toBe(sourceDir);
+  });
+
+  describe('relocated sync dir containment (#586)', () => {
+    afterEach(() => {
+      setAgentContainmentBoundary(undefined);
+      setSyncDirOverride(undefined);
+    });
+
+    async function seedOutsideEscape(homeDir: string): Promise<{ sourceDir: string; outsideDir: string; targetDir: string }> {
+      const sourceDir = join(homeDir, '.syncskill', 'skills', 'demo-skill');
+      const outsideDir = join(homeDir, 'outside', 'agentdir');
+      const targetDir = join(outsideDir, 'demo-skill');
+
+      await mkdir(sourceDir, { recursive: true });
+      await writeFile(join(sourceDir, 'SKILL.md'), '# demo', 'utf8');
+      await mkdir(outsideDir, { recursive: true });
+      await saveConfig(
+        {
+          version: 1,
+          conflict_resolution: 'manual',
+          agents: { claude: outsideDir },
+          links: { 'demo-skill': ['claude'] },
+          servers: {},
+          sources: {},
+          profiles: {},
+          private_agents: []
+        },
+        homeDir
+      );
+
+      return { sourceDir, outsideDir, targetDir };
+    }
+
+    it('refuses to write a link to an agent path that escapes an active sync dir override', async () => {
+      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-linker-'));
+      tempDirs.push(homeDir);
+      const { outsideDir, targetDir } = await seedOutsideEscape(homeDir);
+      setAgentContainmentBoundary(join(homeDir, '.syncskill'));
+
+      // mutation: drop the boundary argument from resolveMaterializedAgentPath -> the symlink lands outside, red
+      await expect(linkConfiguredSkills(homeDir, { all: false, skillName: 'demo-skill' }))
+        .rejects.toThrow(/^E_AGENT_PATH_ESCAPE:/);
+      await expect(access(targetDir)).rejects.toThrow();
+      expect(outsideDir).not.toBe(join(homeDir, '.syncskill'));
+    });
+
+    it('records an escaped agent as failed during a full build instead of aborting every skill', async () => {
+      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-linker-'));
+      tempDirs.push(homeDir);
+      const { targetDir } = await seedOutsideEscape(homeDir);
+      setAgentContainmentBoundary(join(homeDir, '.syncskill'));
+
+      const statuses = await linkConfiguredSkills(homeDir, { all: true });
+
+      expect(statuses).toEqual([
+        expect.objectContaining({ skill: 'demo-skill', agent: 'claude', state: 'failed', error: expect.stringMatching(/^E_AGENT_PATH_ESCAPE:/) })
+      ]);
+      await expect(access(targetDir)).rejects.toThrow();
+    });
+
+    it('still writes ordinary contained links while the boundary is active', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'syncskill-linker-'));
+      tempDirs.push(root);
+      const syncDir = join(root, '.syncskill');
+      const home = join(syncDir, '.agent-home');
+      const sourceDir = join(syncDir, 'skills', 'demo-skill');
+      await mkdir(sourceDir, { recursive: true });
+      await writeFile(join(sourceDir, 'SKILL.md'), '# demo', 'utf8');
+      // Mirror the CLI: the relocated runtime is the load root, and the contained home lives under it.
+      setSyncDirOverride(syncDir);
+      setAgentContainmentBoundary(syncDir);
+      await saveConfig(
+        {
+          version: 1,
+          conflict_resolution: 'manual',
+          agents: { claude: '~/.claude/skills' },
+          links: { 'demo-skill': ['claude'] },
+          servers: {},
+          sources: {},
+          profiles: {},
+          private_agents: []
+        },
+        home
+      );
+
+      // resolveAgentPath expands ~ against the contained home, which stays inside the override.
+      const statuses = await linkConfiguredSkills(home, { all: false, skillName: 'demo-skill' });
+
+      await expect(readlink(join(home, '.claude', 'skills', 'demo-skill'))).resolves.toBe(sourceDir);
+      expect(statuses).toEqual([{ skill: 'demo-skill', agent: 'claude', state: 'linked' }]);
+    });
   });
 });

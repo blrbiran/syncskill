@@ -1,6 +1,6 @@
 import { access, mkdir, readFile, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import YAML from 'yaml';
 
@@ -57,6 +57,31 @@ export function getSyncPaths(homeDir = homedir()): SyncPaths {
     backupsDir: join(syncDir, '.backups'),
     historyFile: join(syncDir, 'manifest_history.json')
   };
+}
+
+let agentContainmentBoundary: string | undefined;
+
+/**
+ * Tester #586: `--sync-dir` promises agent directories stay inside the relocated runtime, but a
+ * config with an absolute agent path walked straight out of that bucket. The boundary names the
+ * relocated sync dir while the override is active; `resolveAgentPath` refuses any path outside it.
+ * The CLI sets this once per invocation; library callers leave it unset and keep their own home.
+ */
+export function setAgentContainmentBoundary(boundary: string | undefined): void {
+  agentContainmentBoundary = boundary;
+}
+
+export function getAgentContainmentBoundary(): string | undefined {
+  return agentContainmentBoundary;
+}
+
+/** A path is contained when it is the boundary itself or sits below it (a sibling that merely shares the
+ *  prefix, e.g. `.syncskill-escaped`, is not). This is a lexical test on resolved paths: an ordinary name
+ *  beginning with two dots (`..foo`) is contained; `..` as a path segment is not. */
+export function isAgentPathContained(candidate: string, boundary: string): boolean {
+  const relativePath = relative(resolve(boundary), resolve(candidate));
+  return relativePath === ''
+    || (!isAbsolute(relativePath) && relativePath !== '..' && !relativePath.startsWith(`..${sep}`));
 }
 
 export async function detectAgents(homeDir = homedir()): Promise<Record<string, string>> {
@@ -266,8 +291,46 @@ export function expandMaterializedTargetAgents(config: SyncSkillConfig, targets:
  * Resolve an agent path, expanding ~ to the actual home directory.
  * CRITICAL: Always use this function when accessing agent paths on the filesystem.
  * Using config.agents[x] directly will create a literal ./~/ directory!
+ *
+ * Tester #586: while a relocated sync dir is active, an absolute agent path is only honoured when it
+ * stays inside that runtime. Otherwise the caller's home boundary (--sync-dir's .agent-home) is bypassed
+ * and `link add` would write outside it while doctor still called the config healthy.
+ *
+ * The containment check is lexical: it compares the resolved string against the boundary and does not
+ * call realpath(). A symlink inside the boundary whose link target points outside is therefore not caught
+ * here -- it would already be the user's own on-disk arrangement, and following it needs a write into an
+ * existing directory. The threat this closes is the config value itself naming a path outside the bucket.
  */
 export function resolveAgentPath(agentPath: string, homeDir: string): string {
+  const resolvedPath = expandAgentPath(agentPath, homeDir);
+
+  // Tester #586: while a relocated sync dir is active, an absolute agent path is only honoured when it
+  // stays inside that runtime. Otherwise the caller's home boundary (--sync-dir's .agent-home) is bypassed
+  // and `link add` would write outside it while doctor still called the config healthy.
+  if (agentContainmentBoundary !== undefined && !isAgentPathContained(resolvedPath, agentContainmentBoundary)) {
+    throw new Error(
+      `E_AGENT_PATH_ESCAPE: agent path ${JSON.stringify(agentPath)} resolves to ${resolvedPath}, outside the --sync-dir root ${agentContainmentBoundary}. ` +
+      'Use a "~/..." path so --sync-dir can relocate it.'
+    );
+  }
+
+  return resolvedPath;
+}
+
+/** Non-throwing counterpart of resolveAgentPath for read-only diagnosis: the resolved path plus whether an
+ *  active sync-dir boundary would refuse it. */
+export function inspectAgentPath(
+  agentPath: string,
+  homeDir: string
+): { resolvedPath: string; insideBoundary: boolean } {
+  const resolvedPath = expandAgentPath(agentPath, homeDir);
+  return {
+    resolvedPath,
+    insideBoundary: agentContainmentBoundary === undefined || isAgentPathContained(resolvedPath, agentContainmentBoundary)
+  };
+}
+
+function expandAgentPath(agentPath: string, homeDir: string): string {
   if (agentPath.startsWith('~/')) {
     return homeDir + agentPath.slice(1);
   }

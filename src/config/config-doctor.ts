@@ -1,6 +1,6 @@
 import { access, copyFile, readFile, readdir, realpath } from 'node:fs/promises';
 
-import { isKnownLinkTarget, resolveAgentPath, type SyncSkillConfig } from './config.js';
+import { inspectAgentPath, isKnownLinkTarget, type SyncSkillConfig } from './config.js';
 import { rebuildRegistryV2 } from '../core/registry-builder.js';
 import { discoverActiveSourceSkillNames, discoverActiveSourceSkillNamesWithFailures, resolveLocalSourceRoot } from '../source.js';
 import {
@@ -150,7 +150,10 @@ export const DiagnosticCode = {
   /** Tester #510: the links on disk, not only the config. A dangling target is an error; an existing but unmanaged
    *  target is a warning (the skill may have been linked by hand). */
   LINK_DANGLING: 'LINK_DANGLING',
-  LINK_UNMANAGED: 'LINK_UNMANAGED'
+  LINK_UNMANAGED: 'LINK_UNMANAGED',
+  /** Tester #586: an agent path that resolves outside an active --sync-dir boundary would write outside the
+   *  relocated runtime; doctor names it instead of reporting a healthy config. */
+  AGENT_PATH_ESCAPE: 'AGENT_PATH_ESCAPE'
 } as const;
 
 export type DiagnosticCodeType = (typeof DiagnosticCode)[keyof typeof DiagnosticCode];
@@ -195,18 +198,29 @@ export async function checkAgentPaths(
 
   const results = await Promise.all(
     entries.map(async ([name, path]) => {
-      const resolvedPath = resolveAgentPath(path, homeDir);
+      const { resolvedPath, insideBoundary } = inspectAgentPath(path, homeDir);
       try {
         await access(resolvedPath);
-        return { name, path, resolvedPath, valid: true };
+        return { name, path, resolvedPath, insideBoundary, valid: true };
       } catch {
-        return { name, path, resolvedPath, valid: false };
+        return { name, path, resolvedPath, insideBoundary, valid: false };
       }
     })
   );
 
   const validCount = results.filter((result) => result.valid).length;
   const invalidResults = results.filter((result) => !result.valid);
+  // Tester #586: an agent path outside an active --sync-dir boundary is a warning, not a hard error --
+  // the user can fix it by switching to a "~/..." path rather than losing the whole config.
+  const escapeWarnings = results
+    .filter((result) => !result.insideBoundary)
+    .map((result) => ({
+      code: DiagnosticCode.AGENT_PATH_ESCAPE,
+      severity: 'warning' as const,
+      message: `Agent "${result.name}" resolves to ${result.resolvedPath}, outside the --sync-dir root; writes would land outside the relocated runtime`,
+      path: `agents.${result.name}`,
+      suggestion: `Use a "~/..." path for "${result.name}" so --sync-dir can relocate it`
+    }));
 
   if (validCount === 0) {
     return [{
@@ -241,6 +255,7 @@ export async function checkAgentPaths(
   }
 
   return [
+    ...escapeWarnings,
     ...invalidResults.map((result) => ({
       code: DiagnosticCode.AGENT_PATH_INVALID,
       severity: 'warning' as const,
