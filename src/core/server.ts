@@ -131,9 +131,9 @@ export function mergeConfiguredLinksIntoReceiverBackup(
   backup: ReceiverBackup,
   configuredLinks: Record<string, string[]>,
   includedSkills: string[],
-  updatedAt: string
+  updatedAt: string,
+  seedEmptyTargets = false
 ): ReceiverBackup {
-  const remoteAgents = Object.keys(backup.remote_agents).sort();
   const nextLinks = Object.fromEntries(Object.entries(backup.links).map(([skill, agents]) => [skill, [...agents]]));
   let changed = false;
 
@@ -142,19 +142,15 @@ export function mergeConfiguredLinksIntoReceiverBackup(
       continue;
     }
 
-    const configuredTargets = configuredLinks[skill] ?? [];
-    if (configuredTargets.length === 0) {
-      continue;
-    }
+    if (!Object.hasOwn(configuredLinks, skill)) continue;
 
+    // An explicitly configured skill can have no compatible targets. Keep its empty entry so the
+    // first push still sends a link matrix and does not activate the receiver's all-agent default.
+    const configuredTargets = configuredLinks[skill];
     const seededTargets = configuredTargets.includes('*')
       ? ['*']
-      : [...new Set(configuredTargets.filter((agent) => agent in backup.remote_agents))].sort();
-
-    if (seededTargets.length === 0) {
-      continue;
-    }
-
+      : [...new Set(configuredTargets.filter((agent) => Object.hasOwn(backup.remote_agents, agent)))].sort();
+    if (seededTargets.length === 0 && !seedEmptyTargets) continue;
     nextLinks[skill] = seededTargets;
     changed = true;
   }

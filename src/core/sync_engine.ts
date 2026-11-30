@@ -520,6 +520,7 @@ async function pushToServer(
         ? [{ code: 'no-skills-configured', detail: 'skills.include is not set and no links are configured. Local skills can still be uploaded. Push will not remove remote skills.' }]
         : [];
     if (directionSkipped.size > 0) includeWarnings.push(...[...directionSkipped].sort().map((skill) => ({ code: 'direction-pull' as const, detail: skill })));
+    const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true);
     const savedReceiverBackup = await loadReceiverBackupIfExists(homeDir, serverName);
     let receiverBackup = savedReceiverBackup;
     if (!savedReceiverBackup && options.dryRun) {
@@ -547,15 +548,22 @@ async function pushToServer(
         initialBackup,
         config.links,
         getIncludedServerSkills(config, serverName),
-        options.now ?? new Date().toISOString()
+        options.now ?? new Date().toISOString(),
+        true
       );
       if (seededBackup !== initialBackup) {
+        // Only empty targets activated the matrix: retain the receiver's previous default for other skills.
+        if (Object.values(seededBackup.links).every((targets) => targets.length === 0)) {
+          const defaults = Object.fromEntries(Object.keys(updated.manifest.skills)
+            .filter((skill) => !Object.hasOwn(seededBackup.links, skill))
+            .map((skill) => [skill, ['*']]));
+          seededBackup.links = { ...defaults, ...seededBackup.links };
+        }
         if (options.dryRun !== true) await saveReceiverBackup(homeDir, seededBackup);
         receiverBackup = seededBackup;
       }
     }
     const receiverConfig = buildReceiverConfigPayload(server, receiverBackup);
-    const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true);
     if (updated.remoteUnknown) includeWarnings.push({ code: 'remote-state-unknown', detail: `no syncskill receiver on ${serverName}; a dry run does not install one` });
     let manifest = applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt);
 

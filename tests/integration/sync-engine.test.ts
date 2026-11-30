@@ -154,6 +154,46 @@ describe('sync engine orchestration', () => {
     });
   });
 
+  it.each([['an empty target list', []], ['no matching remote agents', ['codex']]])('keeps %s explicit on first push (#554)', async (_, targets) => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
+    tempDirs.push(homeDir);
+    const remoteAgents = { claude: '/srv/claude' };
+    await saveConfig({ version: 1, conflict_resolution: 'manual', agents: {}, links: { demo: targets },
+      servers: { alpha: { host: 'alpha.example.com', remote_agents: remoteAgents, skills: { include: ['demo'] } } },
+      sources: {}, profiles: {}, private_agents: [] }, homeDir);
+    const skillDir = join(homeDir, '.syncskill', 'skills', 'demo');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(join(skillDir, 'SKILL.md'), '# demo\n', 'utf8');
+    const runtime = createRuntime({ remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} }) });
+
+    await pushToServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T01:00:00.000Z' });
+
+    const configCall = runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
+    expect(JSON.parse(configCall?.stdin ?? 'null')).toEqual({ remote_agents: remoteAgents, links: { demo: [] } });
+    await expect(loadReceiverBackup(homeDir, 'alpha')).resolves.toMatchObject({ links: { demo: [] } });
+  });
+
+  it('retains legacy default targets for other skills when an empty entry first enables the link matrix (#554)', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
+    tempDirs.push(homeDir);
+    const remoteAgents = { claude: '/srv/claude' };
+    await saveConfig({ version: 1, conflict_resolution: 'manual', agents: {}, links: { demo: [] },
+      servers: { alpha: { host: 'alpha.example.com', remote_agents: remoteAgents, skills: { include: ['demo', 'keep'] } } },
+      sources: {}, profiles: {}, private_agents: [] }, homeDir);
+    for (const skill of ['demo', 'keep']) {
+      const skillDir = join(homeDir, '.syncskill', 'skills', skill);
+      await mkdir(skillDir, { recursive: true });
+      await writeFile(join(skillDir, 'SKILL.md'), `# ${skill}\n`, 'utf8');
+    }
+    const runtime = createRuntime({ remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} }) });
+
+    await pushToServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T01:00:00.000Z' });
+
+    const configCall = runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
+    expect(JSON.parse(configCall?.stdin ?? 'null')).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'] } });
+    await expect(loadReceiverBackup(homeDir, 'alpha')).resolves.toMatchObject({ links: { demo: [], keep: ['*'] } });
+  });
+
   it('pushes using the migrated server agents path map', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
     tempDirs.push(homeDir);
