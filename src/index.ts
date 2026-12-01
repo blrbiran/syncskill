@@ -417,6 +417,23 @@ function hasJsonOutputEnabled(program: Command): boolean {
   return program.opts<{ json?: boolean }>().json === true;
 }
 
+/**
+ * Tester #521: `scan` and `update` print their human report from several layers (`updateAllSources` in source.ts writes
+ * twenty lines of its own). Under `--json` the contract is one JSON document on stdout, so those prints are swallowed for
+ * the duration and the command emits a single result event afterwards. The originals are always restored, including when
+ * the wrapped command throws.
+ */
+async function withHumanOutputSilenced<T>(run: () => Promise<T>): Promise<T> {
+  const original = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+  const noop = (): void => undefined;
+  console.log = noop; console.error = noop; console.warn = noop; console.info = noop;
+  try {
+    return await run();
+  } finally {
+    Object.assign(console, original);
+  }
+}
+
 function shouldSkipLinkRemovalPrompt(program: Command, options: { yes?: boolean }): boolean {
   return options.yes === true || isNoInteractive(program) === true || hasJsonOutputEnabled(program);
 }
@@ -1781,6 +1798,12 @@ export function createProgram(homeDir?: string): Command {
     .description('Show current config')
     .action(async () => {
       const config = await loadConfig(homeDir);
+      // Tester #521: one result event, not a bare JSON object. The config lives under `summary.config` so the envelope
+      // shape matches link list / source list (#491) and a reader can tell a success from a refusal by `ok`.
+      if (hasJsonOutputEnabled(program)) {
+        getGlobalOutput().result(true, { config });
+        return;
+      }
       console.log(JSON.stringify(config, null, 2));
     });
 
@@ -1839,6 +1862,10 @@ export function createProgram(homeDir?: string): Command {
       const config = await loadConfig(resolvedHomeDir);
 
       const isDryRun = Boolean(options.dryRun);
+      // Tester #521: under --json the whole report is one result event. The body below prints as it always has; the
+      // prints are swallowed for the JSON case and the envelope is emitted after it completes.
+      const json = hasJsonOutputEnabled(program);
+      const performScan = async () => {
 
       if (isDryRun) {
         console.log('[dry-run] Scanning for skills...\n');
@@ -1928,6 +1955,15 @@ export function createProgram(homeDir?: string): Command {
         const registry = await rebuildRegistryV2(resolvedHomeDir, config);
         await saveSkillsRegistryV2(resolvedHomeDir, registry);
       }
+      return {
+        dry_run: isDryRun,
+        added: addedSkills,
+        unmanaged: unmanaged.map((skill) => ({ name: skill.name, path: skill.path })),
+        migrated: isDryRun ? 0 : undefined
+      };
+      };
+      if (json) getGlobalOutput().result(true, await withHumanOutputSilenced(performScan));
+      else await performScan();
     });
 
   async function ensureLinkCommandReady(): Promise<SyncSkillConfig> {
@@ -2648,14 +2684,23 @@ export function createProgram(homeDir?: string): Command {
     .option('--dry-run', 'Preview update without making changes')
     .action(async (name: string | undefined, options: { all?: boolean; yes?: boolean; force?: boolean; dryRun?: boolean }) => {
       const strict = isStrictMode();
+      // Tester #521: updateAllSources/updateSource print their own report from source.ts; under --json those prints are
+      // swallowed and this command emits one result event carrying the same outcome.
+      const json = hasJsonOutputEnabled(program);
+      const updateOptions = { yes: options.yes, force: options.force, dryRun: options.dryRun };
 
       if (options.all || name === undefined) {
         const updatedAt = new Date().toISOString();
-        const outcome = await updateAllSources(resolvedHomeDir, updatedAt, {
-          yes: options.yes,
-          force: options.force,
-          dryRun: options.dryRun
-        });
+        const runAll = () => updateAllSources(resolvedHomeDir, updatedAt, updateOptions);
+        const outcome = json ? await withHumanOutputSilenced(runAll) : await runAll();
+        if (json) {
+          getGlobalOutput().result(!outcome.results.some((result) => result.status === 'failed'), {
+            dry_run: Boolean(options.dryRun),
+            results: outcome.results.map(({ sourceName, status, reason, addedSkills, removedSkills }) => ({
+              source: sourceName, status, ...(reason === undefined ? {} : { reason }), added: addedSkills, removed: removedSkills
+            }))
+          });
+        }
 
         if (!outcome.results.some((result) => result.status === 'failed') && shouldExitDirtySkip(outcome.results, {
           strict,
@@ -2669,11 +2714,16 @@ export function createProgram(homeDir?: string): Command {
       }
 
       const updatedAt = new Date().toISOString();
-      const result = await updateSource(resolvedHomeDir, name, {
-        yes: options.yes,
-        force: options.force,
-        dryRun: options.dryRun
-      }, updatedAt);
+      const runOne = () => updateSource(resolvedHomeDir, name, updateOptions, updatedAt);
+      const result = json ? await withHumanOutputSilenced(runOne) : await runOne();
+      if (json) {
+        getGlobalOutput().result(true, {
+          dry_run: Boolean(options.dryRun),
+          source: name,
+          skills: result.materialized_skills ?? [],
+          updated_at: result.updated_at ?? null
+        });
+      }
 
       if (!options.dryRun && result.updated_at !== updatedAt) {
         process.exit(ExitCode.DIRTY_SKIP);
