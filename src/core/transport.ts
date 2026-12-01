@@ -677,19 +677,53 @@ export interface RemoteStagingPruneResult {
   skipped: RemoteStagingEntry[];
 }
 
+/**
+ * Tester #522: a receiver older than `receiverCommand` answers the ssh call with an error ("Unsupported receiver
+ * command: …", the mjs's own refusal) or, on some versions, with human usage text. Both used to reach `JSON.parse`
+ * as raw text, so `syncskill prune` on the oldest server died with a SyntaxError and a Node stack. Every maintenance
+ * ask goes through this one reader so the refusal names the server, the command and the upgrade the same way.
+ */
+async function askReceiver(
+  server: ConfiguredServer,
+  runtime: TransportRuntime,
+  receiverCommand: string,
+  extraArgs: string[] = []
+): Promise<Record<string, unknown>> {
+  const remoteArgs = [remoteNode(server), quoteRemotePath(remoteReceiver(server)), receiverCommand, ...extraArgs];
+  let stdout: string;
+  try {
+    ({ stdout } = await runtime.exec('ssh', buildSshArgs(server, remoteArgs)));
+  } catch (error) {
+    const text = `${(error as { stderr?: unknown }).stderr ?? ''} ${error instanceof Error ? error.message : String(error)}`;
+    if (/unsupported receiver command/i.test(text)) {
+      throw new Error(
+        `E_RECEIVER_UNSUPPORTED: ${server.name}'s receiver does not know \`${receiverCommand}\`; ` +
+        `upgrade it (syncskill push writes the current receiver), then run this again`);
+    }
+    throw error;
+  }
+  try {
+    return (stdout.trim() === '' ? {} : JSON.parse(stdout)) as Record<string, unknown>;
+  } catch {
+    const preview = stdout.trim().slice(0, 120);
+    throw new Error(
+      `E_RECEIVER_INVALID_OUTPUT: ${server.name}'s receiver answered \`${receiverCommand}\` with something that is not JSON ` +
+      `(${JSON.stringify(preview)}); the receiver is probably older than this CLI — upgrade it, then run this again`);
+  }
+}
+
 /** Issue #426: list, and with `apply` delete, staging trees an interrupted push left on the remote. */
 export async function pruneRemoteStaging(
   server: ConfiguredServer,
   runtime: TransportRuntime,
   options: { apply?: boolean; olderThanMs?: number } = {}
 ): Promise<RemoteStagingPruneResult> {
-  const remoteArgs = [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'prune-staging'];
-  if (options.apply) remoteArgs.push('--apply');
+  const extraArgs: string[] = [];
+  if (options.apply) extraArgs.push('--apply');
   if (typeof options.olderThanMs === 'number') {
-    remoteArgs.push('--older-than-ms', String(Math.max(0, Math.floor(options.olderThanMs))));
+    extraArgs.push('--older-than-ms', String(Math.max(0, Math.floor(options.olderThanMs))));
   }
-  const result = await runtime.exec('ssh', buildSshArgs(server, remoteArgs));
-  const parsed = JSON.parse(result.stdout || '{}') as Partial<RemoteStagingPruneResult>;
+  const parsed = (await askReceiver(server, runtime, 'prune-staging', extraArgs)) as Partial<RemoteStagingPruneResult>;
 
   return {
     applied: parsed.applied === true,
@@ -713,10 +747,8 @@ export async function recoverRemoteBackups(
   runtime: TransportRuntime,
   options: { apply?: boolean } = {}
 ): Promise<RemoteBackupRecoverResult> {
-  const remoteArgs = [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'recover-backup'];
-  if (options.apply) remoteArgs.push('--apply');
-  const result = await runtime.exec('ssh', buildSshArgs(server, remoteArgs));
-  const parsed = JSON.parse(result.stdout || '{}') as Partial<RemoteBackupRecoverResult>;
+  const extraArgs = options.apply ? ['--apply'] : [];
+  const parsed = (await askReceiver(server, runtime, 'recover-backup', extraArgs)) as Partial<RemoteBackupRecoverResult>;
 
   return {
     applied: parsed.applied === true,

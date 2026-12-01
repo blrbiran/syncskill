@@ -1465,6 +1465,37 @@ describe('transport', () => {
     expect(args).toContain('86400000');
   });
 
+  // Tester #522: a server whose receiver predates `prune-staging` answers with an error (the mjs throws "Unsupported
+  // receiver command"), and the CLI used to hand that raw text to `JSON.parse`, so `syncskill prune` died with a
+  // SyntaxError and a Node stack -- the maintenance command was least usable on the oldest server. The refusal must name
+  // the server, the missing command and the upgrade, in the same shape for prune-staging and recover-backup, and a
+  // receiver that answers non-JSON at all is its own named failure.
+  describe("an old receiver refuses prune without a SyntaxError (#522)", () => {
+    const oldReceiver = (): TransportRuntime => ({
+      async exec() {
+        throw Object.assign(
+          new Error('ssh exited with code 1: Unsupported receiver command: prune-staging'),
+          { code: 1, stderr: 'Unsupported receiver command: prune-staging' });
+      }
+    });
+
+    it("pruneRemoteStaging names the server, the receiver command and the upgrade", async () => {
+      await expect(pruneRemoteStaging({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, oldReceiver()))
+        .rejects.toThrow(/E_RECEIVER_UNSUPPORTED[\s\S]*alpha[\s\S]*prune-staging[\s\S]*upgrade/);
+    });
+
+    it("recoverRemoteBackups refuses the same way", async () => {
+      await expect(recoverRemoteBackups({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, oldReceiver()))
+        .rejects.toThrow(/E_RECEIVER_UNSUPPORTED[\s\S]*alpha[\s\S]*recover-backup/);
+    });
+
+    it("a receiver that answers non-JSON output is reported, not thrown as a SyntaxError", async () => {
+      const garbage: TransportRuntime = { async exec() { return { stdout: 'usage: sync_receiver.mjs <command>\n', stderr: '' }; } };
+      await expect(pruneRemoteStaging({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, garbage))
+        .rejects.toThrow(/E_RECEIVER_INVALID_OUTPUT[\s\S]*alpha[\s\S]*prune-staging/);
+    });
+  });
+
   it.each([
     { mode: 'dry-run', args: [], expectedApplied: false },
     { mode: 'apply', args: ['--apply'], expectedApplied: true }
