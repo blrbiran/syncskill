@@ -127,7 +127,7 @@ export interface PushResult {
 }
 
 export interface PushWarning {
-  code: 'no-skills-configured' | 'included-not-local' | 'remote-state-unknown' | 'direction-pull' | 'receiver-backup-missing';
+  code: 'no-skills-configured' | 'included-not-local' | 'remote-state-unknown' | 'direction-pull' | 'receiver-backup-missing' | 'no-remote-agents';
   detail: string;
 }
 
@@ -565,6 +565,13 @@ async function pushToServer(
     if (receiverBackup?.default_unlisted_links === 'all') {
       const defaults = Object.fromEntries(Object.keys(updated.manifest.skills).map((skill) => [skill, ['*']]));
       receiverConfig.links = { ...defaults, ...receiverBackup.links };
+    }
+    // Issue 561: the receiver links skills only into the agents it is told about; with none it copies and links nothing.
+    if (Object.keys(receiverConfig.remote_agents).length === 0) {
+      includeWarnings.push({
+        code: 'no-remote-agents',
+        detail: `${serverName} declares no remote agents, so skills are copied but linked into no agent; run \`syncskill refresh ${serverName} --remote\` to discover them, or \`syncskill remote agent add ${serverName} <name> <path>\``
+      });
     }
     if (updated.remoteUnknown) includeWarnings.push({ code: 'remote-state-unknown', detail: `no syncskill receiver on ${serverName}; a dry run does not install one` });
     let manifest = applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt);

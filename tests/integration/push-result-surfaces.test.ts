@@ -19,6 +19,7 @@ import { createProgram } from '../../src/index.js';
  * `elsewhere` (included, never on this machine -> kept, warned) and `old-one` (not included -> orphan). `delta` is no
  * longer in the listing, so only the manifest knows it is a deletion.
  */
+const NO_AGENTS_DETAIL = 'lab declares no remote agents, so skills are copied but linked into no agent; run `syncskill refresh lab --remote` to discover them, or `syncskill remote agent add lab <name> <path>`';
 const state = (hash: string): ManifestSkillState => ({ local_hash: hash, remote_hash: hash, recorded_hash: hash, direction: 'skip', status: 'in-sync' });
 
 async function fixture(tempDirs: string[]): Promise<string> {
@@ -96,10 +97,13 @@ describe('push --dry-run: human output and --json report the same plan (#477)', 
 
     // Tester #555 (session 1cdb9811): the dry run cannot see the remote listing, so `elsewhere` is not
     // known to be remote-only; it warns instead that no receiver backup constrains this plan.
+    // Issue 561: the fixture declares no remote agents, so the plan also says nothing will be linked.
     expect(summary.data.warnings).toEqual([{ code: 'receiver-backup-missing', server: 'lab',
-      detail: 'This dry-run is not constrained by the receiver link matrix; a first push may push fewer skills.' }]);
+      detail: 'This dry-run is not constrained by the receiver link matrix; a first push may push fewer skills.' },
+    { code: 'no-remote-agents', server: 'lab', detail: NO_AGENTS_DETAIL }]);
     // mutation: stop printing warnings in the human plan -> the person never sees why this plan may be partial, red
-    expect(humanWarnings).toEqual(['warning: receiver-backup-missing: This dry-run is not constrained by the receiver link matrix; a first push may push fewer skills.']);
+    expect(humanWarnings).toEqual(['warning: receiver-backup-missing: This dry-run is not constrained by the receiver link matrix; a first push may push fewer skills.',
+      `warning: no-remote-agents: ${NO_AGENTS_DETAIL}`]);
     expect(summary.warnings).toBe(humanWarnings.length);
   });
 
@@ -150,5 +154,48 @@ describe('push --dry-run: human output and --json report the same plan (#477)', 
     const jsonLines = await run(['--json', 'push', 'lab'], home);
     expect(jsonLines).toHaveLength(1);
     expect(() => JSON.parse(jsonLines[0]!)).not.toThrow();
+  });
+
+  /**
+   * Issue 561: a server that never declared remote agents gets its skills copied and linked into nothing, and the push
+   * used to say nothing about it. A real push (not a plan) names the server and both ways out, in text and --json, and
+   * still succeeds; a server with an agent gets no such warning.
+   */
+  async function realPushFixture(remoteAgents: Record<string, string>): Promise<string> {
+    const home = await mkdtemp(join(tmpdir(), 'syncskill-surfaces-agents-'));
+    tempDirs.push(home);
+    await saveConfig({
+      version: 1, conflict_resolution: 'manual', agents: {}, links: {},
+      servers: { lab: { host: 'lab.example.invalid', remote_agents: remoteAgents, skills: { include: ['alpha'] } } },
+      sources: {},
+    } as never, home);
+    await mkdir(join(home, '.syncskill', 'skills', 'alpha'), { recursive: true });
+    await writeFile(join(home, '.syncskill', 'skills', 'alpha', 'SKILL.md'), '# alpha\n', 'utf8');
+    const hash = await hashSkillDirectory(join(home, '.syncskill', 'skills', 'alpha'));
+    await saveServerManifest(home, { version: 1, server: 'lab', updated_at: '2026-01-01T00:00:00Z', skills: { alpha: state(hash) } });
+    process.env.FAKE_SSH_MANIFEST_JSON = JSON.stringify({ version: 1, server: 'lab', updated_at: '2026-01-01T00:00:00Z', skills: { alpha: state(hash) } });
+    process.env.FAKE_SSH_LISTING = 'alpha';
+    return home;
+  }
+
+  it('a real push to a server with no remote agents warns no-remote-agents in text and --json (#561)', async () => {
+    const human = await run(['push', 'lab'], await realPushFixture({}));
+    const jsonLines = await run(['--json', 'push', 'lab'], await realPushFixture({}));
+
+    // mutation: drop the no-remote-agents push in pushToServer -> neither surface names it, red
+    expect(human.map((line) => line.trim())).toContain(`warning: no-remote-agents: ${NO_AGENTS_DETAIL}`);
+    expect(NO_AGENTS_DETAIL).toContain('syncskill refresh lab --remote');
+    expect(NO_AGENTS_DETAIL).toContain('syncskill remote agent add lab <name> <path>');
+    expect(jsonLines).toHaveLength(1);
+    const result = JSON.parse(jsonLines[0]!) as { ok: boolean; summary: { data: { warnings: unknown[] } } };
+    expect(result.ok).toBe(true);
+    expect(result.summary.data.warnings).toContainEqual({ code: 'no-remote-agents', server: 'lab', detail: NO_AGENTS_DETAIL });
+  });
+
+  it('a push to a server with a declared remote agent does not warn no-remote-agents (#561)', async () => {
+    const jsonLines = await run(['--json', 'push', 'lab'], await realPushFixture({ claude: '~/.claude/skills' }));
+    const result = JSON.parse(jsonLines[0]!) as { summary: { data: { warnings?: Array<{ code: string }> } } };
+    // mutation: warn unconditionally (drop the length check) -> this server is warned too, red
+    expect((result.summary.data.warnings ?? []).map((warning) => warning.code)).not.toContain('no-remote-agents');
   });
 });

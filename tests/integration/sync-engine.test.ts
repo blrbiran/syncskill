@@ -1433,7 +1433,9 @@ describe('sync engine orchestration', () => {
         {
           code: 'receiver-backup-missing',
           detail: 'This dry-run is not constrained by the receiver link matrix; a first push may push fewer skills.'
-        }
+        },
+        // Issue 561: this fixture declares no remote agents.
+        expect.objectContaining({ code: 'no-remote-agents' })
       ]);
       expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('rm'))).toBe(false);
     });
