@@ -5,5 +5,7 @@ import { configDefaults, defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     exclude: [...configDefaults.exclude, '**/.claude/**', '**/.worktrees/**'],
+    // Issue #614: the integration tests run dist/index.js; rebuild it first when it is not built from these sources.
+    globalSetup: ['./tests/setup/build-dist.ts'],
   },
 });
