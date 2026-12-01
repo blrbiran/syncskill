@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { getSyncPaths } from '../config/config.js';
 import type { SyncSkillConfig } from '../config/config.js';
 import { hashSkillDirectory } from './manifest.js';
-import { isNotFoundError } from '../utils/utils.js';
+import { isNotFoundError, writeJsonAtomic } from '../utils/utils.js';
 
 export interface SkillRegistryEntry {
   path: string;
@@ -80,7 +80,7 @@ export async function saveSkillsRegistry(homeDir: string, registry: SkillsRegist
   const { syncDir } = getSyncPaths(homeDir);
   await mkdir(syncDir, { recursive: true });
   const path = getSkillsRegistryPath(homeDir);
-  await writeFile(path, JSON.stringify(registry, null, 2) + '\n', 'utf8');
+  await writeJsonAtomic(path, JSON.stringify(registry, null, 2) + '\n'); // #489
 }
 
 export function createEmptyRegistryV2(): SkillsRegistryV2 {
@@ -148,7 +148,7 @@ export async function saveSkillsRegistryV2(homeDir: string, registry: SkillsRegi
   const { syncDir } = getSyncPaths(homeDir);
   await mkdir(syncDir, { recursive: true });
   const path = getSkillsRegistryPath(homeDir);
-  await writeFile(path, JSON.stringify(registry, null, 2) + '\n', 'utf8');
+  await writeJsonAtomic(path, JSON.stringify(registry, null, 2) + '\n'); // #489
 }
 
 export function setHttpBaselineV2(

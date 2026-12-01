@@ -23,7 +23,7 @@ import {
 } from './core/skills-registry.js';
 import { hashSkillDirectory } from './core/manifest.js';
 import { backupDirtySkillsToSidecar, getSidecarBackupDir } from './utils/backup.js';
-import { execFileAsync, isNotFoundError, pathExists, resolveHomePath } from './utils/utils.js';
+import { execFileAsync, isNotFoundError, pathExists, resolveHomePath, writeJsonAtomic } from './utils/utils.js';
 import {
   type ArchiveType,
   type ArchiveFormat,
@@ -1718,13 +1718,13 @@ export const saveSkillsIndex = saveSkillsRegistry;
 async function saveSkillOwnershipState(homeDir: string, state: SkillOwnershipState): Promise<void> {
   const stateFile = getSkillOwnershipStateFile(homeDir);
   await mkdir(dirname(stateFile), { recursive: true });
-  await writeFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  await writeJsonAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`); // #489
 }
 
 async function saveSourceState(homeDir: string, name: string, state: SourceState): Promise<void> {
   const stateFile = getSourceStateFile(homeDir, name);
   await mkdir(join(getSyncPaths(homeDir).syncDir, '.sources', name), { recursive: true });
-  await writeFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  await writeJsonAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`); // #489
 }
 
 function normalizeSkillOwnershipState(value: unknown): SkillOwnershipState {

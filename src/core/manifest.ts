@@ -166,7 +166,8 @@ export async function loadManifestHistory(homeDir: string): Promise<ManifestHist
 export async function saveManifestHistory(homeDir: string, history: ManifestHistory): Promise<void> {
   const { historyFile, syncDir } = getSyncPaths(homeDir);
   await mkdir(syncDir, { recursive: true });
-  await writeFile(historyFile, `${JSON.stringify(history, null, 2)}\n`, 'utf8');
+  // #489: temp + fsync + rename, previous version kept as .bak (a crash never leaves a truncated history).
+  await writeJsonAtomic(historyFile, `${JSON.stringify(history, null, 2)}\n`);
 }
 
 export function applyRemoteSnapshot(
