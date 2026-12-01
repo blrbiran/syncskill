@@ -25,7 +25,7 @@ export interface SyncSkillConfig {
   private_agents: string[];
   pull_backup?: boolean;
   /** Tester #490: the ssh defaults carried over from `syncskills`; a server's own value wins. */
-  ssh_defaults?: { port?: number; identity_file?: string };
+  ssh_defaults?: { port?: number; identity_file?: string; multiplex?: boolean };
 }
 
 export interface ConfiguredServer {
@@ -40,6 +40,9 @@ export interface ConfiguredServer {
   node_bin?: string;
   /** Issue 408: ssh ConnectTimeout; the transport calls ssh unattended (BatchMode). */
   connect_timeout_ms?: number;
+  /** Issue 538: share one ssh connection per server (ControlMaster); off with `ssh_defaults.multiplex: false` or
+   * `SYNCSKILL_SSH_MULTIPLEX=0`. Absent means off, so only a server resolved from config opts in. */
+  ssh_multiplex?: boolean;
   remote_agents: Record<string, string>;
 }
 

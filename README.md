@@ -157,6 +157,16 @@ syncskill remote add alpha --host alpha.example.com --node-bin "$HOME/.nvm/versi
 | `syncskill sync [server\|--all] [--timeout <seconds>] [--cross-server-policy <policy>] [--on-conflict <policy>] [--on-remote-deletion <policy>]` | Full sync (pull then push) |
 | `syncskill prune [server\|--all] [--apply] [--older-than <hours>]` | List (or with `--apply`, delete) staging trees an interrupted push left on the remote; defaults to a 24-hour dry run |
 
+A push to a server with no remote agents copies the skills but links them into no agent; it warns `no-remote-agents` (in text and in `--json` `data.warnings`). Run `syncskill refresh <server> --remote` to discover the remote agents, or declare one with `syncskill remote agent add <server> <name> <path>`.
+
+#### SSH connection sharing
+
+One push makes a dozen or more ssh connections (each remote step, and rsync's own). syncskill shares one connection per server through OpenSSH multiplexing: every `ssh` it runs, and rsync's `-e` ssh, gets `-o ControlMaster=auto -o ControlPath=/tmp/syncskill-<uid>/%C -o ControlPersist=60s`. A push then handshakes once — faster, and OpenSSH 10.1+ prints its post-quantum key-exchange warning once instead of on every connection. The shared connection closes 60 seconds after its last use.
+
+- The socket directory is created with mode `0700`. If it exists but is not yours, is a symlink, or is open to other users, syncskill does not use it or change it, and connects without sharing. `SYNCSKILL_SSH_CONTROL_DIR` moves it. A directory whose socket path would exceed the 104-byte Unix socket limit also turns sharing off.
+- These command-line options take precedence over `ControlMaster`/`ControlPath`/`ControlPersist` in `~/.ssh/config`. To leave those to your ssh config (or if sharing causes trouble), turn it off with `syncskill config set ssh_defaults.multiplex false` or `SYNCSKILL_SSH_MULTIPLEX=0`.
+- Not used on Windows.
+
 ### Diagnostics
 
 | Command | Description |

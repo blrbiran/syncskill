@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync } from 'node:fs';
 import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
@@ -84,10 +85,62 @@ function connectTimeoutSeconds(server: ConfiguredServer): number {
   return Math.max(1, Math.round(ms / 1000));
 }
 
+/** A unix socket path is at most 103 bytes on macOS (104 with the NUL). ssh binds the master's socket at the
+ * expanded ControlPath plus a 17-byte random suffix, and `%C` expands to 40 hex characters. */
+const MAX_SOCKET_PATH_BYTES = 103;
+const CONTROL_PATH_TOKEN_BYTES = 40;
+const CONTROL_PATH_BIND_SUFFIX_BYTES = 17;
+const CONTROL_PERSIST = '60s';
+
+/** The directory under it must stay short, so not `$TMPDIR` (macOS's is ~50 bytes already). */
+export function controlDir(): string {
+  const override = process.env.SYNCSKILL_SSH_CONTROL_DIR?.trim();
+  return override === undefined || override === '' ? `/tmp/syncskill-${process.getuid?.() ?? 'user'}` : override.replace(/\/+$/, '');
+}
+
+export function controlPathFits(dir: string): boolean {
+  return Buffer.byteLength(dir) + 1 + CONTROL_PATH_TOKEN_BYTES + CONTROL_PATH_BIND_SUFFIX_BYTES <= MAX_SOCKET_PATH_BYTES;
+}
+
+const usableControlDirs = new Map<string, boolean>();
+
+/** The directory holds live sockets to the user's servers: it must be ours, a real directory, and closed to others.
+ * One that is not (another user created it first, a symlink, a wider mode) turns multiplexing off; it is never
+ * chmod'ed or replaced. */
+function ensureControlDir(dir: string): boolean {
+  const known = usableControlDirs.get(dir);
+  if (known !== undefined) return known;
+  let usable = false;
+  try {
+    try {
+      mkdirSync(dir, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const stats = lstatSync(dir);
+    usable = stats.isDirectory() && (process.getuid === undefined || stats.uid === process.getuid()) && (stats.mode & 0o077) === 0;
+  } catch {
+    usable = false;
+  }
+  usableControlDirs.set(dir, usable);
+  return usable;
+}
+
+/** Issue 538: one push opens a dozen ssh connections, and OpenSSH >= 10.1 prints its post-quantum warning on each
+ * handshake. A shared master per server makes it one handshake (one warning) per push; the master exits
+ * CONTROL_PERSIST after its last client. Command-line options win over ~/.ssh/config, so a user's own ControlPath
+ * for the host is not used here; `ssh_defaults.multiplex: false` hands control back to it. */
+function multiplexOptions(server: ConfiguredServer): string[] {
+  if (server.ssh_multiplex !== true || process.platform === 'win32') return [];
+  const dir = controlDir();
+  if (!controlPathFits(dir) || !ensureControlDir(dir)) return [];
+  return ['-o', 'ControlMaster=auto', '-o', `ControlPath=${dir}/%C`, '-o', `ControlPersist=${CONTROL_PERSIST}`];
+}
+
 /** Issue 408: unattended calls never wait on a password or host-key prompt, and an unreachable host
  * fails inside the configured window instead of hanging. */
 function sshOptions(server: ConfiguredServer): string[] {
-  return ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeoutSeconds(server)}`];
+  return ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeoutSeconds(server)}`, ...multiplexOptions(server)];
 }
 
 export interface TransportRuntime {

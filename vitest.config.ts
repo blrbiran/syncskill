@@ -6,6 +6,7 @@ export default defineConfig({
   test: {
     exclude: [...configDefaults.exclude, '**/.claude/**', '**/.worktrees/**'],
     // Issue #614: the integration tests run dist/index.js; rebuild it first when it is not built from these sources.
-    globalSetup: ['./tests/setup/build-dist.ts'],
+    // Issue 538: tests never create or use the real ssh control-socket directory.
+    globalSetup: ['./tests/setup/build-dist.ts', './tests/setup/ssh-control-dir.ts'],
   },
 });

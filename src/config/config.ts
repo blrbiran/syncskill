@@ -366,6 +366,7 @@ export function getConfiguredServer(config: SyncSkillConfig, name: string): Conf
     ...(typeof raw.remote_repo === 'string' ? { remote_repo: raw.remote_repo } : {}),
     ...(typeof raw.node_bin === 'string' ? { node_bin: raw.node_bin } : {}),
     ...(typeof raw.connect_timeout_ms === 'number' ? { connect_timeout_ms: raw.connect_timeout_ms } : {}),
+    ssh_multiplex: defaults.multiplex !== false && !/^(0|false|no|off)$/i.test(process.env.SYNCSKILL_SSH_MULTIPLEX?.trim() ?? ''),
     remote_agents: isRecord(raw.remote_agents)
       ? Object.fromEntries(
           Object.entries(raw.remote_agents).filter((entry): entry is [string, string] => typeof entry[1] === 'string')

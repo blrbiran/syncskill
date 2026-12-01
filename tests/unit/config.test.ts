@@ -570,6 +570,8 @@ describe('getConfiguredServer', () => {
       port: 2222,
       identity_file: '/Users/demo/.ssh/id_syncskill',
       remote_repo: '/srv/syncskill',
+      // Issue 538: connection sharing is on unless ssh_defaults.multiplex or SYNCSKILL_SSH_MULTIPLEX turns it off.
+      ssh_multiplex: true,
       remote_agents: {
         claude: '~/.claude/skills',
         qoder: '~/.qoder/skills'
