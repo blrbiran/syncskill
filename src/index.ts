@@ -157,7 +157,7 @@ import {
 } from './source.js';
 import { rebuildRegistryV2 } from './core/registry-builder.js';
 import { saveSkillsRegistryV2 } from './core/skills-registry.js';
-import { formatPushWarning, pullFromServer, pullFromServers, pushToServers, syncServers, type PullResult, type PushResult, type SyncResult } from './core/sync_engine.js';
+import { formatPushWarning, formatRemoteStateNote, previewServerManifest, pullFromServer, pullFromServers, pushToServers, syncServers, type PullResult, type PushResult, type RemoteStateNote, type SyncResult } from './core/sync_engine.js';
 import { formatDashboardSummary, loadDashboardSummary } from './dashboard.js';
 
 function getCommandPath(command: Command): string {
@@ -704,12 +704,32 @@ function formatSkillRows(action: 'pull' | 'push', result: PullResult | PushResul
   return action === 'pull' ? formatPullRows(result as PullResult) : formatPushRows(result as PushResult);
 }
 
-/** Spec 2026-12-02 §5.3: a read-only result names its remote state as the cache, as of the oldest server's last read. */
-function summarizeRemoteState(notes: Array<{ as_of: string | null } | undefined>): Record<string, unknown> {
-  const present = notes.filter((note): note is { as_of: string | null } => note !== undefined);
+/** Spec 2026-12-02 §5.3: a read-only result names its remote state as the cache, as of the oldest server's last read.
+ * #620: `remote` only when `--remote` read every server's disk; a failed read is named in `fallback`. */
+function summarizeRemoteState(notes: Array<Partial<RemoteStateNote> & { as_of: string | null } | undefined>): Record<string, unknown> {
+  const present = notes.filter((note): note is Partial<RemoteStateNote> & { as_of: string | null } => note !== undefined);
   if (present.length === 0) return {};
-  const times = present.map((note) => note.as_of).filter((value): value is string => value !== null).sort();
-  return { remote_state: { source: 'cache', as_of: present.some((note) => note.as_of === null) ? null : times[0] ?? null } };
+  const cached = present.filter((note) => note.source !== 'remote');
+  const fallback = present.find((note) => note.fallback !== undefined)?.fallback;
+  const earliest = (list: typeof present): string | null => {
+    const times = list.map((note) => note.as_of).filter((value): value is string => value !== null).sort();
+    return list.some((note) => note.as_of === null) ? null : times[0] ?? null;
+  };
+  if (cached.length === 0) return { remote_state: { source: 'remote', as_of: earliest(present) } };
+  return { remote_state: { source: 'cache', as_of: earliest(cached), ...(fallback ? { fallback } : {}) } };
+}
+
+/** #620: `--remote` was asked for and a read failed; the plan was shown from the cache, and the exit code says so. */
+function exitForRemoteFallback(notes: Array<RemoteStateNote | undefined>): void {
+  const fallback = notes.find((note) => note?.fallback !== undefined)?.fallback;
+  if (fallback) process.exit(errorCodeToExitCode(fallback.code));
+}
+
+/** #620: `--remote` reads the remote disk for a preview; a real push/pull/sync already does, so it needs --dry-run. */
+function refuseRemoteWithoutDryRun(command: string, options: { remote?: boolean; dryRun?: boolean }): boolean {
+  if (options.remote !== true || options.dryRun === true) return false;
+  failWithOutputError('E_USAGE', `--remote applies to ${command} --dry-run`, `A real ${command} already reads the remote disk; add --dry-run to preview against it`);
+  return true;
 }
 
 function summarizePushResults(results: PushResult[]): Record<string, unknown> {
@@ -3286,23 +3306,45 @@ export function createProgram(homeDir?: string): Command {
   program
     .command('status')
     .description('Show reconciliation status for all tracked manifests')
-    .action(async () => {
-      const manifests = await loadTrackedManifests(resolvedHomeDir);
+    .option('--remote', 'Read each configured server\'s disk once (read-only) instead of the cached remote state')
+    .action(async (options: { remote?: boolean }) => {
+      const unrefreshed = program.opts<{ refresh?: boolean }>().refresh === false;
+      if (options.remote === true && unrefreshed) {
+        return failWithOutputError('E_USAGE', '--remote cannot be combined with --no-refresh', 'Use `status --no-refresh` for stored state, or `status --remote` to read the remote disk');
+      }
+      let manifests = await loadTrackedManifests(resolvedHomeDir);
+      const configured = options.remote === true ? new Set(Object.keys((await loadConfig(resolvedHomeDir)).servers)) : new Set<string>();
+      // #620: each row's remote side comes from the cache unless --remote reads the server's disk (no receiver deploy).
+      const notes: RemoteStateNote[] = [];
+      manifests = await Promise.all(manifests.map(async (manifest) => {
+        if (configured.has(manifest.server)) {
+          const preview = await previewServerManifest(resolvedHomeDir, manifest.server, { remoteRead: true });
+          notes[manifests.indexOf(manifest)] = preview.remoteState ?? { source: 'cache', as_of: null };
+          return preview.manifest;
+        }
+        notes[manifests.indexOf(manifest)] = { source: 'cache', as_of: await readStoredManifestUpdatedAt(resolvedHomeDir, manifest.server) };
+        return manifest;
+      }));
 
       if (program.opts<{ json?: boolean }>().json) {
-        const asOf = await Promise.all(manifests.map((manifest) => readStoredManifestUpdatedAt(resolvedHomeDir, manifest.server)));
         getGlobalOutput().result(true, {
           data: {
-            ...buildStatusJson(manifests, { unrefreshed: program.opts<{ refresh?: boolean }>().refresh === false }),
-            ...summarizeRemoteState(asOf.map((as_of) => ({ as_of })))
+            ...buildStatusJson(manifests, { unrefreshed }),
+            ...summarizeRemoteState(notes)
           }
         });
+        exitForRemoteFallback(notes);
         return;
       }
 
       for (const line of formatStatusLines(manifests)) {
         console.log(line);
       }
+      // #620: the same note a dry run prints; on stderr so the tab-separated rows on stdout stay parseable.
+      for (const [index, manifest] of manifests.entries()) {
+        console.error(`${manifest.server}: ${formatRemoteStateNote(manifest.server, notes[index]!).trim()}`);
+      }
+      exitForRemoteFallback(notes);
     });
 
   program
@@ -3541,13 +3583,15 @@ export function createProgram(homeDir?: string): Command {
     .description('Push local skill changes to one server or all configured servers')
     .option('--all', 'Push to all configured servers')
     .option('--dry-run', 'Preview changes without pushing')
+    .option('--remote', 'With --dry-run: read the remote disk once (read-only) instead of the cached remote state')
     .option('--timeout <seconds>', 'Per-server timeout in seconds (running rsync, scp, or ssh may continue after the CLI exits)', parseInteger)
     .option('--on-conflict <policy>', 'How to resolve per-server conflicts: keep-local, keep-remote, skip, abort', parseOnConflict)
     .option('-y, --yes', 'Skip confirmation prompts')
     .addOption(new Option('--on-local-deletion <policy>').hideHelp())
     .addOption(new Option('--accept-empty').hideHelp())
-    .action(async (server: string | undefined, options: { all?: boolean; dryRun?: boolean; timeout?: number; onConflict?: 'keep-local' | 'keep-remote' | 'skip' | 'abort'; yes?: boolean; onLocalDeletion?: string; acceptEmpty?: boolean }) => {
+    .action(async (server: string | undefined, options: { all?: boolean; dryRun?: boolean; remote?: boolean; timeout?: number; onConflict?: 'keep-local' | 'keep-remote' | 'skip' | 'abort'; yes?: boolean; onLocalDeletion?: string; acceptEmpty?: boolean }) => {
       if (options.acceptEmpty) return refuseAcceptEmpty('push', server);
+      if (refuseRemoteWithoutDryRun('push', options)) return;
       try {
         // Issue 411: the mature CLI's push/sync took --on-local-deletion. Here the same need is served
         // by --yes-destructive (or the prompt), and the pull direction has --on-remote-deletion; say so
@@ -3566,6 +3610,7 @@ export function createProgram(homeDir?: string): Command {
         const json = program.opts<{ json?: boolean }>().json === true;
         const results = await pushToServers(resolvedHomeDir, targetServers, {
           dryRun: options.dryRun,
+          ...(options.remote === true ? { remoteRead: true } : {}),
           noRefresh: !program.opts<{ refresh: boolean }>().refresh,
           timeout: options.timeout,
           onConflict: options.onConflict,
@@ -3586,6 +3631,7 @@ export function createProgram(homeDir?: string): Command {
         }
 
         getGlobalOutput().result(true, summarizePushResults(results));
+        exitForRemoteFallback(results.map((result) => result.remote_state));
 
         // #623: the other skills were pushed; a per-skill transport failure still fails the command.
         if (results.some((result) => (result.failed ?? []).length > 0)) process.exit(ExitCode.NETWORK_ERROR);
@@ -3608,6 +3654,7 @@ export function createProgram(homeDir?: string): Command {
     .description('Pull remote skill changes from one server or all configured servers')
     .option('--all', 'Pull from all configured servers')
     .option('--dry-run', 'Preview changes without pulling')
+    .option('--remote', 'With --dry-run: read the remote disk once (read-only) instead of the cached remote state')
     .option('--timeout <seconds>', 'Per-server timeout in seconds (running rsync, scp, or ssh may continue after the CLI exits)', parseInteger)
     .option('--cross-server-policy <policy>', 'How to resolve cross-server conflicts: first-wins, last-wins, abort, prompt, or server:<name>')
     .option('--on-conflict <policy>', 'How to resolve per-server conflicts: keep-local, keep-remote, skip, abort', parseOnConflict)
@@ -3620,6 +3667,7 @@ export function createProgram(homeDir?: string): Command {
       options: {
         all?: boolean;
         dryRun?: boolean;
+        remote?: boolean;
         timeout?: number;
         pullBackup?: boolean;
         yes?: boolean;
@@ -3631,6 +3679,7 @@ export function createProgram(homeDir?: string): Command {
       }
     ) => {
       if (options.acceptEmpty) return refuseAcceptEmpty('pull', server);
+      if (refuseRemoteWithoutDryRun('pull', options)) return;
       try {
         const noInteractive = isNoInteractive(program);
         const json = program.opts<{ json?: boolean }>().json === true;
@@ -3639,6 +3688,7 @@ export function createProgram(homeDir?: string): Command {
 
         const results = await pullFromServers(resolvedHomeDir, targetServers, {
           dryRun: options.dryRun,
+          ...(options.remote === true ? { remoteRead: true } : {}),
           timeout: options.timeout,
           pullBackup: options.pullBackup,
           yes: options.yes,
@@ -3658,6 +3708,7 @@ export function createProgram(homeDir?: string): Command {
         }
 
         getGlobalOutput().result(true, summarizePullResults(results));
+        exitForRemoteFallback(results.map((result) => result.remote_state));
 
         if (shouldExitDirtySkip(results, {
           strict: isStrictMode(),
@@ -3677,6 +3728,7 @@ export function createProgram(homeDir?: string): Command {
     .description('Pull then push changes for one server or all configured servers')
     .option('--all', 'Sync all configured servers')
     .option('--dry-run', 'Preview changes without syncing')
+    .option('--remote', 'With --dry-run: read the remote disk once (read-only) instead of the cached remote state')
     .option('--timeout <seconds>', 'Per-server timeout in seconds (running rsync, scp, or ssh may continue after the CLI exits)', parseInteger)
     .option('--cross-server-policy <policy>', 'How to resolve cross-server conflicts: first-wins, last-wins, abort, prompt, or server:<name>')
     .option('--on-conflict <policy>', 'How to resolve per-server conflicts: keep-local, keep-remote, skip, abort', parseOnConflict)
@@ -3690,6 +3742,7 @@ export function createProgram(homeDir?: string): Command {
       options: {
         all?: boolean;
         dryRun?: boolean;
+        remote?: boolean;
         timeout?: number;
         pullBackup?: boolean;
         yes?: boolean;
@@ -3702,6 +3755,7 @@ export function createProgram(homeDir?: string): Command {
       }
     ) => {
       if (options.acceptEmpty) return refuseAcceptEmpty('sync', server);
+      if (refuseRemoteWithoutDryRun('sync', options)) return;
       try {
         if (options.onLocalDeletion !== undefined) {
           return failWithOutputError(
@@ -3718,6 +3772,7 @@ export function createProgram(homeDir?: string): Command {
 
         const results = await syncServers(resolvedHomeDir, targetServers, {
           dryRun: options.dryRun,
+          ...(options.remote === true ? { remoteRead: true } : {}),
           noRefresh: !globalOptions.refresh,
           timeout: options.timeout,
           pullBackup: options.pullBackup,
@@ -3766,6 +3821,7 @@ export function createProgram(homeDir?: string): Command {
         }
 
         getGlobalOutput().result(true, summarizeSyncResults(results));
+        exitForRemoteFallback(results.map((result) => result.push.remote_state ?? result.pull.remote_state));
 
         if (results.some((result) => (result.push.failed ?? []).length > 0)) process.exit(ExitCode.NETWORK_ERROR);
 

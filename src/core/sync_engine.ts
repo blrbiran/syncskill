@@ -33,6 +33,7 @@ import {
   pullSkillDirectory,
   pushManifest,
   pushSkillDirectory,
+  receiverNeedsUpdate,
   withTimeout,
   type ReceiverConfigPayload,
   type TransportRuntime
@@ -46,6 +47,8 @@ export interface SyncEngineOptions {
   runtime?: TransportRuntime;
   now?: string;
   dryRun?: boolean;
+  /** #620: with dryRun, read the remote disk once (read-only `scan-skills`) instead of the cache. */
+  remoteRead?: boolean;
   noRefresh?: boolean;
   yes?: boolean;
   noInteractive?: boolean;
@@ -136,8 +139,11 @@ export interface PushResult {
 
 /** Spec 2026-12-02 §5.3: read-only output says where its remote state came from. */
 export interface RemoteStateNote {
-  source: 'cache';
+  /** #620: `remote` when `--remote` read the remote disk in this command. */
+  source: 'cache' | 'remote';
   as_of: string | null;
+  /** #620: `--remote` was asked for but the read failed; the cache was used instead. */
+  fallback?: { code: string; reason: string };
 }
 
 export interface PushFailure {
@@ -487,7 +493,7 @@ async function planCrossServerResolution(
 
   for (const serverName of targetServers) {
     const server = getConfiguredServer(config, serverName);
-    const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true);
+    const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
     manifests.push({ server: serverName, manifest: updated.manifest });
   }
 
@@ -549,7 +555,7 @@ async function pushToServer(
       : includeState.kind === 'unset'
         ? [{ code: 'no-skills-configured', detail: 'skills.include is not set and no links are configured. Local skills can still be uploaded. Push will not remove remote skills.' }]
         : [];
-    const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true);
+    const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
     const savedReceiverBackup = await loadReceiverBackupIfExists(homeDir, serverName);
     let receiverBackup = savedReceiverBackup;
     if (!savedReceiverBackup && options.dryRun) {
@@ -800,7 +806,7 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const config = await loadConfig(homeDir);
   const server = getConfiguredServer(config, serverName);
   const runtime = options.runtime ?? createTransportRuntime();
-  const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true);
+  const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
   if (updated.remoteUnknown && options.json !== true) console.log(`  warning: remote-state-unknown: no syncskill receiver on ${serverName}; a dry run does not install one`);
   let manifest = applyConflictPolicy(
     updated.manifest,
@@ -1051,7 +1057,8 @@ async function prepareManifest(
   server: ConfiguredServer,
   runtime: TransportRuntime,
   now?: string,
-  readOnly = false
+  readOnly = false,
+  remoteRead = false
 ): Promise<{
   previousManifest: ServerManifest;
   manifest: ServerManifest;
@@ -1069,7 +1076,8 @@ async function prepareManifest(
   const cachedHashes = Object.fromEntries(
     Object.entries(previousManifest.skills).map(([skill, state]) => [skill, state.remote_hash]).filter((entry): entry is [string, string] => entry[1] !== null)
   );
-  const scan = readOnly ? null : await fetchRemoteState(server, runtime, previousManifest);
+  const preview = readOnly && remoteRead ? await previewRemoteState(server, runtime, previousManifest) : null;
+  const scan = readOnly ? preview?.scan ?? null : await fetchRemoteState(server, runtime, previousManifest);
   const remoteUnreadable = scan?.unreadable ?? [];
   const remoteHashes: Record<string, string> = scan ? { ...scan.remoteHashes } : cachedHashes;
   for (const skill of remoteUnreadable) {
@@ -1118,8 +1126,40 @@ async function prepareManifest(
     remoteUnknown,
     resolved,
     remoteUnreadable,
-    ...(readOnly ? { remoteState: { source: 'cache' as const, as_of: await readStoredManifestUpdatedAt(homeDir, server.name) } } : {})
+    ...(readOnly
+      ? {
+          remoteState: preview?.scan
+            ? { source: 'remote' as const, as_of: updatedAt }
+            : { source: 'cache' as const, as_of: await readStoredManifestUpdatedAt(homeDir, server.name), ...(preview?.fallback ? { fallback: preview.fallback } : {}) }
+        }
+      : {})
   };
+}
+
+/**
+ * #620: `--remote` on a read-only command. One `scan-skills` and nothing else: no receiver deploy, no mkdir. A receiver
+ * that is missing or not this CLI's is not asked (its scan may mean something else), and a failed read falls back to the
+ * cache with the reason. A legacy or empty remote throws as the real run would, since the real run would stop there too.
+ */
+async function previewRemoteState(
+  server: ConfiguredServer,
+  runtime: TransportRuntime,
+  localManifest: ServerManifest
+): Promise<{ scan?: { remoteHashes: Record<string, string>; unreadable: string[] }; fallback?: { code: string; reason: string } }> {
+  try {
+    if (await receiverNeedsUpdate(server, runtime, { throwOnTransport: true })) {
+      return { fallback: { code: 'E_RECEIVER_UNSUPPORTED', reason: `the receiver on ${server.name} is missing or older than this CLI; a real run installs it first` } };
+    }
+    const scan = await scanRemoteSkills(server, runtime);
+    assertRemoteManifestCurrent(server, scan.manifestVersion);
+    assertScanNotEmpty(server, scan, localManifest);
+    return { scan: { remoteHashes: scan.remoteHashes, unreadable: scan.unreadable } };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const match = /^(E_[A-Z_]+):\s*(.*)$/s.exec(message);
+    if (match?.[1] === 'E_REMOTE_MANIFEST_LEGACY' || match?.[1] === 'E_REMOTE_SCAN_EMPTY') throw error;
+    return { fallback: { code: match?.[1] ?? 'E_REMOTE_TRANSPORT', reason: (match?.[2] ?? message).split('\n')[0]!.slice(0, 300) } };
+  }
 }
 
 /** Spec 2026-12-02 §5.3: one `scan-skills` per command, after the receiver redeploy; both guards run before any write. */
@@ -1464,7 +1504,20 @@ export function formatPushWarning(warning: PushWarning): string {
 
 /** Spec 2026-12-02 §5.3: the one human line a read-only plan prints about where its remote state came from. */
 export function formatRemoteStateNote(server: string, note: RemoteStateNote): string {
-  return `  remote state from cache (as of ${note.as_of ?? 'never'}); run without --dry-run or \`syncskill refresh ${server} --remote\` to read the remote disk`;
+  if (note.source === 'remote') return `  remote state read from ${server}'s disk just now (--remote)`;
+  if (note.fallback) return `  could not read ${server}'s disk (${note.fallback.code}: ${note.fallback.reason}); remote state from cache (as of ${note.as_of ?? 'never'})`;
+  return `  remote state from cache (as of ${note.as_of ?? 'never'}); add --remote, run without --dry-run, or run \`syncskill refresh ${server} --remote\` to read the remote disk`;
+}
+
+/** #620: a status preview -- the same read-only manifest a dry run plans from, with `--remote` reading the remote disk. */
+export async function previewServerManifest(
+  homeDir: string,
+  serverName: string,
+  options: { remoteRead?: boolean; runtime?: TransportRuntime } = {}
+): Promise<{ manifest: ServerManifest; remoteState?: RemoteStateNote }> {
+  const server = getConfiguredServer(await loadConfig(homeDir), serverName);
+  const updated = await prepareManifest(homeDir, server, options.runtime ?? createTransportRuntime(), undefined, true, options.remoteRead === true);
+  return { manifest: updated.manifest, remoteState: updated.remoteState };
 }
 
 /** Tester #477: the dry-run plan a person reads, rendered only from the result --json reports. */

@@ -589,7 +589,7 @@ export async function probeServerAccess(
   }
 }
 
-export async function receiverNeedsUpdate(server: ConfiguredServer, runtime: TransportRuntime): Promise<boolean> {
+export async function receiverNeedsUpdate(server: ConfiguredServer, runtime: TransportRuntime, options: { throwOnTransport?: boolean } = {}): Promise<boolean> {
   const receiverContent = await readFile(new URL('../receiver/sync_receiver.mjs', import.meta.url), 'utf8');
   const localHash = createHash('md5').update(receiverContent).digest('hex');
 
@@ -597,7 +597,11 @@ export async function receiverNeedsUpdate(server: ConfiguredServer, runtime: Tra
     const result = await runtime.exec('ssh', buildSshArgs(server, ['md5sum', quoteRemotePath(remoteReceiver(server))]));
     const remoteHash = result.stdout.split(/\s+/)[0];
     return localHash !== remoteHash;
-  } catch {
+  } catch (error) {
+    // #620: a read-only preview must not report "receiver outdated" for a host it could not reach.
+    if (options.throwOnTransport === true && isTransportFailure(error)) {
+      throw new Error(`E_REMOTE_TRANSPORT: cannot reach ${server.name}: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`, { cause: error });
+    }
     // Remote file doesn't exist or md5sum failed
     return true;
   }

@@ -123,7 +123,7 @@ Repeated installs from the same git or HTTP source reuse the existing source ent
 
 | Command | Description |
 |---------|-------------|
-| `syncskill status` | Show sync status for all tracked servers |
+| `syncskill status [--remote]` | Show sync status for all tracked servers (`--remote`: read each server's disk, read-only, instead of the cache) |
 | `syncskill diff <server>` | Show pending changes for one server |
 | `syncskill resolve <skill>` | Resolve a conflict |
 | `syncskill restore <skill> [--server <server>\|--all-servers\|--dry-run]` | Restore the latest pre-pull backup, write a pre-restore snapshot, and mark tracked manifests as conflict |
@@ -166,7 +166,8 @@ What push and pull treat as "the local skill" and "the remote skill":
 
 - **Local**: a managed directory under `~/.syncskill/skills/<name>`, or else the skill a configured source provides (the same lookup `link build` uses). A skill whose content lives in `sources.<s>.path` is hashed and pushed from there; it is never planned as a deletion. A recorded skill with no content anywhere shows as `missing-local` in `status`, and only that state can become a remote deletion. While any source cannot be read, push deletes nothing on that server (`local-presence-unverifiable`); a name a source ignores is kept (`source-ignored-kept`).
 - **Remote**: `push`, `pull` and `sync` hash `<remote_repo>/skills/<name>` on the remote disk in the same command (one `scan-skills` call); the remote `manifest.json` is only the baseline. A direct edit on the server is pulled, and an edit on both sides is a conflict. An entry there that is not a real directory is `remote_presence: unverifiable`: kept, never pulled, deleted or replaced. If the scan finds no skills while a manifest lists some, the command stops with `E_REMOTE_SCAN_EMPTY` (exit 8).
-- **`--dry-run` and `status`** send no SSH; their remote state is the cache, said in `--json` `data.remote_state: {"source": "cache", "as_of": …}` and in one line of the plan.
+- **`--dry-run` and `status`** send no SSH; their remote state is the cache, said in `--json` `data.remote_state: {"source": "cache", "as_of": …}`, in one line of the plan, and (for text `status`) one `<server>: remote state from cache (as of …)` line per server on stderr.
+- **`--remote` on `status` and on `push`/`pull`/`sync --dry-run`** reads each server's disk once, read-only (one `md5sum` of the receiver and one `scan-skills`; no receiver deploy, no write), so the preview sees a direct edit on the server the way the real run will (`remote_state.source: "remote"`). If the read fails, or the server's receiver is missing or older than this CLI, the preview falls back to the cache and says why (`remote_state.fallback: {code, reason}`), and the command exits with that code's exit code (5 for ssh, 8 for the receiver) after printing the cached plan. A legacy or empty remote stops the preview with the same error the real run would give. `--remote` without `--dry-run` on push/pull/sync is a usage error (a real run already reads the disk), and so is `status --remote --no-refresh`.
 - **Pull never writes into a source directory**: writes, deletions and keep-remote resolutions for a source-backed skill are skipped with `pull-source-backed` (counted as skipped, so a single-server pull exits 6).
 - **Push is per skill**: a directory that vanished after planning is skipped (`local-skill-vanished`); one skill's transfer failure is named in `data.failed` and the rest are still sent; the command then exits 5.
 

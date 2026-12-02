@@ -123,7 +123,7 @@ In v2, `server probe` is removed.
 
 | Command | Description |
 |---------|-------------|
-| `push [server] [--all] [--dry-run] [--timeout <seconds>] [-y]` | Push skills to remote server |
+| `push [server] [--all] [--dry-run [--remote]] [--timeout <seconds>] [-y]` | Push skills to remote server (`--dry-run --remote`: preview against the remote disk, read-only; also on pull/sync and `status --remote`) |
 | `pull [server] [--all] [--dry-run] [--timeout <seconds>] [--cross-server-policy <policy>] [--on-conflict <policy>] [--on-remote-deletion <policy>] [-y]` | Pull skills from remote server |
 | `sync [server] [--all] [--dry-run] [--timeout <seconds>] [--cross-server-policy <policy>] [--on-conflict <policy>] [--on-remote-deletion <policy>]` | Full sync (pull then push) |
 | `status` | Show sync status for all tracked servers |

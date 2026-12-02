@@ -212,4 +212,97 @@ describe('remote onboarding', { timeout: 30_000 }, () => {
       expect(error?.message).toContain(SELECT_NEW);
     });
   });
+
+  // #620: status and every --dry-run read the cached remote state (no ssh, #555), so a direct edit on the server was
+  // invisible to the preview while the real pull pulled it. Text status now says the state is cached; `--remote` reads
+  // the remote disk once, read-only, and a failed read falls back to the cache and says so (exit per §11.3).
+  describe('previews against the remote disk (#620)', () => {
+    async function editedRemote(): Promise<LocalRemote> {
+      const remote = await fixture();
+      await writeFile(join(remote.bin, 'md5sum'), '#!/bin/sh\nif [ -x /usr/bin/md5sum ]; then exec /usr/bin/md5sum "$@"; fi\nexec /sbin/md5 -r "$@"\n', 'utf8');
+      await chmod(join(remote.bin, 'md5sum'), 0o755);
+      await mkdir(join(remote.home, '.claude', 'skills'), { recursive: true });
+      await writeConfig(remote, { remote_agents: { claude: '~/.claude/skills' }, skills: { include: ['p'] } });
+      await mkdir(join(remote.syncDir, 'skills', 'p'), { recursive: true });
+      await writeFile(join(remote.syncDir, 'skills', 'p', 'SKILL.md'), '# p\n', 'utf8');
+      expect(runCli(remote, ['push', 'alpha', '-y']).status).toBe(0);
+      // Someone edits the skill directly on the server.
+      await writeFile(join(remote.remoteRoot, 'skills', 'p', 'SKILL.md'), '# p edited on the server\n', 'utf8');
+      await clearCalls(remote);
+      return remote;
+    }
+
+    function anyRemoteWrite(calls: string[]): string[] {
+      return [...remoteWrites(calls), ...calls.filter((call) => / sh -s /.test(call) || /cat > /.test(call) || /mkdir -p /.test(call))];
+    }
+
+    type StatusRow = { name: string; action: string };
+
+    it('text status says its remote state is the cache, and when it was read', async () => {
+      const remote = await editedRemote();
+
+      const run = runCli(remote, ['status']);
+
+      expect(run.status).toBe(0);
+      // mutation: drop the status note -> stderr has no such line, red
+      expect(run.stderr).toMatch(/^alpha: remote state from cache \(as of \d{4}-\d{2}-\d{2}T[^)]+\); add --remote/m);
+      expect(await readCalls(remote)).toEqual([]);
+    });
+
+    it('status --remote sees the direct edit, writes nothing, and says the state is the remote disk', async () => {
+      const remote = await editedRemote();
+
+      const cached = runCli(remote, ['--json', 'status']);
+      const live = runCli(remote, ['--json', 'status', '--remote']);
+
+      const rowOf = (run: ReturnType<typeof runCli>) => ((resultData(run)?.servers as Array<{ skills: StatusRow[] }>)[0]!.skills).find((row) => row.name === 'p')?.action;
+      // mutation: ignore --remote (preview from the cache) -> live row is skip, red
+      expect({ cached: rowOf(cached), live: rowOf(live), source: (resultData(live)?.remote_state as { source?: string })?.source, status: live.status })
+        .toEqual({ cached: 'skip', live: 'pull', source: 'remote', status: 0 });
+      // mutation: deploy the receiver in the preview -> a write appears, red
+      expect(anyRemoteWrite(await readCalls(remote))).toEqual([]);
+    });
+
+    it('pull --dry-run --remote plans what the real pull then does', async () => {
+      const remote = await editedRemote();
+
+      // The dry-run plan is the text one (pull --dry-run --json reports no per-skill plan, before and after this change).
+      const cachedPlan = runCli(remote, ['pull', 'alpha', '--dry-run']);
+      const livePlan = runCli(remote, ['pull', 'alpha', '--dry-run', '--remote']);
+      expect(anyRemoteWrite(await readCalls(remote))).toEqual([]);
+      const real = runCli(remote, ['--json', 'pull', 'alpha', '-y']);
+
+      const planned = (run: ReturnType<typeof runCli>) => run.stdout.split('\n').map((line) => line.trim()).filter((line) => /^[+~-] /.test(line));
+      // mutation: ignore --remote on pull -> the live plan is empty like the cached one, red
+      expect({
+        cached: planned(cachedPlan),
+        live: planned(livePlan),
+        liveNote: livePlan.stdout.includes("remote state read from alpha's disk just now (--remote)"),
+        real: (resultData(real)?.pulled as Array<{ skill: string }>).map((entry) => entry.skill)
+      }).toEqual({ cached: [], live: ['~ p (modified)'], liveNote: true, real: ['p'] });
+    });
+
+    it('a --remote read that fails falls back to the cache, says why, and exits 5', async () => {
+      const remote = await editedRemote();
+      const badBin = join(remote.root, 'badbin');
+      await mkdir(badBin, { recursive: true });
+      await writeFile(join(badBin, 'ssh'), '#!/bin/sh\necho "ssh: connect to host alpha.test port 22: Connection refused" >&2\nexit 255\n', 'utf8');
+      await chmod(join(badBin, 'ssh'), 0o755);
+
+      const run = runCli(remote, ['--json', 'status', '--remote'], { PATH: `${badBin}:${remote.env.PATH}` });
+
+      const state = resultData(run)?.remote_state as { source?: string; fallback?: { code?: string } } | undefined;
+      // mutation: report a failed read as exit 0 -> red; mutation: drop the fallback note -> red
+      expect({ status: run.status, source: state?.source, code: state?.fallback?.code }).toEqual({ status: 5, source: 'cache', code: 'E_REMOTE_TRANSPORT' });
+      expect((resultData(run)?.servers as Array<{ skills: StatusRow[] }>)[0]!.skills.map((row) => row.name)).toEqual(['p']);
+    });
+
+    it('--remote on a real push is a usage error: a real push already reads the remote disk', async () => {
+      const remote = await editedRemote();
+
+      const run = runCli(remote, ['--json', 'push', 'alpha', '--remote', '-y']);
+
+      expect({ status: run.status, code: errorCode(run), writes: anyRemoteWrite(await readCalls(remote)) }).toEqual({ status: 2, code: 'E_USAGE', writes: [] });
+    });
+  });
 });
