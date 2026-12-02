@@ -103,6 +103,7 @@ import {
   recoverRemoteBackups,
   refreshRemoteManifestFromServer,
   scanRemoteAgents,
+  scanRemoteSkills,
   type TransportRuntime
 } from '../../src/core/transport.js';
 
@@ -1445,6 +1446,38 @@ describe('transport', () => {
     it("recoverRemoteBackups refuses the same way", async () => {
       await expect(recoverRemoteBackups({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, oldReceiver()))
         .rejects.toThrow(/E_RECEIVER_UNSUPPORTED[\s\S]*alpha[\s\S]*recover-backup/);
+    });
+
+    // #522 residual: a receiver that is not this CLI's (a usage line, any other non-zero exit) used to fall through to
+    // the raw error and end as E_UNEXPECTED (exit 1), indistinguishable from a crash. A usage line is an old receiver;
+    // any other refusal is named with the server, the receiver command and what the receiver said.
+    it("a receiver that prints usage and exits non-zero is an old receiver to upgrade", async () => {
+      const usage: TransportRuntime = {
+        async exec() {
+          throw Object.assign(new Error('ssh exited with code 2: usage: sync_receiver.mjs <command>'),
+            { code: 2, stderr: 'usage: sync_receiver.mjs <command>\n' });
+        }
+      };
+      await expect(scanRemoteSkills({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, usage))
+        .rejects.toThrow(/^E_RECEIVER_UNSUPPORTED: alpha[\s\S]*scan-skills[\s\S]*upgrade/);
+    });
+
+    it("any other receiver failure is E_RECEIVER_FAILED with what the receiver said", async () => {
+      const failing: TransportRuntime = {
+        async exec() {
+          throw Object.assign(new Error('ssh exited with code 1: Error: EACCES: permission denied, scandir'),
+            // Node's form of an uncaught throw: location, source line, caret, then the message.
+            { code: 1, stderr: "file:///srv/.syncskill/sync_receiver.mjs:490\n    const entries = await readdir(skillsDir);\n    ^\n\nError: EACCES: permission denied, scandir '/srv/x'\n    at async scanSkills\n" });
+        }
+      };
+      await expect(scanRemoteSkills({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, failing))
+        .rejects.toThrow(/^E_RECEIVER_FAILED: alpha's receiver failed `scan-skills`: Error: EACCES: permission denied, scandir '\/srv\/x'/);
+    });
+
+    it("scanRemoteAgents reports non-JSON output by name, not as a SyntaxError", async () => {
+      const garbage: TransportRuntime = { async exec() { return { stdout: 'usage: sync_receiver.mjs <command>\n', stderr: '' }; } };
+      await expect(scanRemoteAgents({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, garbage, { deploy: false }))
+        .rejects.toThrow(/^E_RECEIVER_INVALID_OUTPUT: alpha[\s\S]*scan-agents/);
     });
 
     it("a receiver that answers non-JSON output is reported, not thrown as a SyntaxError", async () => {

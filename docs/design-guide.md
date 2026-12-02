@@ -297,7 +297,7 @@ Source of truth: spec §11.3 and `ERROR_EXIT_CODES` in `src/cli/exit-codes.ts`.
 | 5 | `NETWORK_ERROR` | Network/SSH error, timeout | `E_REMOTE_TRANSPORT`, `E_NETWORK`, `E_TIMEOUT`, `E_TAKEOVER_FAILED` |
 | 6 | `DIRTY_SKIP` | Dirty/safety protection skipped the operation | `E_SOURCE_DIRTY` |
 | 7 | `CONFLICT_UNRESOLVED` | Unresolved conflict | `E_UNRESOLVED`, `E_CONFLICT`, `E_TARGET_OCCUPIED` |
-| 8 | `REMOTE_INCONSISTENT` | Remote inconsistent: receiver or remote root unusable | `E_RECEIVER_NODE_TOO_OLD`, `E_RECEIVER_NODE_NOT_FOUND`, `E_RECEIVER_NODE_VERSION`, `E_RECEIVER_UNSUPPORTED`, `E_RECEIVER_INVALID_OUTPUT`, `E_RECEIVER_DEPLOY`, `E_REMOTE_ROOT` |
+| 8 | `REMOTE_INCONSISTENT` | Remote inconsistent: receiver or remote root unusable | `E_RECEIVER_NODE_TOO_OLD`, `E_RECEIVER_NODE_NOT_FOUND`, `E_RECEIVER_NODE_VERSION`, `E_RECEIVER_UNSUPPORTED`, `E_RECEIVER_INVALID_OUTPUT`, `E_RECEIVER_FAILED`, `E_RECEIVER_DEPLOY`, `E_REMOTE_ROOT` |
 
 ### Environment Variables
 

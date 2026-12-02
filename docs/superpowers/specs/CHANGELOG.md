@@ -7,6 +7,7 @@
 ## v2.7.10（2026-12-02 — Orca 会话 `9dc99821`，分支 `fix/remote-onboarding-and-preview`）
 
 - **README 故障排查（#538）**：OpenSSH 10.x 每次连接打印的后量子密钥交换警告可在 `~/.ssh/config` 的对应 `Host` 下用 `WarnWeakCrypto no-pq-kex` 关掉（按本机 `man ssh_config`，OpenSSH_10.3p1 核对）；只是不再提示，连接本身不变。
+- **receiver 失败不再是 `E_UNEXPECTED`（#522 残留，用户可见）**：receiver 打印 usage 行并非 0 退出时报 `E_RECEIVER_UNSUPPORTED`（exit 8，提示用 `syncskill push <server>` 升级 receiver）；其余非 0 退出报新码 `E_RECEIVER_FAILED`（exit 8），message 带服务器名、子命令与 receiver 的错误行（从 Node 未捕获异常的输出里取 `Error: …` 那一行）。`refresh --remote` 用的 `scan-agents` 输出不是 JSON 时报 `E_RECEIVER_INVALID_OUTPUT`，不再是 `SyntaxError`。判据：`tests/integration/transport.test.ts`（#522 一组）、`tests/integration/cli-error-exit.test.ts`。
 
 ---
 

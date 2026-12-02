@@ -2866,6 +2866,7 @@ syncskill 管的是 AI agent 的 skill 文件，本身也必须能被 AI agent /
 | `E_LOCAL_MANIFEST_LEGACY` | error | 本地 `manifests/<server>.json` 的 `version` 存在且 ≠ 1；除 `refresh --remote` 外所有命令停止。`refresh --remote` 把它复制为 `<server>.legacy-v<N>.json`（永不覆盖），以空 baseline 重建 | 3 |
 | `E_REMOTE_SCAN_EMPTY` | error | 远端 `skills/` 扫不到任何技能目录，而远端（v1）或本地 manifest 记有远端技能；什么都不写。唯一出口：`refresh <server> --remote --accept-empty`（两边旧 manifest 留作 `.bak`） | 8 |
 | `E_USAGE_ACCEPT_EMPTY` | error | `--accept-empty` 只被 `refresh --remote` 接受；push/pull/sync 或 `refresh --local` 带它即拒绝 | 2 |
+| `E_RECEIVER_FAILED` | error | receiver 子命令以非 0 退出且既不是 `Unsupported receiver command`／usage 行（那是 `E_RECEIVER_UNSUPPORTED`），也不是 ssh 自身失败（`E_REMOTE_TRANSPORT`）；message 带服务器名、receiver 子命令与 receiver stderr 中的错误行。过去落到 `E_UNEXPECTED`（exit 1）。见 Correction 4 | 8 |
 
 **命名约定（非强制前缀）**：很多运行时/plan code 仍沿用 `E_*` / `W_*` / `I_*` 作为常见命名模式，但公共 `code` API 不要求所有已发布 code 都遵循此前缀。尤其 doctor 诊断可使用稳定字符串（如 `NO_VALID_AGENTS`、`AGENT_PATH_INVALID`、`AGENT_PATH_DUPLICATE`）；是否阻断由 `severity` 决定，调用方应基于 `severity` 判断行为、基于 `code` 识别具体问题，而不是从前缀推断。
 
@@ -3512,3 +3513,7 @@ $ syncskill --json --no-interactive link edit my-skill
 13. doctor `INCLUDE_NOT_VISIBLE`（warning）：每台服务器一条，名字最多 20 个加计数；source 不可读时注明列表可能不全。
 14. 按设计改写的旧测试：`reconciliation-cli.test.ts`/`refresh.test.ts`（无本地内容且 recorded == remote 的行由 `push/local-changed` 变 `skip/missing-local`，内存结果带 `local_presence`，status JSON 带 `remote_state`）；`transport-real-exec.test.ts` #482（rsync exit 12 由错误事件改为 `data.failed`，exit 5 不变）；`sync-engine`/`sync-cli`/`push-deletion-visibility`/`push-result-surfaces` 的假 runtime 改为也回答 `scan-skills`（`tests/helpers/fake-ssh.ts` 的 `scanSkillsFromManifest`），远端删光唯一技能的 pull 用例加一个 bystander 技能。
 15. 另修：真实 runtime stdin 路径缺 `error` 监听导致的未捕获 EPIPE（`transport.ts`）。
+
+## Correction 4 (2026-12-02, Orca 会话 `9dc99821`，分支 `fix/remote-onboarding-and-preview`，基于 main `5881fd6`) — 远端上手与预览
+
+1. **receiver 失败的命名（#522 残留）**：`askReceiver` 对非 0 退出的 receiver 过去只认出 `Unsupported receiver command`，其余（包括打印 usage 行的非本 CLI receiver）原样抛出，落到 `E_UNEXPECTED`（exit 1）。现在 usage 行同样是 `E_RECEIVER_UNSUPPORTED`（exit 8，提示升级 receiver），其余为新码 `E_RECEIVER_FAILED`（exit 8）。`scanRemoteAgents` 改走 `askReceiver`，非 JSON 输出是 `E_RECEIVER_INVALID_OUTPUT` 而不是 `SyntaxError`。

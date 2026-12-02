@@ -96,6 +96,21 @@ describe('errors no command handled go through the failure output', () => {
     noStack(result.stderr);
   });
 
+  // #522 residual: a receiver that prints a usage line and exits non-zero is an old receiver; it used to end as
+  // E_UNEXPECTED, exit 1, like a crash.
+  it('a receiver that prints usage and exits non-zero answers E_RECEIVER_UNSUPPORTED, exit 8', async () => {
+    const env = await syncDir();
+    await withServer(env.dir);
+
+    const result = run(env, ['--sync-dir', env.dir, '--json', '--no-interactive', '--no-refresh', 'prune', 'lab'], {
+      FAKE_SSH_STDERR: 'usage: sync_receiver.mjs <command>', FAKE_SSH_EXIT: '2'
+    });
+
+    expect(result.status).toBe(8);
+    expect(envelope(result.stdout)).toMatchObject({ code: 'E_RECEIVER_UNSUPPORTED' });
+    noStack(result.stderr);
+  });
+
   // The bootstrap script names the remote Node problem on stderr; it used to reach the CLI as "ssh exited with code
   // 8: E_RECEIVER_NODE_TOO_OLD: ..." and end as E_UNEXPECTED, exit 1, so scripts could not tell it from a crash.
   it.each([

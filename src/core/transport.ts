@@ -368,8 +368,7 @@ export async function scanRemoteAgents(
     await deployReceiver(server, runtime);
   }
 
-  const result = await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'scan-agents']));
-  const parsed = JSON.parse(result.stdout || '{}') as {
+  const parsed = await askReceiver(server, runtime, 'scan-agents') as {
     discovered_agents?: unknown[];
     remote_only_skills?: unknown;
   };
@@ -781,16 +780,23 @@ async function askReceiver(
   try {
     ({ stdout } = await runtime.exec('ssh', buildSshArgs(server, remoteArgs)));
   } catch (error) {
-    const text = `${(error as { stderr?: unknown }).stderr ?? ''} ${error instanceof Error ? error.message : String(error)}`;
-    if (/unsupported receiver command/i.test(text)) {
+    const stderr = String((error as { stderr?: unknown }).stderr ?? '').trim();
+    const text = `${stderr} ${error instanceof Error ? error.message : String(error)}`;
+    // #522: every receiver version says "Unsupported receiver command"; a usage line is a receiver that is not this CLI's.
+    if (/unsupported receiver command|^\s*usage:/im.test(text)) {
       throw new Error(
         `E_RECEIVER_UNSUPPORTED: ${server.name}'s receiver does not know \`${receiverCommand}\`; ` +
-        `upgrade it (syncskill push writes the current receiver), then run this again`);
+        `upgrade it (syncskill push writes the current receiver), then run this again`, { cause: error });
     }
     if (isTransportFailure(error)) {
       throw new Error(`E_REMOTE_TRANSPORT: cannot reach ${server.name} to run \`${receiverCommand}\`: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
-    throw error;
+    // Node prints an uncaught throw as `file:line`, the source line, a caret, then `Error: <message>`; name the message.
+    const lines = (stderr === '' ? (error instanceof Error ? error.message : String(error)) : stderr).split('\n').map((line) => line.trim()).filter(Boolean);
+    const said = (lines.find((line) => /^(?:[A-Za-z]*Error|E_[A-Z_]+)\b/.test(line)) ?? lines[0] ?? 'no output').slice(0, 300);
+    throw new Error(
+      `E_RECEIVER_FAILED: ${server.name}'s receiver failed \`${receiverCommand}\`: ${said}. ` +
+      `If the receiver is older than this CLI, upgrade it (syncskill push writes the current receiver), then run this again`, { cause: error });
   }
   try {
     return (stdout.trim() === '' ? {} : JSON.parse(stdout)) as Record<string, unknown>;
