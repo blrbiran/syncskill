@@ -127,6 +127,14 @@ export interface PushResult {
   /** Tester #449: reasons a person should read before trusting the plan (`no-skills-configured`, ...). Tester #477: a
    * stable `code` and its prose `detail` are separate fields, so a script matches the code and a person reads the detail. */
   warnings?: PushWarning[];
+  /** Spec 2026-12-02 §5.4 (#623): skills whose transfer failed; the others were still pushed. Exit 5 when non-empty. */
+  failed?: PushFailure[];
+}
+
+export interface PushFailure {
+  skill: string;
+  code: string;
+  message: string;
 }
 
 export interface PushWarning {
@@ -139,7 +147,8 @@ export interface PushWarning {
     | 'no-remote-agents'
     | 'local-presence-unverifiable'
     | 'source-ignored-kept'
-    | 'pull-source-backed';
+    | 'pull-source-backed'
+    | 'local-skill-vanished';
   detail: string;
 }
 
@@ -693,8 +702,24 @@ async function pushToServer(
     const remoteSkillsForCleanup = remoteSkillListForCleanup ?? await listRemoteSkills(server, runtime);
     const pushPlan = makePlan(remoteSkillsForCleanup);
 
+    // #623: a directory that vanished since the plan is skipped by name, and one skill's transport failure is recorded
+    // while the rest are still sent; rsync is never pointed at a missing source.
+    const pushedSkills: string[] = [];
+    const failed: PushFailure[] = [];
     for (const skill of pushPlan.content) {
-      await pushSkillDirectory(server, updated.resolved.skills.get(skill)?.path ?? join(getSkillsDir(homeDir), skill), skill, runtime);
+      const sourcePath = updated.resolved.skills.get(skill)?.path ?? join(getSkillsDir(homeDir), skill);
+      if (!(await stat(sourcePath).then((entry) => entry.isDirectory(), () => false))) {
+        includeWarnings.push({ code: 'local-skill-vanished', detail: skill });
+        continue;
+      }
+      try {
+        await pushSkillDirectory(server, sourcePath, skill, runtime);
+        pushedSkills.push(skill);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const code = /^(E_[A-Z_]+):\s*/.exec(message);
+        failed.push({ skill, code: code?.[1] ?? 'E_REMOTE_TRANSPORT', message: code ? message.slice(code[0].length) : message });
+      }
     }
 
     // Remote skills not in local config (issue 404), and local deletions to carry. Tester #449: an explicitly empty
@@ -734,16 +759,17 @@ async function pushToServer(
       }
     }
 
-    const finalizedManifest = rerecordInSync(finalizeDeletedSkills(finalizePushedSkills(manifest, pushPlan.content, updated.updatedAt), deletedSkills, updated.updatedAt));
+    const finalizedManifest = rerecordInSync(finalizeDeletedSkills(finalizePushedSkills(manifest, pushedSkills, updated.updatedAt), deletedSkills, updated.updatedAt));
     await pushManifest(server, finalizedManifest, runtime);
     await applyRemoteLinks(server, runtime, receiverConfig, { preserveRemoteSkills });
     await persistManifestState(homeDir, updated.previousManifest, finalizedManifest, updated.updatedAt);
 
     return {
       server: server.name,
-      pushed_skills: pushPlan.content,
+      pushed_skills: pushedSkills,
       deleted_skills: deletedSkills,
       ...(includeWarnings.length === 0 ? {} : { warnings: includeWarnings }),
+      ...(failed.length === 0 ? {} : { failed }),
       skipped_skills: uniqueSorted([
         ...pullSkills,
         ...(options.onConflict === 'skip' ? conflictedSkills : [])

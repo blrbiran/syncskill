@@ -280,6 +280,10 @@ describe('local and remote truth', { timeout: 30_000 }, () => {
     }
     await writeLocalManifest(remote, Object.fromEntries(names.map((name) => [name, row(hashes[name])])));
     await writeRemoteManifest(remote, Object.fromEntries(names.map((name) => [name, row(hashes[name])])));
+    // As after `source update`: the pull registry then points these names at the repo itself, so an ungated pull would
+    // write or delete there (without this state it would target skills/<name> and the repo check below would be vacuous).
+    await mkdir(join(remote.syncDir, '.sources', 'mine'), { recursive: true });
+    await writeFile(join(remote.syncDir, '.sources', 'mine', 'state.json'), JSON.stringify({ materialized_skills: names, updated_at: '2026-01-01T00:00:00.000Z' }), 'utf8');
     return { remote, repo, hashes };
   }
 
@@ -373,15 +377,18 @@ describe('local and remote truth', { timeout: 30_000 }, () => {
     const beforeThree = await snapshot(join(three.repo, 's'));
     const runThree = runCli(three.remote, ['--json', 'pull', 'alpha', '--on-conflict', 'keep-remote', '-y']);
 
+    const shadow = async (remote: LocalRemote) => access(join(remote.syncDir, 'skills', 's')).then(() => true, () => false);
     expect({
       one: [runOne.status, await snapshot(join(one.repo, 's')).catch(() => null), warningsOf(runOne, 'pull-source-backed')],
       two: [runTwo.status, await snapshot(join(two.repo, 's')).catch(() => null), warningsOf(runTwo, 'pull-source-backed')],
-      three: [runThree.status, await snapshot(join(three.repo, 's')).catch(() => null), warningsOf(runThree, 'pull-source-backed')]
+      three: [runThree.status, await snapshot(join(three.repo, 's')).catch(() => null), warningsOf(runThree, 'pull-source-backed')],
+      managedShadow: [await shadow(one.remote), await shadow(two.remote), await shadow(three.remote)]
     }).toEqual({
       // A gated skill counts as skipped, so a single-target pull exits 6 (DIRTY_SKIP), the existing convention.
       one: [6, beforeOne, ['s']],
       two: [6, beforeTwo, ['s']],
-      three: [6, beforeThree, ['s']]
+      three: [6, beforeThree, ['s']],
+      managedShadow: [false, false, false]
     });
   });
 
@@ -504,5 +511,53 @@ describe('local and remote truth: one push plan (#623)', { timeout: 30_000 }, ()
       linkedAfter: ['demo-a'],
       demoA
     });
+  });
+});
+
+describe('local and remote truth: executor (#623)', { timeout: 30_000 }, () => {
+  const tempDirs = useTempDirs();
+
+  async function threeSkills(): Promise<LocalRemote> {
+    const remote = await createLocalRemote();
+    tempDirs.push(remote.root);
+    await writeConfig(remote, { include: ['a', 'b', 'c'] });
+    for (const name of ['a', 'b', 'c']) await writeSkill(join(remote.syncDir, 'skills', name), `# ${name}\n`);
+    return remote;
+  }
+
+  const skillsOf = (run: ReturnType<typeof runCli>, key: string) => ((resultData(run)?.[key] ?? []) as Array<{ skill: string }>).map((entry) => entry.skill).sort();
+  const warned = (run: ReturnType<typeof runCli>, code: string) => ((resultData(run)?.warnings ?? []) as Array<{ code: string; detail: string }>).filter((w) => w.code === code).map((w) => w.detail);
+
+  it('vanished dir is skipped not fatal', async () => {
+    const remote = await threeSkills();
+
+    // The fake rsync removes local `b` while it copies `a`: after the plan, before `b`'s turn.
+    const run = runCli(remote, ['--json', 'push', 'alpha', '-y'], {
+      LRT_RSYNC_VANISH_AFTER: 'a',
+      LRT_RSYNC_VANISH: join(remote.syncDir, 'skills', 'b')
+    });
+
+    expect({
+      status: run.status,
+      pushed: skillsOf(run, 'pushed'),
+      vanished: warned(run, 'local-skill-vanished'),
+      failed: skillsOf(run, 'failed'),
+      rsyncB: (await readCalls(remote)).filter((call) => call.startsWith('rsync ') && call.includes('/skills/b/')),
+      remoteSkills: await remoteSkillNames(remote)
+    }).toEqual({ status: 0, pushed: ['a', 'c'], vanished: ['b'], failed: [], rsyncB: [], remoteSkills: ['a', 'c'] });
+  });
+
+  it('one transport failure does not stop the rest', async () => {
+    const remote = await threeSkills();
+
+    const run = runCli(remote, ['--json', 'push', 'alpha', '-y'], { LRT_RSYNC_FAIL: 'a' });
+
+    const failed = (resultData(run)?.failed ?? []) as Array<{ skill: string; code?: string }>;
+    expect({
+      status: run.status,
+      failed: failed.map((entry) => [entry.skill, entry.code]),
+      pushed: skillsOf(run, 'pushed'),
+      remoteSkills: await remoteSkillNames(remote)
+    }).toEqual({ status: 5, failed: [['a', 'E_REMOTE_TRANSPORT']], pushed: ['b', 'c'], remoteSkills: ['b', 'c'] });
   });
 });

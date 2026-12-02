@@ -693,7 +693,8 @@ function formatPushRows(result: PushResult): string[] {
     ...(result.deleted_skills ?? []).map((skill: string) => `${skill}\t${result.server}\tdelete\tin-sync`),
     ...result.conflicted_skills.map((skill: string) => `${skill}\t${result.server}\tconflict\tconflict`),
     // Tester #477: every warning on its own line; --json carries the same list in data.warnings.
-    ...(result.warnings ?? []).map(formatPushWarning)
+    ...(result.warnings ?? []).map(formatPushWarning),
+    ...(result.failed ?? []).map((failure) => `${failure.skill}\t${result.server}\tfailed\t${failure.code}`)
   ];
 }
 
@@ -710,9 +711,10 @@ function summarizePushResults(results: PushResult[]): Record<string, unknown> {
   const warnings = results.flatMap((result) => (result.warnings ?? []).map(({ code, detail }) => ({ code, server: result.server, detail })));
   const skipped = results.flatMap((result) => result.skipped_skills.map((skill) => ({ skill, server: result.server })));
   const conflicts = results.flatMap((result) => result.conflicted_skills.map((skill) => ({ skill, server: result.server })));
+  const failed = results.flatMap((result) => (result.failed ?? []).map((failure) => ({ ...failure, server: result.server })));
   const servers = results.map((result) => ({
     server: result.server,
-    ok: true,
+    ok: (result.failed ?? []).length === 0,
     pushed: result.pushed_skills.length,
     pulled: 0,
     deleted: (result.deleted_skills ?? []).length,
@@ -737,7 +739,7 @@ function summarizePushResults(results: PushResult[]): Record<string, unknown> {
       warnings,
       skipped,
       conflicts,
-      failed: [],
+      failed,
       changes: [...pushed.map((entry) => ({ op: 'push', ...entry })), ...deleted.map((entry) => ({ op: 'delete', ...entry }))],
       backups: []
     }
@@ -802,9 +804,10 @@ function summarizeSyncResults(results: SyncResult[]): Record<string, unknown> {
   const backups = results.flatMap((result) => result.pull.backups ?? []);
   // Tester #477: the push phase's warnings, as push --json reports them.
   const warnings = results.flatMap((result) => [...(result.pull.warnings ?? []), ...(result.push.warnings ?? [])].map(({ code, detail }) => ({ code, server: result.server, detail })));
+  const failed = results.flatMap((result) => (result.push.failed ?? []).map((failure) => ({ ...failure, server: result.server })));
   const servers = results.map((result) => ({
     server: result.server,
-    ok: true,
+    ok: (result.push.failed ?? []).length === 0,
     pushed: result.push.pushed_skills.length,
     pulled: result.pull.pulled_skills.length,
     skipped: result.pull.skipped_skills.length + result.push.skipped_skills.length,
@@ -825,7 +828,7 @@ function summarizeSyncResults(results: SyncResult[]): Record<string, unknown> {
       warnings,
       skipped,
       conflicts,
-      failed: [],
+      failed,
       changes: [
         ...pulled.map((entry) => ({ op: 'pull', ...entry })),
         ...deleted.map((entry) => ({ op: 'delete', ...entry })),
@@ -3530,6 +3533,9 @@ export function createProgram(homeDir?: string): Command {
 
         getGlobalOutput().result(true, summarizePushResults(results));
 
+        // #623: the other skills were pushed; a per-skill transport failure still fails the command.
+        if (results.some((result) => (result.failed ?? []).length > 0)) process.exit(ExitCode.NETWORK_ERROR);
+
         if (shouldExitDirtySkip(results, {
           strict: isStrictMode(),
           dryRun: options.dryRun,
@@ -3706,6 +3712,8 @@ export function createProgram(homeDir?: string): Command {
         }
 
         getGlobalOutput().result(true, summarizeSyncResults(results));
+
+        if (results.some((result) => (result.push.failed ?? []).length > 0)) process.exit(ExitCode.NETWORK_ERROR);
 
         if (shouldExitDirtySkip(results, {
           strict: isStrictMode(),

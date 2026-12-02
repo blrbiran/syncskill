@@ -117,11 +117,14 @@ describe('transport failures in the real execFile error shape (#456)', () => {
       });
     }
 
-    it('exits 5 with a JSON transport error when rsync exits 12', async () => {
+    // Spec 2026-12-02 §5.4 (#623): one skill's transfer failure is recorded in data.failed and the rest still run; the
+    // command still exits 5. It used to end the run as an error event.
+    it('exits 5 and names the transport failure in data.failed when rsync exits 12', async () => {
       const result = await push('printf "rsync: unexpected end of file\\n" >&2\nexit 12');
       expect(result.status, result.stderr).toBe(5);
-      expect(result.stdout.trim().split('\n').map((line) => JSON.parse(line))).toContainEqual(expect.objectContaining({
-        type: 'error', code: 'E_REMOTE_TRANSPORT', message: expect.stringMatching(/^cannot send alpha to lab:[\s\S]*unexpected end of file/)
+      const events = result.stdout.trim().split('\n').map((line) => JSON.parse(line) as { type: string; summary?: { data?: { failed?: unknown[] } } });
+      expect(events.find((event) => event.type === 'result')?.summary?.data?.failed).toContainEqual(expect.objectContaining({
+        skill: 'alpha', server: 'lab', code: 'E_REMOTE_TRANSPORT', message: expect.stringMatching(/^cannot send alpha to lab:[\s\S]*unexpected end of file/)
       }));
     });
 
