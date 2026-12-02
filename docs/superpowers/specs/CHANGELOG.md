@@ -4,6 +4,12 @@
 
 ---
 
+## v2.7.10（2026-12-02 — Orca 会话 `9dc99821`，分支 `fix/remote-onboarding-and-preview`）
+
+- **README 故障排查（#538）**：OpenSSH 10.x 每次连接打印的后量子密钥交换警告可在 `~/.ssh/config` 的对应 `Host` 下用 `WarnWeakCrypto no-pq-kex` 关掉（按本机 `man ssh_config`，OpenSSH_10.3p1 核对）；只是不再提示，连接本身不变。
+
+---
+
 ## v2.7.9（2026-12-02 — Orca 会话 `3fed6364`，分支 `feat/local-remote-truth-2`；设计 `2026-12-02-local-and-remote-truth-design.md` 步骤 2–4）
 
 - **source 里的技能是本地真相（#621，用户可见）**：引擎按 linker 的同一查找（`resolveLinkedSkillSourcePath`）解析本地技能，内容在 `sources.<s>.path` 的技能从那里哈希、推送，不再被当成 `local_hash=null` 而计划删除。已记录但哪里都没有内容的技能显示为 `missing-local`（`status`/`diff`），这是唯一能变成远端删除的本地状态；任一 source 读不了时该服务器本次一个都不删（`local-presence-unverifiable`）；source 忽略的名字保留（`source-ignored-kept`）。`status --json` 每行带 `local_presence`；`--no-refresh` 下信封与每行带 `unrefreshed: true`。

@@ -186,6 +186,10 @@ One push makes a dozen or more ssh connections (each remote step, and rsync's ow
 If multiple configured agents resolve to the same underlying skills directory, `syncskill doctor` warns instead of assuming they are independent.
 `syncskill doctor --fix` does not auto-remove duplicate-directory agent mappings.
 
+### Troubleshooting
+
+- **OpenSSH 10.x prints a post-quantum key-exchange warning on every push.** Connection sharing (above) cuts it to one per push. To silence it for one host, add `WarnWeakCrypto no-pq-kex` under that `Host` in `~/.ssh/config` (option documented in `man ssh_config` for OpenSSH 10.x; checked against OpenSSH_10.3p1). It only hides the warning: the connection still does not use a post-quantum key exchange.
+
 ### Global Options
 
 - `--json` - Output command results in JSON format
