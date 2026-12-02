@@ -305,4 +305,76 @@ describe('remote onboarding', { timeout: 30_000 }, () => {
       expect({ status: run.status, code: errorCode(run), writes: anyRemoteWrite(await readCalls(remote)) }).toEqual({ status: 2, code: 'E_USAGE', writes: [] });
     });
   });
+
+  // skills.include had no first-class CLI: only `config set servers.<s>.skills.include '["a"]'`, undocumented, and a
+  // typo in the path silently created a junk key that nothing reads (so the push set did not change).
+  describe('skills.include CLI and config set key validation', () => {
+    async function includeFixture(): Promise<LocalRemote> {
+      const remote = await fixture();
+      await writeConfig(remote, { remote_agents: { claude: '~/.claude/skills' } });
+      for (const name of ['a', 'b']) {
+        await mkdir(join(remote.syncDir, 'skills', name), { recursive: true });
+        await writeFile(join(remote.syncDir, 'skills', name, 'SKILL.md'), `# ${name}\n`, 'utf8');
+      }
+      return remote;
+    }
+
+    const storedInclude = async (remote: LocalRemote): Promise<unknown> =>
+      (JSON.parse(await readFile(join(remote.syncDir, 'config.json'), 'utf8')) as { servers: Record<string, { skills?: { include?: unknown } }> }).servers.alpha?.skills?.include;
+
+    it('remote include add/rm/list edits servers.<s>.skills.include and warns about a name with no local content', async () => {
+      const remote = await includeFixture();
+
+      const add = runCli(remote, ['--json', 'remote', 'include', 'add', 'alpha', 'a', 'b', 'ghost', 'a']);
+      expect({ status: add.status, include: await storedInclude(remote) }).toEqual({ status: 0, include: ['a', 'b', 'ghost'] });
+      // mutation: drop the local-visibility check -> no warning, red
+      expect(add.events.filter((event) => event.type === 'warning').map((event) => [event.code, (event.message as string).includes('ghost')]))
+        .toEqual([['include-not-local', true]]);
+
+      const rm = runCli(remote, ['--json', 'remote', 'include', 'rm', 'alpha', 'ghost']);
+      expect({ status: rm.status, include: await storedInclude(remote) }).toEqual({ status: 0, include: ['a', 'b'] });
+
+      const list = runCli(remote, ['remote', 'include', 'list', 'alpha']);
+      expect({ status: list.status, lines: list.stdout.trim().split('\n') }).toEqual({ status: 0, lines: ['a', 'b'] });
+    });
+
+    it('remote include on an unknown server or with an unsafe name is refused and writes nothing', async () => {
+      const remote = await includeFixture();
+      const before = await readFile(join(remote.syncDir, 'config.json'), 'utf8');
+
+      const unknown = runCli(remote, ['--json', 'remote', 'include', 'add', 'nope', 'a']);
+      const unsafe = runCli(remote, ['--json', 'remote', 'include', 'add', 'alpha', '../a']);
+
+      expect({ unknown: [unknown.status, errorCode(unknown)], unsafe: [unsafe.status, errorCode(unsafe)] })
+        .toEqual({ unknown: [2, 'E_REMOTE_NOT_FOUND'], unsafe: [2, 'E_USAGE'] });
+      expect(await readFile(join(remote.syncDir, 'config.json'), 'utf8')).toBe(before);
+    });
+
+    it.each([
+      ['servers.alpha.skill.include', 'a field servers.<name> does not have'],
+      ['servers.alpah.skills.include', 'a server that does not exist'],
+      ['servers.alpha.skills.includes', 'a key under skills other than include'],
+      ['conflict_resolutoin', 'a top-level key that does not exist']
+    ])('config set %s (%s) is E_USAGE_CONFIG_KEY, exit 2, and writes nothing', async (key) => {
+      const remote = await includeFixture();
+      const before = await readFile(join(remote.syncDir, 'config.json'), 'utf8');
+
+      const run = runCli(remote, ['--json', 'config', 'set', key, '["a"]']);
+
+      // mutation: drop the key check -> the junk key is written, exit 0, red
+      expect({ status: run.status, code: errorCode(run) }).toEqual({ status: 2, code: 'E_USAGE_CONFIG_KEY' });
+      expect(await readFile(join(remote.syncDir, 'config.json'), 'utf8')).toBe(before);
+    });
+
+    it('config set still takes the keys the config has', async () => {
+      const remote = await includeFixture();
+
+      const include = runCli(remote, ['config', 'set', 'servers.alpha.skills.include', '["a"]']);
+      const multiplex = runCli(remote, ['config', 'set', 'ssh_defaults.multiplex', 'false']);
+      const nodeBin = runCli(remote, ['config', 'set', 'servers.alpha.node_bin', '~/n/bin/node']);
+
+      expect([include.status, multiplex.status, nodeBin.status]).toEqual([0, 0, 0]);
+      expect(await storedInclude(remote)).toEqual(['a']);
+    });
+  });
 });

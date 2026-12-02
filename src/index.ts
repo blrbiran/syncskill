@@ -109,7 +109,7 @@ import {
 } from './config/config-doctor.js';
 import { injectSkills, InjectError, isSafeSkillName, normalizeSkillList } from './inject.js';
 import { buildExternalInstallPlan, executeExternalInstallPlan, installSyncskillSkill } from './install.js';
-import { PROFILE_NAME_PATTERN, expandMaterializedTargetAgents, expandTargetAgents, getConfigPaths, getConfiguredServer, getSyncPaths, loadConfig, parseConfigValue, resolveAgentPath, saveConfig, setAgentContainmentBoundary, setConfigValue, setSyncDirOverride, type SyncSkillConfig } from './config/config.js';
+import { PROFILE_NAME_PATTERN, assertConfigPathKnown, expandMaterializedTargetAgents, expandTargetAgents, getConfigPaths, getConfiguredServer, getSyncPaths, loadConfig, parseConfigValue, resolveAgentPath, saveConfig, setAgentContainmentBoundary, setConfigValue, setSyncDirOverride, type SyncSkillConfig } from './config/config.js';
 import { createPromptApi, runConfigUi } from './config/config-ui.js';
 import { buildLinkMatrixJson, collectLinkStatus, discoverSkills, resolveConfiguredSkillSourceDir, findStaleLinks, findUnmanagedSkills, formatLinkStatusMatrix, linkConfiguredSkills, listLocalSkills, reconcileStaleLinks, unlinkSkill, unlinkSkillFromAgent, type StaleLinksBySkill } from './linker.js';
 import { listLocalSkillNames, loadServerManifest, readStoredManifestUpdatedAt, saveServerManifest, setManifestPreview } from './core/manifest.js';
@@ -129,6 +129,7 @@ import {
 import { initializeRepo } from './repo.js';
 import { getPullBackupDir, getRestorePreBackupDir, restoreSkillFromPullBackup } from './utils/backup.js';
 import { pathExists } from './utils/utils.js';
+import { resolveLocalSkills } from './core/local-skills.js';
 import { checkServer, createTransportRuntime, pruneRemoteStaging, recoverRemoteBackups, takeOverRemoteSkill, type RemoteBackupRecoverResult, type RemoteStagingPruneResult } from './core/transport.js';
 import {
   autoRefreshManifests,
@@ -1874,6 +1875,12 @@ export function createProgram(homeDir?: string): Command {
         throw new Error('config set requires <key> and <value>, or use --show-paths');
       }
 
+      try {
+        assertConfigPathKnown(current, key);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return failWithOutputError('E_USAGE_CONFIG_KEY', message.replace(/^E_USAGE_CONFIG_KEY:\s*/, ''));
+      }
       const parsed = parseConfigValue(value);
       const next = setConfigValue(current, key, parsed);
       await saveConfig(next, homeDir);
@@ -3036,6 +3043,81 @@ export function createProgram(homeDir?: string): Command {
       if (failed) {
         process.exit(errorCodeToExitCode(failed.code ?? 'E_UNEXPECTED'));
       }
+    });
+
+  // servers.<name>.skills.include had no command of its own: only `config set` with a JSON array, where a typo in the
+  // path wrote a key nothing reads.
+  const remoteIncludeCommand = remoteCommand.command('include').description('Manage the skills a remote carries (servers.<name>.skills.include)');
+
+  const loadIncludeTarget = async (serverName: string): Promise<{ config: SyncSkillConfig; server: Record<string, unknown>; include: string[] | null }> => {
+    const config = await loadConfig(resolvedHomeDir);
+    const server = config.servers[serverName];
+    if (typeof server !== 'object' || server === null || Array.isArray(server)) {
+      return failWithOutputError('E_REMOTE_NOT_FOUND', `Remote not found: ${serverName}`, 'Use `syncskill remote list` to inspect configured remotes');
+    }
+    const record = server as Record<string, unknown>;
+    const skills = record.skills as { include?: unknown } | undefined;
+    const include = Array.isArray(skills?.include) ? skills.include.filter((skill): skill is string => typeof skill === 'string') : null;
+    return { config, server: record, include };
+  };
+
+  const saveInclude = async (serverName: string, target: Awaited<ReturnType<typeof loadIncludeTarget>>, include: string[], op: string, warnings: Array<{ code: string; message: string }>): Promise<void> => {
+    const skills = typeof target.server.skills === 'object' && target.server.skills !== null ? target.server.skills as Record<string, unknown> : {};
+    target.config.servers[serverName] = { ...target.server, skills: { ...skills, include } };
+    await saveConfig(target.config, resolvedHomeDir);
+    const output = getGlobalOutput();
+    for (const warning of warnings) output.warning(warning.code, warning.message);
+    if (hasJsonOutputEnabled(program)) {
+      output.result(true, { op, server: serverName, data: { server: serverName, include } });
+      return;
+    }
+    console.log(`servers.${serverName}.skills.include: ${include.length === 0 ? '[] (this remote carries no skills; that deletes nothing)' : include.join(', ')}`);
+  };
+
+  remoteIncludeCommand
+    .command('list <server>')
+    .alias('ls')
+    .description('List the skills a remote carries (nothing listed: the link matrix decides)')
+    .action(async (serverName: string) => {
+      const { include } = await loadIncludeTarget(serverName);
+      if (hasJsonOutputEnabled(program)) {
+        getGlobalOutput().result(true, { server: serverName, data: { server: serverName, include } });
+        return;
+      }
+      if (include === null) {
+        console.error(`servers.${serverName}.skills.include is not set; the link matrix decides what ${serverName} carries`);
+        return;
+      }
+      for (const skill of include) console.log(skill);
+    });
+
+  remoteIncludeCommand
+    .command('add <server> <skills...>')
+    .description('Add skills to a remote\'s include list')
+    .action(async (serverName: string, skills: string[]) => {
+      const invalid = skills.filter((skill) => !/^[a-zA-Z0-9_-]+$/.test(skill));
+      if (invalid.length > 0) {
+        return failWithOutputError('E_USAGE', `Invalid skill name: ${invalid.join(', ')}`, 'Skill names use letters, digits, "-" and "_"');
+      }
+      const target = await loadIncludeTarget(serverName);
+      const resolved = await resolveLocalSkills(resolvedHomeDir, false, target.config);
+      const notLocal = [...new Set(skills)].filter((skill) => !resolved.skills.has(skill));
+      const include = [...new Set([...(target.include ?? []), ...skills])];
+      await saveInclude(serverName, target, include, 'include.add', notLocal.length === 0 ? [] : [{
+        code: 'include-not-local',
+        message: `no local content for ${notLocal.join(', ')}${resolved.sourcesComplete ? '' : ` (source(s) ${resolved.unreadableSources.join(', ')} could not be read)`}; added anyway, push will not send them until they exist under skills/ or a source`
+      }]);
+    });
+
+  remoteIncludeCommand
+    .command('rm <server> <skills...>')
+    .description('Remove skills from a remote\'s include list')
+    .action(async (serverName: string, skills: string[]) => {
+      const target = await loadIncludeTarget(serverName);
+      const current = target.include ?? [];
+      const absent = skills.filter((skill) => !current.includes(skill));
+      await saveInclude(serverName, target, current.filter((skill) => !skills.includes(skill)), 'include.rm',
+        absent.length === 0 ? [] : [{ code: 'include-not-listed', message: `not in servers.${serverName}.skills.include: ${absent.join(', ')}` }]);
     });
 
   const remoteAgentCommand = remoteCommand.command('agent').description('Manage local remote-agent backup entries');

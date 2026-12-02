@@ -321,7 +321,7 @@ Remote lifecycle notes:
 - `remote show <name>` prints the local receiver backup for one remote (`version`, `server`, `updated_at`, `remote_agents`, `links`)
 - The remote matrix editor (`syncskill remote` / `syncskill config remote`) updates `config.json` intent first; when a receiver backup already exists, the next `push` seeds any missing `backup.links[skill]` entries for included skills without overriding explicit per-server backup state
 - If a configured remote agent root path does not exist, `refresh --remote` fails instead of treating the remote skill tree as empty
-- `servers.<name>.skills.include` names skills by name; each must resolve locally to a managed `skills/<name>` directory or to a skill a configured source provides. `doctor` warns `INCLUDE_NOT_VISIBLE` (a warning, never an error) for names that resolve nowhere: push will not send them. Add their source, restore them under `skills/`, or remove them from the list
+- `servers.<name>.skills.include` is edited with `syncskill remote include add|rm|list <name> [skills...]` (`config set servers.<name>.skills.include '["a","b"]'` also works; `config set` refuses a path the config does not have with `E_USAGE_CONFIG_KEY`). It names skills by name; each must resolve locally to a managed `skills/<name>` directory or to a skill a configured source provides. `doctor` warns `INCLUDE_NOT_VISIBLE` (a warning, never an error) for names that resolve nowhere: push will not send them. Add their source, restore them under `skills/`, or remove them from the list
 
 ### `sources`
 

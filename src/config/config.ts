@@ -234,6 +234,75 @@ export function parseConfigValue(raw: string): unknown {
   }
 }
 
+const TOP_LEVEL_KEYS = ['version', 'conflict_resolution', 'agents', 'links', 'profiles', 'servers', 'sources', 'private_agents', 'pull_backup', 'ssh_defaults'];
+const SSH_DEFAULT_KEYS = ['port', 'identity_file', 'multiplex'];
+const SERVER_KEYS = ['host', 'user', 'port', 'identity_file', 'remote_repo', 'node_bin', 'connect_timeout_ms', 'remote_agents', 'skills', 'directions'];
+const SERVER_SKILLS_KEYS = ['include'];
+const SOURCE_KEYS = ['type', 'url', 'path', 'branch', 'skill_subdir', 'ignore', 'archive_path', 'resolved_commit', 'updated_at'];
+/** Keyed maps: one free-form name segment, then a leaf. */
+const NAMED_LEAF_MAPS = new Set(['agents', 'links', 'profiles']);
+
+function configKeyError(dottedPath: string, problem: string, valid: string[]): Error {
+  return new Error(
+    `E_USAGE_CONFIG_KEY: ${dottedPath}: ${problem}; nothing was written. ` +
+    (valid.length > 0 ? `Valid here: ${valid.join(', ')}. ` : '') +
+    'See `syncskill config set --show-paths`'
+  );
+}
+
+/**
+ * A typo in a `config set` path used to create a key nothing reads (`servers.a.skill.include`), so the setting the person
+ * meant never changed. Every segment must be a key this tool reads, or a name in one of its maps; a key already in the
+ * file is always accepted, so a value this version does not model can still be edited.
+ */
+export function assertConfigPathKnown(config: SyncSkillConfig, dottedPath: string): void {
+  const segments = dottedPath.split('.');
+  if (segments.some((segment) => segment === '' || segment === '__proto__' || segment === 'constructor' || segment === 'prototype')) {
+    throw configKeyError(dottedPath, 'empty or reserved path segment', []);
+  }
+  const raw = config as unknown as Record<string, unknown>;
+  const has = (record: unknown, key: string): boolean => isRecord(record) && Object.hasOwn(record, key);
+  const allowed = (known: string[], record: unknown): string[] => [...new Set([...known, ...(isRecord(record) ? Object.keys(record) : [])])].sort();
+  const [top, name, field, sub, ...rest] = segments;
+
+  if (!allowed(TOP_LEVEL_KEYS, raw).includes(top!)) throw configKeyError(dottedPath, `unknown key "${top}"`, allowed(TOP_LEVEL_KEYS, raw));
+  if (name === undefined) return;
+
+  if (NAMED_LEAF_MAPS.has(top!)) {
+    if (field !== undefined) throw configKeyError(dottedPath, `${top}.<name> is a leaf`, []);
+    return;
+  }
+  if (top === 'ssh_defaults') {
+    if (!allowed(SSH_DEFAULT_KEYS, raw.ssh_defaults).includes(name) || field !== undefined) {
+      throw configKeyError(dottedPath, `unknown key "${name}" under ssh_defaults`, allowed(SSH_DEFAULT_KEYS, raw.ssh_defaults));
+    }
+    return;
+  }
+  if (top === 'servers' || top === 'sources') {
+    if (field === undefined) return;
+    const entries = raw[top];
+    if (!has(entries, name)) {
+      const kind = top === 'servers' ? 'server' : 'source';
+      throw configKeyError(dottedPath, `no ${kind} named "${name}"`, isRecord(entries) ? Object.keys(entries).sort() : []);
+    }
+    const entry = (entries as Record<string, unknown>)[name];
+    const fields = allowed(top === 'servers' ? SERVER_KEYS : SOURCE_KEYS, entry);
+    if (!fields.includes(field)) throw configKeyError(dottedPath, `unknown key "${field}" under ${top}.${name}`, fields);
+    if (sub === undefined) return;
+    const value = isRecord(entry) ? entry[field] : undefined;
+    if (top === 'servers' && (field === 'remote_agents' || field === 'directions' || field === 'agents') && rest.length === 0) return;
+    if (top === 'servers' && field === 'skills' && rest.length === 0 && allowed(SERVER_SKILLS_KEYS, value).includes(sub)) return;
+    throw configKeyError(
+      dottedPath,
+      `unknown key "${sub}" under ${top}.${name}.${field}`,
+      top === 'servers' && field === 'skills' ? allowed(SERVER_SKILLS_KEYS, value) : []
+    );
+  }
+  if (segments.length > 1 && !has(raw[top!], name)) {
+    throw configKeyError(dottedPath, `"${top}" has no key "${name}"`, isRecord(raw[top!]) ? Object.keys(raw[top!] as Record<string, unknown>).sort() : []);
+  }
+}
+
 export function setConfigValue(
   config: SyncSkillConfig,
   dottedPath: string,
