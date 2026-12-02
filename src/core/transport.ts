@@ -55,10 +55,11 @@ function remoteConfigPath(server: ConfiguredServer): string {
   return `${remoteRoot(server)}/receiver_config.json`;
 }
 
-/** Issue 408: nvm/fnm/volta installs are not on a non-login ssh PATH, so the receiver's interpreter is configurable. */
+/** Issue 408: nvm/fnm/volta installs are not on a non-login ssh PATH, so the receiver's interpreter is configurable.
+ * #518: quoted like every remote path, so `~/…` means the remote home in bootstrap and in receiver calls alike. */
 function remoteNode(server: ConfiguredServer): string {
   const configured = typeof server.node_bin === 'string' ? server.node_bin.trim() : '';
-  return configured === '' ? 'node' : configured;
+  return configured === '' ? 'node' : quoteRemotePath(configured);
 }
 
 const TRANSPORT_ERRNOS = new Set(['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ETIMEDOUT', 'ENETUNREACH']);
@@ -471,7 +472,7 @@ export async function deployReceiver(
     // `$HOME/.syncskill`, so it checks write access on the root that is actually in use.
     const bootstrapArgs = [
       'env',
-      `SYNCSKILL_NODE_BIN=${shellQuote(remoteNode(server))}`,
+      `SYNCSKILL_NODE_BIN=${remoteNode(server)}`,
       'sh', '-s', '--', quoteRemotePath(root)
     ];
     await runtime.exec('ssh', buildSshArgs(server, bootstrapArgs), { stdin: bootstrap });

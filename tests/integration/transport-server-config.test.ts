@@ -81,7 +81,7 @@ describe('server transport configuration', () => {
     await scanRemoteAgents(server, runtime, { deploy: false });
 
     const call = runtime.calls.at(-1)!;
-    expect(call.args).toContain('/home/u/.nvm/versions/node/v22.23.4/bin/node');
+    expect(call.args).toContain('"/home/u/.nvm/versions/node/v22.23.4/bin/node"');
     expect(call.args).toContain('-o');
     expect(call.args).toContain('BatchMode=yes');
     expect(call.args).toContain('ConnectTimeout=5');
@@ -129,8 +129,39 @@ printf 'v22.0.0\\n'
 
     const bootstrapCall = runtime.calls.find((call) => call.file === 'ssh' && call.args.includes('-s'));
     expect(bootstrapCall?.args.slice(bootstrapCall.args.indexOf('alpha.example.com') + 1).join(' ')).toBe(
-      'env SYNCSKILL_NODE_BIN=/home/deploy/.nvm/versions/node/v22.23.4/bin/node sh -s -- "$HOME/.syncskill"'
+      'env SYNCSKILL_NODE_BIN="/home/deploy/.nvm/versions/node/v22.23.4/bin/node" sh -s -- "$HOME/.syncskill"'
     );
+  });
+
+  // #518: a `~/…` node_bin was shell-quoted for bootstrap (a literal `~`, so E_RECEIVER_NODE_NOT_FOUND) but left bare
+  // for receiver calls (the remote shell expanded it). Both now quote it as a remote path. The remote here is a shell
+  // with its own HOME and no node on PATH; each ssh call's words are joined and run the way sshd runs them.
+  it('a ~/ node_bin is the same remote node for bootstrap and for the receiver', async () => {
+    const remoteHome = await mkdtemp(join(tmpdir(), 'syncskill-tilde-node-'));
+    tempDirs.push(remoteHome);
+    await mkdir(join(remoteHome, 'nvm', 'bin'), { recursive: true });
+    await writeFile(join(remoteHome, 'nvm', 'bin', 'node'), `#!/bin/sh
+if [ "$1" = --version ]; then printf 'v22.0.0\\n'; exit 0; fi
+printf '{"discovered_agents":[],"remote_only_skills":["ran-configured-node"]}'
+`, 'utf8');
+    await chmod(join(remoteHome, 'nvm', 'bin', 'node'), 0o755);
+    const remoteEnv = { HOME: remoteHome, PATH: '/usr/bin:/bin' };
+    expect(spawnSync('/bin/sh', ['-c', 'command -v node'], { env: remoteEnv }).status, 'the remote PATH must not have node').not.toBe(0);
+    const host = 'alpha.example.com';
+    const runtime: TransportRuntime = {
+      async exec(_file, args, options = {}) {
+        const result = spawnSync('/bin/sh', ['-c', args.slice(args.indexOf(host) + 1).join(' ')], {
+          cwd: remoteHome, encoding: 'utf8', env: remoteEnv, input: options.stdin ?? ''
+        });
+        if (result.status !== 0) throw Object.assign(new Error(result.stderr), { stderr: result.stderr });
+        return { stdout: result.stdout, stderr: result.stderr };
+      }
+    };
+
+    const scanned = await scanRemoteAgents({ name: 'alpha', host, node_bin: '~/nvm/bin/node', remote_agents: {} }, runtime);
+
+    expect((await stat(join(remoteHome, '.syncskill', 'sync_receiver.mjs'))).isFile()).toBe(true);
+    expect(scanned.remote_only_skills).toEqual(['ran-configured-node']);
   });
 
   it('pull removes files the remote no longer has (issue 407)', async () => {
