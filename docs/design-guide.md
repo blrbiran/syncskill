@@ -240,17 +240,20 @@ The push operation follows these steps:
 
 1. **Receiver deployment** (hash-based): Compare local `sync_receiver.mjs` MD5 hash with remote. Only redeploy if hash differs or file missing.
 2. **Push receiver config**: Build `receiver_config.json` from the local receiver backup; when a backup already exists, seed any missing included skills from `config.links` before pushing so remote matrix edits in `config.json` are not silently dropped.
-3. **Compute local hashes**: Calculate MD5 for each skill directory.
-4. **Fetch remote manifest**: Get current remote state.
+3. **Compute local hashes**: Calculate MD5 for each local skill: a managed `skills/<name>` directory, or else the path a configured source provides (`resolveLocalSkills`, the linker's lookup). Each skill gets a local presence: `present`, `missing` (every source readable, content nowhere) or `ignored`.
+4. **Read the remote disk**: one receiver `scan-skills` call hashes `<remote_repo>/skills/<name>` (real directories only; other entries are `unverifiable` and keep their last hash). A legacy manifest (`E_REMOTE_MANIFEST_LEGACY`) or an empty scan while a manifest lists remote skills (`E_REMOTE_SCAN_EMPTY`) stops here, before any write. The manifest supplies only the baseline (`recorded_hash`). `--dry-run` skips this and uses the cached `remote_hash` (`remote_state.source = "cache"`).
 5. **Compute delta**: Compare using 3-field model (local_hash, remote_hash, recorded_hash).
 6. **Detect conflicts**: Mark skills where both local and remote changed.
 7. **Warn about remote changes**: Print warning for skills with direction=pull. No implicit pull.
 8. **Safety net** (--no-refresh only): Verify remote skills directory. Force push for skills marked "skip" but missing remotely.
-9. **Push skills**: rsync each skill marked for push.
-10. **Remote cleanup**: Identify remote skills not in local config. Prompt for confirmation before deletion (unless -y/--yes).
-11. **Update manifest**: Set `remote_hash=local_hash, recorded_hash=local_hash` for pushed skills.
-12. **Push manifest**: Send updated manifest to remote.
-13. **Apply**: Execute `sync_receiver.mjs apply` to create/clean agent symlinks.
+9. **Plan** (`planPush`, shared by `--dry-run` and the real run): content = push rows that are present; deletions = remote skills not in local config, including `missing-local` rows, and none at all when a source is unreadable. Ignored and unverifiable names are kept.
+10. **Push skills**: stat each resolved path, then rsync it. A vanished path is skipped (`local-skill-vanished`); a failed transfer goes to `failed[]` and the loop continues (exit 5 at the end).
+11. **Remote cleanup**: delete the planned deletions after all content. Prompt for confirmation before deletion (unless -y/--yes with --yes-destructive).
+12. **Update manifest**: Set `remote_hash=local_hash, recorded_hash=local_hash` for pushed skills; a row whose two sides are equal re-records a stale baseline.
+13. **Push manifest**: Send updated manifest to remote.
+14. **Apply**: Execute `sync_receiver.mjs apply` to create/clean agent symlinks (entries in `skills/` that are not real directories are left alone).
+
+Pull runs the same steps 1-5. It never writes, deletes or resolves toward the remote at a source-backed path (`pull-source-backed`); the row keeps its state.
 
 ## Cross-Platform Strategy
 

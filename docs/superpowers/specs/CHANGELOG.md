@@ -4,6 +4,20 @@
 
 ---
 
+## v2.7.9（2026-12-02 — Orca 会话 `3fed6364`，分支 `feat/local-remote-truth-2`；设计 `2026-12-02-local-and-remote-truth-design.md` 步骤 2–4）
+
+- **source 里的技能是本地真相（#621，用户可见）**：引擎按 linker 的同一查找（`resolveLinkedSkillSourcePath`）解析本地技能，内容在 `sources.<s>.path` 的技能从那里哈希、推送，不再被当成 `local_hash=null` 而计划删除。已记录但哪里都没有内容的技能显示为 `missing-local`（`status`/`diff`），这是唯一能变成远端删除的本地状态；任一 source 读不了时该服务器本次一个都不删（`local-presence-unverifiable`）；source 忽略的名字保留（`source-ignored-kept`）。`status --json` 每行带 `local_presence`；`--no-refresh` 下信封与每行带 `unrefreshed: true`。
+- **pull 不写 source 目录（R8）**：source-backed 技能的写入、删除、keep-remote 解决一律跳过并警告 `pull-source-backed`；计入 skipped，单服务器 pull 因此 exit 6。
+- **两边相同时重记 baseline**：push/pull/sync 遇到 local == remote 而 `recorded_hash` 过期时改记为当前值；只读命令和 `refresh --remote` 不重记。
+- **dry run 与真跑共用一个计划（#623）**：`planPush` 同时供两边；真跑推送前 stat 每个路径，计划后消失的跳过（`local-skill-vanished`，不影响退出码）；单个技能传输失败记入 `data.failed`（`skill`/`code`/`message`），其余继续，结束时 exit 5（push 与 sync）。过去第一个失败就以错误事件结束整次运行。
+- **push/pull/sync 从远端磁盘读远端哈希（#620）**：一次 `scan-skills` 取代 `manifest`；版本保护与空扫描保护（`E_REMOTE_SCAN_EMPTY`）对每个非只读命令生效——**远端一个技能都没有而 manifest 记着远端技能时，push/pull/sync 也停在 exit 8**，确认后用 `refresh <server> --remote --accept-empty`。远端 `skills/` 下不是真目录的条目标 `remote_presence: unverifiable`（持久化，`status` 可见），不拉、不删、不被 push 覆盖（`remote-unverifiable`），receiver 的 `apply` 也不再删它。
+- **只读输出标明缓存**：`push/pull/sync --dry-run` 与 `status --json` 带 `data.remote_state: {source: "cache", as_of}`，dry run 另打印一行说明；仍不发 SSH。
+- **doctor `INCLUDE_NOT_VISIBLE`**：`servers.<n>.skills.include` 中本地解析不到的名字给一条 warning（永不为 error）。
+- **修复**：真实 runtime 的 stdin 路径没有 `error` 监听，子进程未读 stdin 就退出时抛未捕获的 EPIPE；现在按退出码判定。
+- 判据：`tests/integration/local-remote-truth.test.ts`、`tests/unit/local-presence.test.ts`、`tests/unit/config-doctor.test.ts`；按设计改写的旧测试见 Correction 3 步骤 2–4。
+
+---
+
 ## v2.7.8（2026-12-02 — Orca 会话 `3fed6364`，分支 `feat/local-remote-truth`；设计 `2026-12-02-local-and-remote-truth-design.md`）
 
 - **共用一台服务器的所有机器必须一起升级（用户可见）**：每台机器的 push/pull/refresh 都会用 md5 检查把远端 receiver 换成自己的版本。新旧版本混用时 receiver 来回切换，旧版 `refresh --remote` 会装回旧的 `scan-skills`，且没有空扫描保护。

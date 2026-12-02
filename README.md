@@ -159,6 +159,14 @@ syncskill remote add alpha --host alpha.example.com --node-bin '~/.nvm/versions/
 
 A push to a server with no remote agents copies the skills but links them into no agent; it warns `no-remote-agents` (in text and in `--json` `data.warnings`). Run `syncskill refresh <server> --remote` to discover the remote agents, or declare one with `syncskill remote agent add <server> <name> <path>`.
 
+What push and pull treat as "the local skill" and "the remote skill":
+
+- **Local**: a managed directory under `~/.syncskill/skills/<name>`, or else the skill a configured source provides (the same lookup `link build` uses). A skill whose content lives in `sources.<s>.path` is hashed and pushed from there; it is never planned as a deletion. A recorded skill with no content anywhere shows as `missing-local` in `status`, and only that state can become a remote deletion. While any source cannot be read, push deletes nothing on that server (`local-presence-unverifiable`); a name a source ignores is kept (`source-ignored-kept`).
+- **Remote**: `push`, `pull` and `sync` hash `<remote_repo>/skills/<name>` on the remote disk in the same command (one `scan-skills` call); the remote `manifest.json` is only the baseline. A direct edit on the server is pulled, and an edit on both sides is a conflict. An entry there that is not a real directory is `remote_presence: unverifiable`: kept, never pulled, deleted or replaced. If the scan finds no skills while a manifest lists some, the command stops with `E_REMOTE_SCAN_EMPTY` (exit 8).
+- **`--dry-run` and `status`** send no SSH; their remote state is the cache, said in `--json` `data.remote_state: {"source": "cache", "as_of": …}` and in one line of the plan.
+- **Pull never writes into a source directory**: writes, deletions and keep-remote resolutions for a source-backed skill are skipped with `pull-source-backed` (counted as skipped, so a single-server pull exits 6).
+- **Push is per skill**: a directory that vanished after planning is skipped (`local-skill-vanished`); one skill's transfer failure is named in `data.failed` and the rest are still sent; the command then exits 5.
+
 #### SSH connection sharing
 
 One push makes a dozen or more ssh connections (each remote step, and rsync's own). syncskill shares one connection per server through OpenSSH multiplexing: every `ssh` it runs, and rsync's `-e` ssh, gets `-o ControlMaster=auto -o ControlPath=/tmp/syncskill-<uid>/%C -o ControlPersist=60s`. A push then handshakes once — faster, and OpenSSH 10.1+ prints its post-quantum key-exchange warning once instead of on every connection. The shared connection closes 60 seconds after its last use.
@@ -182,7 +190,7 @@ If multiple configured agents resolve to the same underlying skills directory, `
 
 - `--json` - Output command results in JSON format
 - `--no-interactive` - Disable interactive prompts and TUI flows
-- `--no-refresh` - Skip automatic manifest refresh (`status` and every `--dry-run` refresh in memory only and never write the stored manifests)
+- `--no-refresh` - Skip automatic manifest refresh (`status` and every `--dry-run` refresh in memory only and never write the stored manifests); `status --json --no-refresh` marks the envelope and every row `unrefreshed: true`
 - `-y, --yes` - Skip confirmation prompts
 - `--yes-destructive` - Allow destructive actions in non-interactive mode
 - `--dry-run` - Preview changes without executing; nothing under `~/.syncskill` is written (manifests, history, receiver backups)
