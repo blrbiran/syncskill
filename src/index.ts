@@ -833,6 +833,15 @@ function summarizeSyncResults(results: SyncResult[]): Record<string, unknown> {
   };
 }
 
+/** Spec 2026-12-02 §5.3: accepting an empty remote is a refresh decision, never a side effect of push/pull/sync. */
+function refuseAcceptEmpty(command: string, server: string | undefined): never {
+  return failWithOutputError(
+    'E_USAGE_ACCEPT_EMPTY',
+    `--accept-empty is not supported on ${command}`,
+    `Only \`syncskill refresh ${server ?? '<server>'} --remote --accept-empty\` accepts an empty remote`
+  );
+}
+
 function isNoInteractive(program: Command): true | undefined {
   const options = program.opts<{ noInteractive?: boolean; interactive?: boolean }>();
   return options.noInteractive === true || options.interactive === false ? true : undefined;
@@ -3197,13 +3206,18 @@ export function createProgram(homeDir?: string): Command {
     .option('--all', 'Refresh both local and remote')
     .option('--local', 'Refresh local manifest state')
     .option('--remote', 'Refresh remote manifest state')
-    .action(async (server: string | undefined, options: { all?: boolean; local?: boolean; remote?: boolean }) => {
+    .option('--accept-empty', 'With --remote: accept an empty remote and write empty manifests (old ones kept as .bak)')
+    .action(async (server: string | undefined, options: { all?: boolean; local?: boolean; remote?: boolean; acceptEmpty?: boolean }) => {
       const showStatus = !options.all && !options.local && !options.remote;
+      if (options.acceptEmpty && options.local && !options.remote && !options.all) {
+        return failWithOutputError('E_USAGE_ACCEPT_EMPTY', '--accept-empty applies only to a remote refresh', `Run \`syncskill refresh ${server ?? '<server>'} --remote --accept-empty\``);
+      }
       const manifests = await refreshStoredManifests(resolvedHomeDir, {
         all: showStatus || Boolean(options.all),
         local: Boolean(options.local),
         remote: Boolean(options.remote),
-        server
+        server,
+        acceptEmpty: Boolean(options.acceptEmpty)
       });
 
       if (showStatus) {
@@ -3471,7 +3485,9 @@ export function createProgram(homeDir?: string): Command {
     .option('--on-conflict <policy>', 'How to resolve per-server conflicts: keep-local, keep-remote, skip, abort', parseOnConflict)
     .option('-y, --yes', 'Skip confirmation prompts')
     .addOption(new Option('--on-local-deletion <policy>').hideHelp())
-    .action(async (server: string | undefined, options: { all?: boolean; dryRun?: boolean; timeout?: number; onConflict?: 'keep-local' | 'keep-remote' | 'skip' | 'abort'; yes?: boolean; onLocalDeletion?: string }) => {
+    .addOption(new Option('--accept-empty').hideHelp())
+    .action(async (server: string | undefined, options: { all?: boolean; dryRun?: boolean; timeout?: number; onConflict?: 'keep-local' | 'keep-remote' | 'skip' | 'abort'; yes?: boolean; onLocalDeletion?: string; acceptEmpty?: boolean }) => {
+      if (options.acceptEmpty) return refuseAcceptEmpty('push', server);
       try {
         // Issue 411: the mature CLI's push/sync took --on-local-deletion. Here the same need is served
         // by --yes-destructive (or the prompt), and the pull direction has --on-remote-deletion; say so
@@ -3535,6 +3551,7 @@ export function createProgram(homeDir?: string): Command {
     .option('--on-remote-deletion <policy>', 'How to handle remote deletions: keep-local, delete, prompt', parseOnDeletion)
     .addOption(new Option('--on-deletion <policy>').hideHelp().argParser(parseOnDeletion))
     .option('-y, --yes', 'Skip confirmation prompts')
+    .addOption(new Option('--accept-empty').hideHelp())
     .action(async (
       server: string | undefined,
       options: {
@@ -3543,12 +3560,14 @@ export function createProgram(homeDir?: string): Command {
         timeout?: number;
         pullBackup?: boolean;
         yes?: boolean;
+        acceptEmpty?: boolean;
         crossServerPolicy?: string;
         onConflict?: 'keep-local' | 'keep-remote' | 'skip' | 'abort';
         onRemoteDeletion?: 'keep-local' | 'delete' | 'prompt';
         onDeletion?: 'keep-local' | 'delete' | 'prompt';
       }
     ) => {
+      if (options.acceptEmpty) return refuseAcceptEmpty('pull', server);
       try {
         const noInteractive = isNoInteractive(program);
         const json = program.opts<{ json?: boolean }>().json === true;
@@ -3602,6 +3621,7 @@ export function createProgram(homeDir?: string): Command {
     .addOption(new Option('--on-deletion <policy>').hideHelp().argParser(parseOnDeletion))
     .option('-y, --yes', 'Skip confirmation prompts')
     .addOption(new Option('--on-local-deletion <policy>').hideHelp())
+    .addOption(new Option('--accept-empty').hideHelp())
     .action(async (
       server: string | undefined,
       options: {
@@ -3610,6 +3630,7 @@ export function createProgram(homeDir?: string): Command {
         timeout?: number;
         pullBackup?: boolean;
         yes?: boolean;
+        acceptEmpty?: boolean;
         onLocalDeletion?: string;
         crossServerPolicy?: string;
         onConflict?: 'keep-local' | 'keep-remote' | 'skip' | 'abort';
@@ -3617,6 +3638,7 @@ export function createProgram(homeDir?: string): Command {
         onDeletion?: 'keep-local' | 'delete' | 'prompt';
       }
     ) => {
+      if (options.acceptEmpty) return refuseAcceptEmpty('sync', server);
       try {
         if (options.onLocalDeletion !== undefined) {
           return failWithOutputError(

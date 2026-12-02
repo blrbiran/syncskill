@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
 import { getSyncPaths } from '../config/config.js';
@@ -129,6 +130,14 @@ export async function loadServerManifest(homeDir: string, server: string): Promi
     );
   }
 
+  const version = (raw as { version?: unknown }).version;
+  if (isLegacyManifestVersion(version)) {
+    throw new Error(
+      `E_LOCAL_MANIFEST_LEGACY: ${manifestFile} is manifest version ${String(version)}, which this syncskill does not read; nothing was changed. ` +
+        `Run \`syncskill refresh ${server} --remote\` to rebuild it from the remote disk (the original is kept as ${server}.legacy-v${legacyVersionTag(version)}.json)`
+    );
+  }
+
   return {
     version: 1,
     server,
@@ -137,6 +146,38 @@ export async function loadServerManifest(homeDir: string, server: string): Promi
       Object.entries(raw.skills ?? {}).map(([skill, state]) => [skill, normalizeSkillState(state)])
     )
   };
+}
+
+/** Spec 2026-12-02 §5.3: a `version` that is present and not 1 is a manifest this code must not interpret. */
+export function isLegacyManifestVersion(version: unknown): boolean {
+  return version !== undefined && version !== null && version !== 1;
+}
+
+export function legacyVersionTag(version: unknown): string {
+  return String(version).replace(/[^A-Za-z0-9._-]/g, '_');
+}
+
+/**
+ * Spec 2026-12-02 §5.3: `refresh --remote` is the one command that may replace a legacy local manifest. It copies the
+ * file once to `<server>.legacy-v<N>.json` (an existing copy is never overwritten) and reports true, so the caller
+ * rebuilds from an empty baseline.
+ */
+export async function setAsideLegacyLocalManifest(homeDir: string, server: string): Promise<boolean> {
+  const { manifestsDir } = getSyncPaths(homeDir);
+  const manifestFile = join(manifestsDir, `${server}.json`);
+  let version: unknown;
+  try {
+    version = (JSON.parse(await readFile(manifestFile, 'utf8')) as { version?: unknown }).version;
+  } catch {
+    return false;
+  }
+  if (!isLegacyManifestVersion(version)) return false;
+  try {
+    await copyFile(manifestFile, join(manifestsDir, `${server}.legacy-v${legacyVersionTag(version)}.json`), constants.COPYFILE_EXCL);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  return true;
 }
 
 export async function saveServerManifest(homeDir: string, manifest: ServerManifest): Promise<void> {
@@ -205,33 +246,30 @@ export function applyRemoteSnapshot(
   });
 }
 
+/**
+ * `refresh --remote` (spec 2026-12-02 §5.3): the skill set is what the remote disk holds, the baseline (`recorded_hash`)
+ * is the local manifest's, and every row is classified like any other. A name the scan could not read keeps its previous
+ * row instead of being dropped as absent.
+ */
 export function rebuildRemoteManifestFromHashes(
-  manifest: ServerManifest,
+  localManifest: ServerManifest,
   remoteHashes: Record<string, string>,
+  unreadable: string[],
   updatedAt: string
 ): ServerManifest {
-  const skillNames = Object.keys(remoteHashes).sort();
+  const skillNames = [...new Set([...Object.keys(remoteHashes), ...unreadable.filter((skill) => skill in localManifest.skills)])].sort();
 
-  return {
-    ...manifest,
+  return reconcileManifest({
+    version: 1,
+    server: localManifest.server,
     updated_at: updatedAt,
     skills: Object.fromEntries(
       skillNames.map((skill) => {
-        const previous = manifest.skills[skill] ?? createEmptySkillState();
-        const remoteHash = remoteHashes[skill];
-
-        return [
-          skill,
-          {
-            ...previous,
-            remote_hash: remoteHash,
-            direction: 'pull',
-            status: previous.recorded_hash === null ? 'new' : previous.recorded_hash === remoteHash ? 'in-sync' : 'remote-changed'
-          }
-        ];
+        const previous = localManifest.skills[skill] ?? createEmptySkillState();
+        return [skill, { ...previous, remote_hash: remoteHashes[skill] ?? previous.remote_hash }];
       })
     )
-  };
+  });
 }
 
 export function collectRemoteHistoryEntries(
@@ -320,9 +358,10 @@ export async function refreshLocalManifest(
   homeDir: string,
   server: string,
   updatedAt = nowIso(),
-  persist = true
+  persist = true,
+  base?: ServerManifest
 ): Promise<ServerManifest> {
-  const manifest = await loadServerManifest(homeDir, server);
+  const manifest = base ?? await loadServerManifest(homeDir, server);
   const history = await loadManifestHistory(homeDir);
   const localHashes = await buildLocalSkillHashes(homeDir, persist);
   const skillNames = [...new Set([...Object.keys(manifest.skills), ...Object.keys(localHashes)])].sort();

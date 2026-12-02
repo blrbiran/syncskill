@@ -571,34 +571,25 @@ describe('transport', () => {
     expect(runtime.exec).toHaveBeenCalledTimes(1);
   });
 
-  it('refreshRemoteManifestFromServer reads remote manifest before rebuilding from receiver remote hashes', async () => {
+  // Spec 2026-12-02 §5.3 (C5d): one scan-skills call; the skill set is the remote disk, the baseline is the LOCAL
+  // manifest's recorded_hash (the remote manifest's `old-docs` is ignored), and rows are classified, not forced to pull.
+  it('refreshRemoteManifestFromServer rebuilds from the scanned disk with the local baseline', async () => {
     const runtime = createRuntime({
-      'ssh alpha.example.com node "$HOME/.syncskill/sync_receiver.mjs" manifest': JSON.stringify({
-        version: 1,
-        server: 'remote',
-        updated_at: '2026-05-01T00:00:00.000Z',
-        skills: {
-          docs: {
-            local_hash: null,
-            remote_hash: 'old-docs',
-            recorded_hash: 'old-docs',
-            direction: 'skip',
-            status: 'in-sync'
-          },
-          stale: {
-            local_hash: null,
-            remote_hash: 'stale-hash',
-            recorded_hash: 'stale-hash',
-            direction: 'skip',
-            status: 'in-sync'
-          }
-        }
-      }),
       'ssh alpha.example.com node "$HOME/.syncskill/sync_receiver.mjs" scan-skills': JSON.stringify({
+        manifest_version: 1,
+        manifest: {
+          version: 1,
+          server: 'remote',
+          updated_at: '2026-05-01T00:00:00.000Z',
+          skills: {
+            docs: { local_hash: null, remote_hash: 'old-docs', recorded_hash: 'old-docs', direction: 'skip', status: 'in-sync' }
+          }
+        },
         remote_hashes: {
           docs: 'docs-hash',
           welcome: 'welcome-hash'
-        }
+        },
+        unreadable: []
       })
     });
 
@@ -643,9 +634,9 @@ describe('transport', () => {
         docs: {
           local_hash: 'local-docs',
           remote_hash: 'docs-hash',
-          recorded_hash: 'old-docs',
-          direction: 'pull',
-          status: 'remote-changed'
+          recorded_hash: 'local-old-docs',
+          direction: 'conflict',
+          status: 'conflict'
         },
         welcome: {
           local_hash: null,
@@ -656,23 +647,8 @@ describe('transport', () => {
         }
       }
     });
-    expect(runtime.calls).toEqual(
-      expect.arrayContaining([
-        {
-          file: 'ssh',
-          args: ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', 'alpha.example.com', 'node', '"$HOME/.syncskill/sync_receiver.mjs"', 'manifest']
-        },
-        {
-          file: 'ssh',
-          args: ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', 'alpha.example.com', 'node', '"$HOME/.syncskill/sync_receiver.mjs"', 'scan-skills']
-        },
-        {
-          file: 'ssh',
-          args: ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', 'alpha.example.com', 'node', '"$HOME/.syncskill/sync_receiver.mjs"', 'write-manifest'],
-          stdin: expect.stringContaining('"docs":')
-        }
-      ])
-    );
+    const receiverCommands = runtime.calls.filter((call) => call.file === 'ssh' && call.args.includes('node')).map((call) => call.args.at(-1));
+    expect(receiverCommands).toEqual(['scan-skills', 'write-manifest']);
   });
 
   it('probeServerAccess reports transport, receiver, manifest, and remote agent checks', async () => {
@@ -762,42 +738,24 @@ describe('transport', () => {
     ]);
   });
 
-  it('receiver scan-skills hashes configured remote agent roots', async () => {
+  // Spec 2026-12-02 §5.3 (C1): scan-skills hashes the canonical `skills/` copies, not the agent dirs (#619). The agent
+  // dirs hold symlinks after `apply`, so the old directory-only scan answered `{}`. This replaces the old test that
+  // pinned the agent-dir semantics and the "missing agent root" throw.
+  it('receiver scan-skills hashes canonical skills dir', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-receiver-'));
     tempDirs.push(homeDir);
 
     const syncRoot = join(homeDir, '.syncskill');
-    const receiverConfigPath = join(syncRoot, 'receiver_config.json');
-    const manifestPath = join(syncRoot, 'manifest.json');
-    const agentDir = join(homeDir, 'agent-skills');
+    await mkdir(join(syncRoot, 'skills', 'solo'), { recursive: true });
+    await writeFile(join(syncRoot, 'skills', 'solo', 'SKILL.md'), '# solo\n', 'utf8');
+    await mkdir(join(syncRoot, 'skills', '.solo.staging-x'), { recursive: true });
+    await writeFile(join(syncRoot, 'skills', '.solo.staging-x', 'SKILL.md'), '# half\n', 'utf8');
+    await writeFile(join(syncRoot, 'receiver_config.json'), `${JSON.stringify({ remote_agents: {} }, null, 2)}\n`, 'utf8');
 
-    await mkdir(join(agentDir, 'welcome'), { recursive: true });
-    await writeFile(join(agentDir, 'welcome', 'SKILL.md'), '# welcome\n', 'utf8');
-    await mkdir(join(syncRoot), { recursive: true });
-    await writeFile(receiverConfigPath, `${JSON.stringify({ remote_agents: { claude: agentDir } }, null, 2)}\n`, 'utf8');
-    await writeFile(manifestPath, `${JSON.stringify(createReceiverManifest('2026-05-01T00:00:00.000Z'), null, 2)}\n`, 'utf8');
+    const parsed = JSON.parse(await runReceiverCommand(homeDir, 'scan-skills')) as { remote_hashes: Record<string, string> };
 
-    const output = await runReceiverCommand(homeDir, 'scan-skills');
-    const parsed = JSON.parse(output) as { remote_hashes: Record<string, string> };
-
-    expect(parsed.remote_hashes.welcome).toMatch(/^[a-f0-9]{32}$/);
-  });
-
-  it('receiver scan-skills fails when a configured remote agent root is missing', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-receiver-'));
-    tempDirs.push(homeDir);
-
-    const syncRoot = join(homeDir, '.syncskill');
-    const receiverConfigPath = join(syncRoot, 'receiver_config.json');
-
-    await mkdir(syncRoot, { recursive: true });
-    await writeFile(
-      receiverConfigPath,
-      `${JSON.stringify({ remote_agents: { claude: join(homeDir, 'missing-agent-root') } }, null, 2)}\n`,
-      'utf8'
-    );
-
-    await expect(runReceiverCommand(homeDir, 'scan-skills')).rejects.toThrow('Missing remote skill root for claude');
+    expect(Object.keys(parsed.remote_hashes)).toEqual(['solo']);
+    expect(parsed.remote_hashes.solo).toMatch(/^[a-f0-9]{32}$/);
   });
 
   it('receiver scan-agents classifies managed, manual, and remote-only skills', async () => {

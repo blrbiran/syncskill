@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { access, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import process from 'node:process';
@@ -177,10 +178,25 @@ async function backupManifest(file) {
   await writeFile(`${file}.bak`, previous, 'utf8');
 }
 
+// Spec 2026-12-02 §5.3: a manifest this receiver cannot read (version present and not 1) is copied once to
+// manifest.legacy-v<N>.json before anything replaces it. An existing copy is never overwritten; `.bak` is.
+async function keepLegacyManifest() {
+  const current = await readManifestOrNull().catch(() => null);
+  const version = current?.version;
+  if (version === undefined || version === null || version === 1) return;
+  const legacyFile = join(syncRoot, `manifest.legacy-v${String(version).replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+  try {
+    await copyFile(manifestFile, legacyFile, constants.COPYFILE_EXCL);
+  } catch (error) {
+    if (!(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')) throw error;
+  }
+}
+
 // Issue #427: two writers used to `writeFile` the manifest directly, so a crash mid-write truncated
 // the remote truth. Serialize to a sibling temp file and rename(2) it into place instead.
 async function writeManifestAtomic(manifest) {
   await mkdir(syncRoot, { recursive: true });
+  await keepLegacyManifest();
   await backupManifest(manifestFile);
   const temporary = `${manifestFile}.tmp-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`;
   await writeFile(temporary, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
@@ -463,35 +479,32 @@ async function exportSkill(name) {
   process.stdout.write(`${JSON.stringify({ files, symlinks })}\n`);
 }
 
+// #619, spec 2026-12-02 §5.3: the remote truth is the canonical `skills/<name>` copy. The agent dirs hold symlinks
+// after `apply`, so hashing their real directories answered `{}`. Dot entries are staging/backup trees. Any entry that
+// is not a real directory is named in `unreadable` and gets no hash: it is neither present nor absent.
 async function scanSkills() {
-  const config = await readJson(configFile, { remote_agents: {} });
+  const manifest = await readManifest();
   const hashes = {};
+  const unreadable = [];
+  const entries = await readdir(skillsDir, { withFileTypes: true }).catch((error) => {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
+    throw error;
+  });
 
-  for (const [agent, agentPath] of Object.entries(config.remote_agents ?? {})) {
-    if (typeof agentPath !== 'string') {
-      continue;
-    }
-
-    const resolvedPath = resolve(agentPath.replace(/^~(?=\/|$)/, homedir()));
-    const entries = await readdir(resolvedPath, { withFileTypes: true }).catch((error) => {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-        throw new Error(`Missing remote skill root for ${agent}: ${agentPath}`);
-      }
-
-      throw error;
-    });
-    const skillEntries = entries.filter((entry) => entry.isDirectory()).sort((left, right) => left.name.localeCompare(right.name));
-
-    for (const entry of skillEntries) {
-      const skillDir = join(resolvedPath, entry.name);
-      hashes[entry.name] = await hashSkillDirectory(skillDir);
+  for (const entry of entries.filter((item) => !item.name.startsWith('.')).sort((left, right) => left.name.localeCompare(right.name))) {
+    if (entry.isDirectory()) {
+      hashes[entry.name] = await hashSkillDirectory(join(skillsDir, entry.name));
+    } else {
+      unreadable.push(entry.name);
     }
   }
 
   process.stdout.write(
     `${JSON.stringify({
-      manifest: await readManifest(),
-      remote_hashes: hashes
+      manifest_version: manifest.version ?? null,
+      manifest,
+      remote_hashes: hashes,
+      unreadable
     })}\n`
   );
 }

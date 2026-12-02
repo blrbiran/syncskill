@@ -5,7 +5,7 @@ import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { type ConfiguredServer } from '../config/config.js';
-import { createEmptyManifest, rebuildRemoteManifestFromHashes, type ServerManifest } from './manifest.js';
+import { createEmptyManifest, isLegacyManifestVersion, legacyVersionTag, rebuildRemoteManifestFromHashes, type ServerManifest } from './manifest.js';
 import { execFileAsync } from '../utils/utils.js';
 
 export interface ServerProbeResult {
@@ -291,47 +291,65 @@ function normalizeRemoteAgentScanEntry(value: unknown): RemoteAgentScanEntry[] {
   }];
 }
 
+export interface RemoteSkillScan {
+  manifestVersion: unknown;
+  manifest: ServerManifest;
+  remoteHashes: Record<string, string>;
+  unreadable: string[];
+}
+
+/** Spec 2026-12-02 §5.3: the receiver's `scan-skills` — hashes of the canonical `skills/<name>` copies on the remote disk. */
+export async function scanRemoteSkills(server: ConfiguredServer, runtime: TransportRuntime): Promise<RemoteSkillScan> {
+  const parsed = await askReceiver(server, runtime, 'scan-skills');
+  const hashes = typeof parsed.remote_hashes === 'object' && parsed.remote_hashes !== null ? parsed.remote_hashes as Record<string, unknown> : {};
+  return {
+    manifestVersion: parsed.manifest_version ?? null,
+    manifest: { ...createEmptyManifest(server.name), ...(parsed.manifest as Partial<ServerManifest> | undefined), server: server.name },
+    remoteHashes: Object.fromEntries(Object.entries(hashes).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+    unreadable: normalizeStringArray(parsed.unreadable)
+  };
+}
+
+/** Spec 2026-12-02 §5.3 step 1: a remote manifest whose `version` is present and not 1 is never interpreted. */
+export function assertRemoteManifestCurrent(server: ConfiguredServer, version: unknown): void {
+  if (!isLegacyManifestVersion(version)) return;
+  throw new Error(
+    `E_REMOTE_MANIFEST_LEGACY: ${server.name}'s remote manifest.json is version ${String(version)}, which this syncskill does not read; nothing was changed. ` +
+      `Run \`syncskill refresh ${server.name} --remote\` to rebuild it from the remote disk (the original is kept as manifest.legacy-v${legacyVersionTag(version)}.json)`
+  );
+}
+
+function countRemoteCopies(manifest: ServerManifest): number {
+  return Object.values(manifest.skills ?? {}).filter((state) => typeof state?.remote_hash === 'string').length;
+}
+
+/**
+ * Spec 2026-12-02 §5.3 step 2 (#619, #449/#480 family): a scan that finds nothing never replaces a manifest that lists
+ * remote skills. The only way through is `refresh --remote --accept-empty`.
+ */
+export function assertScanNotEmpty(server: ConfiguredServer, scan: RemoteSkillScan, localManifest: ServerManifest): void {
+  if (Object.keys(scan.remoteHashes).length > 0) return;
+  const remoteCount = isLegacyManifestVersion(scan.manifestVersion) ? 0 : countRemoteCopies(scan.manifest);
+  const localCount = countRemoteCopies(localManifest);
+  if (remoteCount === 0 && localCount === 0) return;
+  throw new Error(
+    `E_REMOTE_SCAN_EMPTY: found no skill directories in ${remoteSkillsDir(server)} on ${server.name}, while the remote manifest lists ${remoteCount} ` +
+      `and the local manifests/${server.name}.json lists ${localCount} remote skill(s); nothing was changed. ` +
+      `If the remote really was emptied, run \`syncskill refresh ${server.name} --remote --accept-empty\` (both old manifests are kept as .bak)`
+  );
+}
+
 export async function refreshRemoteManifestFromServer(
   server: ConfiguredServer,
   runtime: TransportRuntime,
-  currentManifest: ServerManifest,
-  updatedAt: string
+  localManifest: ServerManifest,
+  updatedAt: string,
+  options: { acceptEmpty?: boolean } = {}
 ): Promise<ServerManifest> {
   await deployReceiver(server, runtime);
-  const remoteManifest = await fetchRemoteManifest(server, runtime);
-  const result = await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'scan-skills']));
-  const parsed = JSON.parse(result.stdout || '{}') as {
-    remote_hashes?: Record<string, string>;
-  };
-  const skillNames = [...new Set([...Object.keys(currentManifest.skills), ...Object.keys(remoteManifest.skills)])].sort();
-
-  const corrected = rebuildRemoteManifestFromHashes(
-    {
-      ...createEmptyManifest(server.name),
-      ...remoteManifest,
-      server: server.name,
-      skills: Object.fromEntries(
-        skillNames.map((skill) => {
-          const localState = currentManifest.skills[skill];
-          const remoteState = remoteManifest.skills[skill];
-
-          return [
-            skill,
-            {
-              local_hash: localState?.local_hash ?? null,
-              remote_hash: remoteState?.remote_hash ?? localState?.remote_hash ?? null,
-              recorded_hash: remoteState?.recorded_hash ?? localState?.recorded_hash ?? null,
-              direction: remoteState?.direction ?? localState?.direction ?? 'skip',
-              status: remoteState?.status ?? localState?.status ?? 'in-sync'
-            }
-          ];
-        })
-      )
-    },
-    parsed.remote_hashes ?? {},
-    updatedAt
-  );
-
+  const scan = await scanRemoteSkills(server, runtime);
+  if (options.acceptEmpty !== true) assertScanNotEmpty(server, scan, localManifest);
+  const corrected = rebuildRemoteManifestFromHashes(localManifest, scan.remoteHashes, scan.unreadable, updatedAt);
   await pushManifest(server, corrected, runtime);
   return corrected;
 }

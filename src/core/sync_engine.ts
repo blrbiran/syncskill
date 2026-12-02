@@ -22,6 +22,7 @@ import {
 import { confirm, select } from '@inquirer/prompts';
 import {
   applyRemoteLinks,
+  assertRemoteManifestCurrent,
   createTransportRuntime,
   deleteRemoteSkills,
   deployReceiver,
@@ -1020,7 +1021,9 @@ async function prepareManifest(
 
 async function fetchRemoteState(server: ConfiguredServer, runtime: TransportRuntime): Promise<{ manifest: ServerManifest; unknown: boolean }> {
   await deployReceiver(server, runtime);
-  return { manifest: await fetchRemoteManifest(server, runtime), unknown: false };
+  const manifest = await fetchRemoteManifest(server, runtime);
+  assertRemoteManifestCurrent(server, (manifest as { version?: unknown }).version);
+  return { manifest, unknown: false };
 }
 
 function applyConflictPolicy(

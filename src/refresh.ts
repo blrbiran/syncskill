@@ -5,8 +5,10 @@ import { getConfiguredServer, loadConfig, getSyncPaths, type ConfiguredServer } 
 import { isNotFoundError } from './utils/utils.js';
 import { getDiffRows, getStatusRows, reconcileManifest } from './core/conflict.js';
 import {
+  createEmptyManifest,
   loadServerManifest,
   refreshLocalManifest,
+  setAsideLegacyLocalManifest,
   saveServerManifest,
   setManifestPreview,
   type ManifestDirection,
@@ -28,6 +30,8 @@ export interface RefreshStoredManifestOptions {
   now?: string;
   /** Tester #474: false computes the refreshed manifests without writing anything (read-only commands). */
   persist?: boolean;
+  /** Spec 2026-12-02 §5.3: let an empty remote scan replace manifests that list remote skills. */
+  acceptEmpty?: boolean;
 }
 
 export async function listTrackedServers(homeDir: string): Promise<string[]> {
@@ -76,9 +80,11 @@ export async function refreshStoredManifests(
   const config = refreshRemote ? await loadConfig(homeDir) : null;
 
   for (const server of servers) {
+    // Spec 2026-12-02 §5.3: only a remote refresh may replace a legacy local manifest; it rebuilds from an empty baseline.
+    const base = refreshRemote && persist && await setAsideLegacyLocalManifest(homeDir, server) ? createEmptyManifest(server, updatedAt) : undefined;
     const loaded = refreshLocal
-      ? await refreshLocalManifest(homeDir, server, updatedAt, persist)
-      : await loadServerManifest(homeDir, server);
+      ? await refreshLocalManifest(homeDir, server, updatedAt, persist, base)
+      : base ?? await loadServerManifest(homeDir, server);
     let reconciled = reconcileManifest(loaded);
 
     if (refreshRemote) {
@@ -88,7 +94,8 @@ export async function refreshStoredManifests(
         configuredServer,
         runtime,
         reconciled,
-        updatedAt
+        updatedAt,
+        { acceptEmpty: options.acceptEmpty }
       );
       if (persist) await saveServerManifest(homeDir, refreshedRemote);
 

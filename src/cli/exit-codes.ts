@@ -50,6 +50,7 @@ export const ERROR_EXIT_CODES: Readonly<Record<string, ExitCodeValue>> = {
   E_SKILL_PATH_INVALID: ExitCode.CONFIG_ERROR,
   E_REMOTE_NOT_INITIALIZED: ExitCode.CONFIG_ERROR,
   E_BACKUP_NOT_FOUND: ExitCode.CONFIG_ERROR,
+  E_LOCAL_MANIFEST_LEGACY: ExitCode.CONFIG_ERROR,
 
   E_NEEDS_INPUT: ExitCode.NEEDS_INPUT,
 
@@ -71,6 +72,8 @@ export const ERROR_EXIT_CODES: Readonly<Record<string, ExitCodeValue>> = {
   E_RECEIVER_UNSUPPORTED: ExitCode.REMOTE_INCONSISTENT,
   E_RECEIVER_INVALID_OUTPUT: ExitCode.REMOTE_INCONSISTENT,
   E_REMOTE_ROOT: ExitCode.REMOTE_INCONSISTENT,
+  E_REMOTE_MANIFEST_LEGACY: ExitCode.REMOTE_INCONSISTENT,
+  E_REMOTE_SCAN_EMPTY: ExitCode.REMOTE_INCONSISTENT,
 };
 
 /** Error codes that are exit 1 on purpose: an unclassified failure, or a local step that failed midway. */

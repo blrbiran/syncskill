@@ -1,0 +1,263 @@
+import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+
+import { hashSkillDirectory } from '../../src/core/manifest.js';
+import { useTempDirs } from '../helpers/temp-dir.js';
+import { createLocalRemote, errorCode, readCalls, remoteWrites, runCli, type LocalRemote } from '../helpers/local-remote.js';
+
+/**
+ * Spec docs/superpowers/specs/2026-12-02-local-and-remote-truth-design.md §10. The remote is a local temp directory
+ * served by the real receiver through fake ssh/rsync (tests/helpers/local-remote.ts); nothing touches ~/.syncskill.
+ */
+
+async function writeSkill(dir: string, body: string): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'SKILL.md'), body, 'utf8');
+  return hashSkillDirectory(dir);
+}
+
+async function writeConfig(remote: LocalRemote, extra: { include?: string[]; sources?: Record<string, unknown>; links?: Record<string, string[]> } = {}): Promise<void> {
+  await mkdir(join(remote.root, 'remote', 'agents', 'claude'), { recursive: true });
+  const config = {
+    version: 1,
+    conflict_resolution: 'manual',
+    agents: {},
+    links: extra.links ?? {},
+    servers: {
+      alpha: {
+        host: 'alpha.test',
+        remote_repo: remote.remoteRoot,
+        remote_agents: { claude: join(remote.root, 'remote', 'agents', 'claude') },
+        ...(extra.include ? { skills: { include: extra.include } } : {})
+      }
+    },
+    sources: extra.sources ?? {}
+  };
+  await writeFile(join(remote.syncDir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+}
+
+async function writeLocalManifest(remote: LocalRemote, skills: Record<string, unknown>, version: number = 1): Promise<void> {
+  await mkdir(join(remote.syncDir, 'manifests'), { recursive: true });
+  await writeFile(
+    join(remote.syncDir, 'manifests', 'alpha.json'),
+    `${JSON.stringify({ version, server: 'alpha', updated_at: '2026-01-01T00:00:00.000Z', skills }, null, 2)}\n`,
+    'utf8'
+  );
+}
+
+function row(hash: string | null, recorded: string | null = hash) {
+  return { local_hash: hash, remote_hash: hash, recorded_hash: recorded, direction: 'skip', status: 'in-sync' };
+}
+
+async function remoteSkillNames(remote: LocalRemote): Promise<string[]> {
+  return (await readdir(join(remote.remoteRoot, 'skills'))).filter((name) => !name.startsWith('.')).sort();
+}
+
+describe('local and remote truth', () => {
+  const tempDirs = useTempDirs();
+
+  async function fixture(): Promise<LocalRemote> {
+    const remote = await createLocalRemote();
+    tempDirs.push(remote.root);
+    return remote;
+  }
+
+  /** §1 inference: a legacy v2 remote manifest reads as "remote_hash=null" everywhere, so the recorded-but-absent skills
+   * become orphans and an approved push deletes them. C0 is this test run red on unmodified main; after step 1 it is C4. */
+  async function legacyRemoteFixture(): Promise<LocalRemote> {
+    const remote = await fixture();
+    await writeConfig(remote, { include: ['keep', 'gone-a', 'gone-b'] });
+    const keep = await writeSkill(join(remote.syncDir, 'skills', 'keep'), '# keep\n');
+    const legacySkills: Record<string, { hash: string }> = {};
+    for (const name of ['keep', 'gone-a', 'gone-b']) {
+      legacySkills[name] = { hash: await writeSkill(join(remote.remoteRoot, 'skills', name), `# ${name}\n`) };
+    }
+    await writeFile(join(remote.remoteRoot, 'manifest.json'), `${JSON.stringify({ version: 2, skills: legacySkills }, null, 2)}\n`, 'utf8');
+    await writeLocalManifest(remote, {
+      keep: row(keep),
+      'gone-a': row(legacySkills['gone-a'].hash),
+      'gone-b': row(legacySkills['gone-b'].hash)
+    });
+    return remote;
+  }
+
+  it('legacy remote manifest stops push', async () => {
+    const remote = await legacyRemoteFixture();
+
+    const run = runCli(remote, ['--json', '--yes-destructive', 'push', 'alpha', '-y']);
+
+    expect({
+      status: run.status,
+      code: errorCode(run),
+      writes: remoteWrites(await readCalls(remote)),
+      remoteSkills: await remoteSkillNames(remote)
+    }).toEqual({
+      status: 8,
+      code: 'E_REMOTE_MANIFEST_LEGACY',
+      writes: [],
+      remoteSkills: ['gone-a', 'gone-b', 'keep']
+    });
+  });
+
+  it('legacy remote manifest stops pull delete', async () => {
+    const remote = await fixture();
+    await writeConfig(remote, { include: ['p'] });
+    const hash = await writeSkill(join(remote.syncDir, 'skills', 'p'), '# p\n');
+    await writeSkill(join(remote.remoteRoot, 'skills', 'p'), '# p\n');
+    await writeFile(join(remote.remoteRoot, 'manifest.json'), `${JSON.stringify({ version: 2, skills: { p: { hash } } })}\n`, 'utf8');
+    await writeLocalManifest(remote, { p: row(hash) });
+
+    const run = runCli(remote, ['--json', 'pull', 'alpha', '--on-deletion', 'delete', '-y']);
+
+    expect({
+      status: run.status,
+      code: errorCode(run),
+      localExists: await access(join(remote.syncDir, 'skills', 'p')).then(() => true, () => false)
+    }).toEqual({ status: 8, code: 'E_REMOTE_MANIFEST_LEGACY', localExists: true });
+  });
+
+  /** Pushes `names` for real, so both manifests list them; returns the paths of both manifest files. */
+  async function pushedFixture(names: string[]): Promise<{ remote: LocalRemote; remoteManifest: string; localManifest: string }> {
+    const remote = await fixture();
+    await writeConfig(remote, { include: names });
+    for (const name of names) await writeSkill(join(remote.syncDir, 'skills', name), `# ${name}\n`);
+    const push = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    expect(push.status, push.stdout + push.stderr).toBe(0);
+    return {
+      remote,
+      remoteManifest: join(remote.remoteRoot, 'manifest.json'),
+      localManifest: join(remote.syncDir, 'manifests', 'alpha.json')
+    };
+  }
+
+  it('refresh --remote keeps the skill set', async () => {
+    const { remote, remoteManifest, localManifest } = await pushedFixture(['a', 'b']);
+    const before = JSON.parse(await readFile(localManifest, 'utf8')) as { updated_at: string };
+
+    const run = runCli(remote, ['--json', 'refresh', 'alpha', '--remote']);
+
+    const remoteAfter = JSON.parse(await readFile(remoteManifest, 'utf8')) as { skills: Record<string, unknown> };
+    const localAfter = JSON.parse(await readFile(localManifest, 'utf8')) as { updated_at: string; skills: Record<string, unknown> };
+    expect({
+      status: run.status,
+      remoteKeys: Object.keys(remoteAfter.skills).sort(),
+      localKeys: Object.keys(localAfter.skills).sort(),
+      advanced: localAfter.updated_at > before.updated_at
+    }).toEqual({ status: 0, remoteKeys: ['a', 'b'], localKeys: ['a', 'b'], advanced: true });
+  });
+
+  it('empty scan is refused', async () => {
+    const { remote, remoteManifest, localManifest } = await pushedFixture(['a', 'b']);
+    for (const name of ['a', 'b']) await rm(join(remote.remoteRoot, 'skills', name), { recursive: true, force: true });
+    const remoteBefore = await readFile(remoteManifest, 'utf8');
+    const localBefore = await readFile(localManifest, 'utf8');
+
+    const run = runCli(remote, ['--json', 'refresh', 'alpha', '--remote']);
+
+    expect({
+      status: run.status,
+      code: errorCode(run),
+      remoteSame: (await readFile(remoteManifest, 'utf8')) === remoteBefore,
+      localSame: (await readFile(localManifest, 'utf8')) === localBefore
+    }).toEqual({ status: 8, code: 'E_REMOTE_SCAN_EMPTY', remoteSame: true, localSame: true });
+  });
+
+  it('accept-empty is the only way through', async () => {
+    const { remote, remoteManifest, localManifest } = await pushedFixture(['a', 'b']);
+    for (const name of ['a', 'b']) await rm(join(remote.remoteRoot, 'skills', name), { recursive: true, force: true });
+    // The backups must come from this refresh, not from the push before it.
+    await rm(`${remoteManifest}.bak`, { force: true });
+    await rm(`${localManifest}.bak`, { force: true });
+
+    const push = runCli(remote, ['--json', 'push', 'alpha', '--accept-empty']);
+    const run = runCli(remote, ['--json', 'refresh', 'alpha', '--remote', '--accept-empty']);
+
+    const keys = async (file: string) => Object.keys((JSON.parse(await readFile(file, 'utf8')) as { skills: object }).skills).sort();
+    expect({
+      pushStatus: push.status,
+      status: run.status,
+      remoteKeys: await keys(remoteManifest),
+      localKeys: await keys(localManifest),
+      remoteBak: await keys(`${remoteManifest}.bak`).catch(() => null),
+      localBak: await keys(`${localManifest}.bak`).catch(() => null)
+    }).toEqual({ pushStatus: 2, status: 0, remoteKeys: [], localKeys: [], remoteBak: ['a', 'b'], localBak: ['a', 'b'] });
+  });
+
+  it('refresh rebuilds legacy and keeps original', async () => {
+    const remote = await legacyRemoteFixture();
+    const original = await readFile(join(remote.remoteRoot, 'manifest.json'), 'utf8');
+
+    const run = runCli(remote, ['--json', 'refresh', 'alpha', '--remote']);
+
+    const rebuilt = JSON.parse(await readFile(join(remote.remoteRoot, 'manifest.json'), 'utf8')) as { version: number; skills: Record<string, { remote_hash: string }> };
+    const diskHashes: Record<string, string> = {};
+    for (const name of ['gone-a', 'gone-b', 'keep']) diskHashes[name] = await hashSkillDirectory(join(remote.remoteRoot, 'skills', name));
+    expect({
+      status: run.status,
+      version: rebuilt.version,
+      hashes: Object.fromEntries(Object.entries(rebuilt.skills).map(([name, state]) => [name, state.remote_hash])),
+      legacy: await readFile(join(remote.remoteRoot, 'manifest.legacy-v2.json'), 'utf8').catch(() => null)
+    }).toEqual({ status: 0, version: 1, hashes: diskHashes, legacy: original });
+  });
+
+  it('legacy copy is never overwritten', async () => {
+    const remote = await legacyRemoteFixture();
+    const earlier = '{"version":2,"skills":{"older":{"hash":"x"}}}\n';
+    await writeFile(join(remote.remoteRoot, 'manifest.legacy-v2.json'), earlier, 'utf8');
+
+    const run = runCli(remote, ['--json', 'refresh', 'alpha', '--remote']);
+
+    expect({
+      status: run.status,
+      legacy: await readFile(join(remote.remoteRoot, 'manifest.legacy-v2.json'), 'utf8')
+    }).toEqual({ status: 0, legacy: earlier });
+  });
+
+  it('local legacy manifest', async () => {
+    const remote = await fixture();
+    await writeConfig(remote, { include: ['s'] });
+    const hash = await writeSkill(join(remote.syncDir, 'skills', 's'), '# s\n');
+    await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# s\n');
+    await writeFile(join(remote.remoteRoot, 'manifest.json'), `${JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-01-01T00:00:00.000Z', skills: { s: row(hash) } })}\n`, 'utf8');
+    await writeLocalManifest(remote, { s: { hash } }, 2);
+    const original = await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8');
+
+    const status = runCli(remote, ['--json', 'status']);
+    const push = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    const refresh = runCli(remote, ['--json', 'refresh', 'alpha', '--remote']);
+
+    const rebuilt = JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')) as { version: number; skills: Record<string, { recorded_hash: string | null }> };
+    expect({
+      status: [status.status, errorCode(status)],
+      push: [push.status, errorCode(push)],
+      refresh: refresh.status,
+      legacy: await readFile(join(remote.syncDir, 'manifests', 'alpha.legacy-v2.json'), 'utf8').catch(() => null),
+      version: rebuilt.version,
+      recorded: Object.values(rebuilt.skills).map((state) => state.recorded_hash)
+    }).toEqual({
+      status: [3, 'E_LOCAL_MANIFEST_LEGACY'],
+      push: [3, 'E_LOCAL_MANIFEST_LEGACY'],
+      refresh: 0,
+      legacy: original,
+      version: 1,
+      recorded: [null]
+    });
+  });
+
+  it('refresh keeps the local baseline and classifies', async () => {
+    const remote = await fixture();
+    await writeConfig(remote, { include: ['s'] });
+    const a = await writeSkill(join(remote.syncDir, 'skills', 's'), '# s\n');
+    await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# s\n');
+    await writeFile(join(remote.remoteRoot, 'manifest.json'), `${JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-01-01T00:00:00.000Z', skills: { s: { ...row(a), recorded_hash: 'b'.repeat(32) } } })}\n`, 'utf8');
+    await writeLocalManifest(remote, { s: row(a) });
+
+    const run = runCli(remote, ['--json', 'refresh', 'alpha', '--remote']);
+
+    const state = (JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')) as { skills: Record<string, Record<string, unknown>> }).skills.s;
+    expect({ status: run.status, recorded: state?.recorded_hash, direction: state?.direction, row: state?.status })
+      .toEqual({ status: 0, recorded: a, direction: 'skip', row: 'in-sync' });
+  });
+});
