@@ -179,3 +179,23 @@ describe('transport failures in the real execFile error shape (#456)', () => {
     });
   });
 });
+
+describe('real runtime stdin', () => {
+  it('a child that exits without reading its stdin is judged by its exit code, not an uncaught EPIPE', async () => {
+    const uncaught: string[] = [];
+    const record = (error: Error) => { uncaught.push((error as NodeJS.ErrnoException).code ?? error.message); };
+    process.on('uncaughtException', record);
+    try {
+      const runtime = createTransportRuntime();
+      const big = 'x'.repeat(8 * 1024 * 1024);
+      const results = await Promise.allSettled([
+        runtime.exec('sh', ['-c', 'exit 0'], { stdin: big }),
+        runtime.exec('sh', ['-c', 'exit 3'], { stdin: big })
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect({ results: results.map((result) => result.status), uncaught }).toEqual({ results: ['fulfilled', 'rejected'], uncaught: [] });
+    } finally {
+      process.off('uncaughtException', record);
+    }
+  });
+});

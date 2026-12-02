@@ -214,6 +214,11 @@ export function createTransportRuntime(): TransportRuntime {
           ));
         });
 
+        // A child that exits without reading its stdin (EPIPE) is judged by its exit code in 'close' above; without a
+        // listener the write error is an uncaught exception that crashes the CLI.
+        child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EPIPE') reject(error);
+        });
         child.stdin.end(options.stdin);
       });
     }
