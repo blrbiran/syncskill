@@ -3929,6 +3929,21 @@ export function createProgram(homeDir?: string): Command {
   return program;
 }
 
+/** An error no command handled still ends in the failure output (JSON envelope under --json, exit code from the
+ * table), never an unhandled rejection with a Node stack and an empty stdout. */
+export async function runCli(argv: string[], homeDir?: string): Promise<void> {
+  try {
+    await createProgram(homeDir).parseAsync(argv);
+  } catch (error) {
+    const parsed = parseStructuredError(error);
+    if (parsed) {
+      failWithOutputError(parsed.code, parsed.message);
+      return;
+    }
+    failWithOutputError('E_UNEXPECTED', error instanceof Error ? error.message : String(error));
+  }
+}
+
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 
@@ -3940,7 +3955,7 @@ if (typeof entryArg === 'string') {
     const entryFile = realpathSync(entryArg);
 
     if (thisFile === entryFile) {
-      createProgram().parse(process.argv);
+      void runCli(process.argv);
     }
   } catch {
     // Ignore errors from realpath (e.g., file not found)

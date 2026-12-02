@@ -322,3 +322,23 @@ describe('manifest hashing', () => {
     });
   });
 });
+
+describe('manifest history that is not JSON', () => {
+  const tempDirs = useTempDirs();
+
+  // A truncated manifest_history.json used to escape as a bare SyntaxError (no file named, no way back); the named
+  // error is what the CLI's failure output turns into an envelope instead of a stack.
+  it('loadManifestHistory names the file and the .bak to restore', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-history-corrupt-'));
+    tempDirs.push(homeDir);
+    const { historyFile, syncDir } = getSyncPaths(homeDir);
+    await mkdir(syncDir, { recursive: true });
+    await writeFile(historyFile, '{"version":1,"entries":[', 'utf8');
+
+    const error = await loadManifestHistory(homeDir).then(() => null, (caught: unknown) => caught);
+
+    expect(error).not.toBeInstanceOf(SyntaxError);
+    expect((error as Error).message).toMatch(/^E_MANIFEST_HISTORY_CORRUPT: /);
+    expect((error as Error).message).toContain(`${historyFile}.bak`);
+  });
+});

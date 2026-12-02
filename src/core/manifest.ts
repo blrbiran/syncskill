@@ -149,7 +149,16 @@ export async function loadManifestHistory(homeDir: string): Promise<ManifestHist
   const { historyFile } = getSyncPaths(homeDir);
 
   try {
-    const raw = JSON.parse(await readFile(historyFile, 'utf8')) as Partial<ManifestHistory>;
+    const text = await readFile(historyFile, 'utf8');
+    let raw: Partial<ManifestHistory>;
+    try {
+      raw = JSON.parse(text) as Partial<ManifestHistory>;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `E_MANIFEST_HISTORY_CORRUPT: ${historyFile} is not valid JSON (${detail}); restore ${historyFile}.bak or remove the file to start fresh`
+      );
+    }
 
     return {
       version: 1,

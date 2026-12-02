@@ -753,6 +753,9 @@ async function askReceiver(
         `E_RECEIVER_UNSUPPORTED: ${server.name}'s receiver does not know \`${receiverCommand}\`; ` +
         `upgrade it (syncskill push writes the current receiver), then run this again`);
     }
+    if (isTransportFailure(error)) {
+      throw new Error(`E_REMOTE_TRANSPORT: cannot reach ${server.name} to run \`${receiverCommand}\`: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
     throw error;
   }
   try {
