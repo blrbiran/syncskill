@@ -7,6 +7,16 @@ import { describe, expect, it } from 'vitest';
 const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 describe('ship-readiness docs', () => {
+  // #518: node_bin names a path on the remote host. An example the local shell expands (`"$HOME/…"`, a bare `~/…`)
+  // stores the local home, which the remote does not have.
+  it.each(['README.md', 'docs/usage-guide.md', 'docs/config-guide.md'])('%s never shows a --node-bin the local shell expands', async (file) => {
+    const text = await readFile(join(rootDir, file), 'utf8');
+    const values = [...text.matchAll(/--node-bin\s+(\S+)/g)].map((match) => match[1]!).filter((value) => !value.startsWith('<'));
+
+    expect(values.length).toBeGreaterThan(0);
+    for (const value of values) expect(value).toMatch(/^(?:'[^'$]*'|\/[^$~'"`]*)[`.]*$/);
+  });
+
   it.each(['Verification', 'Docs'])('README has exactly one %s section', async (heading) => {
     const readme = await readFile(join(rootDir, 'README.md'), 'utf8');
     const headings = readme.split(/\r?\n/).filter((line) => line.trimEnd() === `## ${heading}`);
@@ -96,7 +106,7 @@ describe('ship-readiness docs', () => {
     expect(configGuide).toContain('remote_repo');
     expect(configGuide).toContain('node_bin');
     expect(configGuide).toContain('non-interactive SSH `PATH`');
-    expect(configGuide).toContain('--node-bin "$HOME/.nvm/versions/node/v22.23.4/bin/node"');
+    expect(configGuide).toContain("--node-bin '~/.nvm/versions/node/v22.23.4/bin/node'");
     expect(configGuide).toContain('http_baselines');
     expect(configGuide).not.toContain('"ignored": {');
     expect(configGuide).toContain('config.sources[*].ignore[]');
@@ -123,7 +133,7 @@ describe('ship-readiness docs', () => {
     expect(usageGuide).toContain('syncskill refresh alpha');
     expect(usageGuide).toContain('syncskill remote list');
     expect(usageGuide).toContain('syncskill remote show alpha');
-    expect(usageGuide).toContain('--node-bin "$HOME/.nvm/versions/node/v22.23.4/bin/node"');
+    expect(usageGuide).toContain("--node-bin '~/.nvm/versions/node/v22.23.4/bin/node'");
     expect(usageGuide).toContain('syncskill refresh --remote alpha');
     expect(usageGuide).not.toContain('refresh --status');
     expect(usageGuide).not.toContain('refresh --remote --status');
