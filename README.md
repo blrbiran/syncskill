@@ -138,6 +138,7 @@ Repeated installs from the same git or HTTP source reuse the existing source ent
 | `syncskill remote rm <name>` | Remove a configured remote endpoint |
 | `syncskill remote list` / `ls` | List configured remotes |
 | `syncskill remote show <name>` | Show the local receiver backup for one remote |
+| `syncskill remote check <name>` | Check a remote without changing it: ssh reachability, `node_bin` runs and is Node.js 18+, the remote receiver matches this CLI (md5), the remote manifest version. Exit 5 when ssh fails, 8 when node or the manifest is unusable (spec §11.3); a stale receiver is only a warning |
 | `syncskill remote agent ls/add/rm ...` | Inspect or edit remote agent paths in the local receiver backup |
 | `syncskill remote link ls/add/rm ...` | Inspect or edit remote skill links in the local receiver backup |
 | `syncskill remote takeover <server> <skill>` | Replace remote directories with syncskill-managed symlinks |
@@ -147,6 +148,8 @@ When remote Node.js is installed by nvm, fnm, or volta and is missing from the n
 ```bash
 syncskill remote add alpha --host alpha.example.com --node-bin '~/.nvm/versions/node/v22.23.4/bin/node'
 ```
+
+A `node_bin` pinned to an nvm version path stops working when nvm removes that version. `syncskill remote check alpha` finds this without a push and without writing to the server. When a push, pull or check finds `node_bin` missing (`E_RECEIVER_NODE_NOT_FOUND`, exit 8), it lists the node binaries that do exist on the server (under `~/.nvm/versions/node/*`, `~/.volta/bin`, fnm's `node-versions`, and the login `PATH`) with a ready `syncskill remote add <server> --node-bin '<path>'` for each; `remote add` on an existing remote changes only the fields given.
 
 ### Remote Sync
 

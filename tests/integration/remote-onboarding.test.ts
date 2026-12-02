@@ -1,10 +1,10 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { useTempDirs } from '../helpers/temp-dir.js';
-import { createLocalRemote, readCalls, remoteWrites, runCli, type LocalRemote } from '../helpers/local-remote.js';
+import { clearCalls, createLocalRemote, errorCode, readCalls, remoteWrites, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
 
 /**
  * A new server, onboarded through the real receiver over fake ssh/rsync (tests/helpers/local-remote.ts). The "remote"
@@ -102,6 +102,114 @@ describe('remote onboarding', { timeout: 30_000 }, () => {
       expect(warning?.detail).toContain('syncskill remote agent add alpha <name> <path>');
       expect(warning?.detail).not.toMatch(/refresh alpha --remote` to discover/);
       expect(remoteWrites(await readCalls(remote)).length).toBeGreaterThan(0);
+    });
+  });
+
+  // #626: node_bin pinned to an nvm version path breaks when nvm upgrades, and was found only at push time. `remote check`
+  // finds it without changing the remote, and a missing node names the nodes that do exist with the command to pick one.
+  describe('node_bin and remote check (#626)', () => {
+    const OLD_NODE = '~/.nvm/versions/node/v20.0.0/bin/node';
+    const NEW_NODE = '~/.nvm/versions/node/v22.1.0/bin/node';
+    const SELECT_NEW = `syncskill remote add alpha --node-bin '${NEW_NODE}'`;
+
+    /** A working node at NEW_NODE (a wrapper around this test's node); OLD_NODE does not exist. */
+    async function nvmRemote(nodeBin: string): Promise<LocalRemote> {
+      const remote = await fixture();
+      const bin = join(remote.home, '.nvm', 'versions', 'node', 'v22.1.0', 'bin');
+      await mkdir(bin, { recursive: true });
+      await writeFile(join(bin, 'node'), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, 'utf8');
+      await chmod(join(bin, 'node'), 0o755);
+      // A Linux remote has md5sum; without it (macOS) the receiver always looks stale and bootstrap reruns every time,
+      // which would hide both the `receiver: ok` check and the "receiver current, node gone" path.
+      await writeFile(join(remote.bin, 'md5sum'), '#!/bin/sh\nif [ -x /usr/bin/md5sum ]; then exec /usr/bin/md5sum "$@"; fi\nexec /sbin/md5 -r "$@"\n', 'utf8');
+      await chmod(join(remote.bin, 'md5sum'), 0o755);
+      await writeConfig(remote, { node_bin: nodeBin, remote_agents: { claude: '~/.claude/skills' } });
+      await mkdir(join(remote.home, '.claude', 'skills'), { recursive: true });
+      return remote;
+    }
+
+    /** Anything that writes to the remote, including a receiver redeploy (bootstrap, `cat >`, mkdir). */
+    function anyRemoteWrite(calls: string[]): string[] {
+      return [...remoteWrites(calls), ...calls.filter((call) => / sh -s /.test(call) || /cat > /.test(call) || /mkdir -p /.test(call))];
+    }
+
+    it('remote check on a healthy server is all ok, exit 0, and writes nothing', async () => {
+      const remote = await nvmRemote(NEW_NODE);
+      expect(runCli(remote, ['push', 'alpha', '-y']).status).toBe(0);
+      await clearCalls(remote);
+
+      const run = runCli(remote, ['--json', 'remote', 'check', 'alpha']);
+
+      const checks = resultData(run)?.checks as Array<{ check: string; status: string }>;
+      expect({ status: run.status, checks: checks?.map(({ check, status }) => `${check}:${status}`) }).toEqual({
+        status: 0,
+        checks: ['transport:ok', 'node:ok', 'receiver:ok', 'manifest:ok']
+      });
+      // mutation: build remote check on probeServerAccess (deploys the receiver) -> a write appears, red
+      expect(anyRemoteWrite(await readCalls(remote))).toEqual([]);
+    });
+
+    it('remote check with a node_bin nvm removed fails node, exit 8, and names the node that exists', async () => {
+      const remote = await nvmRemote(OLD_NODE);
+
+      const run = runCli(remote, ['--json', 'remote', 'check', 'alpha']);
+
+      const node = (resultData(run)?.checks as Array<{ check: string; status: string; commands?: string[] }>)?.find((check) => check.check === 'node');
+      expect({ status: run.status, code: errorCode(run), nodeStatus: node?.status }).toEqual({ status: 8, code: 'E_RECEIVER_NODE_NOT_FOUND', nodeStatus: 'fail' });
+      // mutation: drop the candidate listing -> no command, red
+      expect(node?.commands).toContain(SELECT_NEW);
+      expect(anyRemoteWrite(await readCalls(remote))).toEqual([]);
+    });
+
+    it('remote check on an unreachable server is exit 5 and checks nothing else', async () => {
+      const remote = await nvmRemote(NEW_NODE);
+      const badBin = join(remote.root, 'badbin');
+      await mkdir(badBin, { recursive: true });
+      await writeFile(join(badBin, 'ssh'), '#!/bin/sh\necho "ssh: connect to host alpha.test port 22: Connection refused" >&2\nexit 255\n', 'utf8');
+      await chmod(join(badBin, 'ssh'), 0o755);
+
+      const run = runCli(remote, ['--json', 'remote', 'check', 'alpha'], { PATH: `${badBin}:${remote.env.PATH}` });
+
+      const checks = resultData(run)?.checks as Array<{ check: string; status: string }>;
+      expect({ status: run.status, code: errorCode(run), checks: checks?.map(({ check, status }) => `${check}:${status}`) }).toEqual({
+        status: 5,
+        code: 'E_REMOTE_TRANSPORT',
+        checks: ['transport:fail', 'node:skipped', 'receiver:skipped', 'manifest:skipped']
+      });
+    });
+
+    it('remote check names a legacy remote manifest, exit 8', async () => {
+      const remote = await nvmRemote(NEW_NODE);
+      await writeFile(join(remote.remoteRoot, 'manifest.json'), `${JSON.stringify({ version: 2, skills: {} })}\n`, 'utf8');
+
+      const run = runCli(remote, ['--json', 'remote', 'check', 'alpha']);
+
+      expect({ status: run.status, code: errorCode(run) }).toEqual({ status: 8, code: 'E_REMOTE_MANIFEST_LEGACY' });
+    });
+
+    it('a first push with a missing node_bin names the node that exists and the command to select it', async () => {
+      const remote = await nvmRemote(OLD_NODE);
+
+      const run = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+
+      const error = run.events.find((event) => event.type === 'error') as { code?: string; message?: string } | undefined;
+      expect({ status: run.status, code: error?.code }).toEqual({ status: 8, code: 'E_RECEIVER_NODE_NOT_FOUND' });
+      // mutation: drop the candidate listing in deployReceiver -> no command, red
+      expect(error?.message).toContain(SELECT_NEW);
+    });
+
+    it('after nvm removes the node a deployed receiver used, push says E_RECEIVER_NODE_NOT_FOUND with the command, not E_RECEIVER_FAILED', async () => {
+      const remote = await nvmRemote(NEW_NODE);
+      expect(runCli(remote, ['push', 'alpha', '-y']).status).toBe(0);
+      // The receiver is current (md5 matches), so bootstrap does not run again; node_bin now names a removed version.
+      await writeConfig(remote, { node_bin: OLD_NODE, remote_agents: { claude: '~/.claude/skills' } });
+
+      const run = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+
+      const error = run.events.find((event) => event.type === 'error') as { code?: string; message?: string } | undefined;
+      // mutation: drop the exit-127 branch in askReceiver -> E_RECEIVER_FAILED, red
+      expect({ status: run.status, code: error?.code }).toEqual({ status: 8, code: 'E_RECEIVER_NODE_NOT_FOUND' });
+      expect(error?.message).toContain(SELECT_NEW);
     });
   });
 });

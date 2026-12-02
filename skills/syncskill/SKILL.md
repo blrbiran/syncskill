@@ -112,6 +112,7 @@ In v2, `source add`, `source update`, and `source restore` are removed. Use `ins
 | `remote rm <name>` | Remove a configured remote endpoint |
 | `remote list` / `remote ls` | List configured remotes |
 | `remote show <name>` | Show the local receiver backup for one remote |
+| `remote check <name>` | Read-only check of ssh, `node_bin` and its version, receiver md5 and remote manifest version; exit 5 (ssh) or 8 (node/manifest) |
 | `remote agent ls/add/rm ...` | Inspect or edit remote agent paths in the local receiver backup |
 | `remote link ls/add/rm ...` | Inspect or edit remote skill links in the local receiver backup |
 | `remote takeover <server> <skill>` | Replace remote directories with syncskill-managed symlinks |

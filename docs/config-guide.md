@@ -311,7 +311,7 @@ Example:
 }
 ```
 
-If remote Node.js is installed through nvm, fnm, or volta and is not on the non-interactive SSH `PATH`, set its remote path (absolute, or `~/…` for the remote home; single quotes keep the local shell from expanding it) with `syncskill remote add alpha --node-bin '~/.nvm/versions/node/v22.23.4/bin/node'`. Bootstrap validates this same Node.js 18+ executable that later runs the receiver.
+If remote Node.js is installed through nvm, fnm, or volta and is not on the non-interactive SSH `PATH`, set its remote path (absolute, or `~/…` for the remote home; single quotes keep the local shell from expanding it) with `syncskill remote add alpha --node-bin '~/.nvm/versions/node/v22.23.4/bin/node'`. Bootstrap validates this same Node.js 18+ executable that later runs the receiver. `syncskill remote check alpha` checks it (and ssh, the receiver version and the remote manifest version) without writing to the server; when `node_bin` is missing, push/pull/check list the node binaries found on the server with a ready `remote add alpha --node-bin '<path>'` command.
 
 Remote lifecycle notes:
 

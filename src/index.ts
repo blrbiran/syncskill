@@ -129,7 +129,7 @@ import {
 import { initializeRepo } from './repo.js';
 import { getPullBackupDir, getRestorePreBackupDir, restoreSkillFromPullBackup } from './utils/backup.js';
 import { pathExists } from './utils/utils.js';
-import { createTransportRuntime, pruneRemoteStaging, recoverRemoteBackups, takeOverRemoteSkill, type RemoteBackupRecoverResult, type RemoteStagingPruneResult } from './core/transport.js';
+import { checkServer, createTransportRuntime, pruneRemoteStaging, recoverRemoteBackups, takeOverRemoteSkill, type RemoteBackupRecoverResult, type RemoteStagingPruneResult } from './core/transport.js';
 import {
   autoRefreshManifests,
   buildStatusJson,
@@ -2986,6 +2986,35 @@ export function createProgram(homeDir?: string): Command {
 
       for (const line of formatServerShowLines(backup)) {
         console.log(line);
+      }
+    });
+
+  remoteCommand
+    .command('check <name>')
+    .description('Check a remote without changing it: ssh, node_bin and its version, receiver version, remote manifest version')
+    .action(async (name: string) => {
+      const config = await loadConfig(resolvedHomeDir);
+      if (!(name in config.servers)) {
+        return failWithOutputError('E_REMOTE_NOT_FOUND', `Remote not found: ${name}`, 'Use `syncskill remote list` to inspect configured remotes');
+      }
+      // #626: read-only, so a stale node_bin is found before a push needs it; nothing on the remote is written.
+      const checks = await checkServer(getConfiguredServer(config, name));
+      const failed = checks.find((check) => check.status === 'fail');
+
+      if (hasJsonOutputEnabled(program)) {
+        const output = getGlobalOutput();
+        const exitCode = failed ? output.error(failed.code ?? 'E_UNEXPECTED', `${name}: ${failed.check}: ${failed.detail}`) : 0;
+        output.result(failed === undefined, { server: name, data: { server: name, checks } });
+        if (exitCode !== 0) process.exit(exitCode);
+        return;
+      }
+
+      for (const check of checks) {
+        console.log(`${check.status}\t${check.check}\t${check.detail}`);
+        for (const command of check.commands ?? []) console.log(`  ${command}`);
+      }
+      if (failed) {
+        process.exit(errorCodeToExitCode(failed.code ?? 'E_UNEXPECTED'));
       }
     });
 

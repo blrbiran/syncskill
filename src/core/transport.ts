@@ -393,6 +393,137 @@ export async function scanRemoteAgents(
   };
 }
 
+/** #626: where nvm, volta and fnm put node on the remote, plus what a login shell finds; `~/…` for the remote home. */
+const NODE_CANDIDATE_SCRIPT = [
+  'for f in "$HOME"/.nvm/versions/node/*/bin/node "$HOME"/.volta/bin/node',
+  '"$HOME"/.local/share/fnm/node-versions/*/installation/bin/node "$HOME"/.fnm/node-versions/*/installation/bin/node',
+  '"$(command -v node 2>/dev/null)"; do',
+  'if [ -n "$f" ] && [ -x "$f" ]; then case "$f" in "$HOME"/*) printf \'%s\\n\' "~${f#"$HOME"}" ;; *) printf \'%s\\n\' "$f" ;; esac; fi;',
+  'done; true'
+].join(' ');
+
+/** #626: node binaries that exist on the remote (read-only; best effort, `[]` when the listing itself fails). */
+export async function listRemoteNodeCandidates(server: ConfiguredServer, runtime: TransportRuntime): Promise<string[]> {
+  try {
+    const { stdout } = await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(NODE_CANDIDATE_SCRIPT)]));
+    return [...new Set(stdout.split('\n').map((line) => line.trim()).filter((line) => line !== ''))];
+  } catch {
+    return [];
+  }
+}
+
+function singleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** #626: the sentence a missing node_bin error ends with -- what exists on the remote and the command that selects it. */
+export function nodeBinRemedy(server: ConfiguredServer, candidates: string[]): string {
+  if (candidates.length === 0) {
+    return `no node was found under ~/.nvm, ~/.volta, ~/.local/share/fnm or on the login PATH of ${server.name}; install Node.js 18+ there, then run \`syncskill remote add ${server.name} --node-bin '<path>'\``;
+  }
+  return `node found on ${server.name}: ${candidates.join(', ')}. Select one with: ${candidates.map((path) => `syncskill remote add ${server.name} --node-bin ${singleQuote(path)}`).join(' | ')}`;
+}
+
+async function nodeNotFound(server: ConfiguredServer, runtime: TransportRuntime, what: string, cause: unknown): Promise<Error> {
+  const configured = typeof server.node_bin === 'string' && server.node_bin.trim() !== '' ? server.node_bin.trim() : 'node';
+  return new Error(
+    `E_RECEIVER_NODE_NOT_FOUND: ${server.name}: ${what} (node_bin ${configured}); ${nodeBinRemedy(server, await listRemoteNodeCandidates(server, runtime))}`,
+    { cause }
+  );
+}
+
+export type ServerCheckStatus = 'ok' | 'warn' | 'fail' | 'skipped';
+
+export interface ServerCheck {
+  check: 'transport' | 'node' | 'receiver' | 'manifest';
+  status: ServerCheckStatus;
+  detail: string;
+  /** The error code a failing check stands for (spec §11.3 decides the exit code). */
+  code?: string;
+  node_candidates?: string[];
+  commands?: string[];
+}
+
+/**
+ * #626: `remote check` -- read-only. ssh reachability, the configured node and its version, whether the remote receiver
+ * is this CLI's (md5), and the remote manifest's version. Unlike probeServerAccess it never deploys the receiver or
+ * creates a directory: every call is `true`, `<node> --version`, `md5sum` or a `cat`.
+ */
+export async function checkServer(server: ConfiguredServer, runtime: TransportRuntime = createTransportRuntime()): Promise<ServerCheck[]> {
+  const checks: ServerCheck[] = [];
+  const skipped = (check: ServerCheck['check']): ServerCheck => ({ check, status: 'skipped', detail: 'not checked: ssh failed' });
+  try {
+    await runtime.exec('ssh', buildSshArgs(server, ['true']));
+    checks.push({ check: 'transport', status: 'ok', detail: `ssh ${buildSshTarget(server)} ok` });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    checks.push({ check: 'transport', status: 'fail', code: 'E_REMOTE_TRANSPORT', detail: `cannot reach ${server.name}: ${message.split('\n')[0]}` });
+    return [...checks, skipped('node'), skipped('receiver'), skipped('manifest')];
+  }
+
+  const configured = typeof server.node_bin === 'string' && server.node_bin.trim() !== '' ? server.node_bin.trim() : 'node';
+  try {
+    const { stdout } = await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), '--version']));
+    const version = stdout.trim();
+    const major = Number(/^v(\d+)\./.exec(version)?.[1] ?? NaN);
+    if (Number.isNaN(major)) {
+      checks.push({ check: 'node', status: 'fail', code: 'E_RECEIVER_NODE_VERSION', detail: `${configured} reported an invalid version: ${JSON.stringify(version.slice(0, 80))}` });
+    } else if (major < 18) {
+      checks.push({ check: 'node', status: 'fail', code: 'E_RECEIVER_NODE_TOO_OLD', detail: `${configured} is ${version}; the receiver needs Node.js 18 or newer` });
+    } else {
+      checks.push({ check: 'node', status: 'ok', detail: `${configured} ${version}` });
+    }
+  } catch (error) {
+    if (isTransportFailure(error)) {
+      checks.push({ check: 'node', status: 'fail', code: 'E_REMOTE_TRANSPORT', detail: `cannot reach ${server.name}: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}` });
+    } else {
+      const candidates = await listRemoteNodeCandidates(server, runtime);
+      checks.push({
+        check: 'node',
+        status: 'fail',
+        code: 'E_RECEIVER_NODE_NOT_FOUND',
+        detail: `${configured} does not run on ${server.name}; ${nodeBinRemedy(server, candidates)}`,
+        node_candidates: candidates,
+        commands: candidates.map((path) => `syncskill remote add ${server.name} --node-bin ${singleQuote(path)}`)
+      });
+    }
+  }
+
+  const receiverCurrent = !(await receiverNeedsUpdate(server, runtime));
+  checks.push(receiverCurrent
+    ? { check: 'receiver', status: 'ok', detail: `${remoteReceiver(server)} matches this CLI` }
+    : { check: 'receiver', status: 'warn', detail: `${remoteReceiver(server)} is missing or differs from this CLI; the next push, pull, sync or refresh --remote replaces it` });
+
+  const manifestPath = quoteRemotePath(`${remoteRoot(server)}/manifest.json`);
+  try {
+    const { stdout } = await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`if [ -f ${manifestPath} ]; then cat ${manifestPath}; else printf __SYNCSKILL_NO_MANIFEST__; fi`)]));
+    if (stdout.trim() === '__SYNCSKILL_NO_MANIFEST__') {
+      checks.push({ check: 'manifest', status: 'ok', detail: 'no remote manifest yet; the first push writes one' });
+    } else {
+      let version: unknown;
+      try {
+        version = (JSON.parse(stdout) as { version?: unknown }).version;
+      } catch {
+        version = undefined;
+        checks.push({ check: 'manifest', status: 'fail', code: 'E_RECEIVER_INVALID_OUTPUT', detail: `${remoteRoot(server)}/manifest.json is not valid JSON` });
+      }
+      if (checks.at(-1)?.check !== 'manifest') {
+        checks.push(isLegacyManifestVersion(version)
+          ? { check: 'manifest', status: 'fail', code: 'E_REMOTE_MANIFEST_LEGACY', detail: `remote manifest is version ${String(version)}; run \`syncskill refresh ${server.name} --remote\` to rebuild it from the remote disk` }
+          : { check: 'manifest', status: 'ok', detail: 'remote manifest version 1' });
+      }
+    }
+  } catch (error) {
+    checks.push({
+      check: 'manifest',
+      status: 'fail',
+      code: isTransportFailure(error) ? 'E_REMOTE_TRANSPORT' : 'E_RECEIVER_FAILED',
+      detail: `cannot read ${remoteRoot(server)}/manifest.json: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`
+    });
+  }
+  return checks;
+}
+
 export async function probeServerAccess(
   server: ConfiguredServer,
   runtime: TransportRuntime = createTransportRuntime()
@@ -515,6 +646,9 @@ export async function deployReceiver(
       // The bootstrap names a remote Node problem on stderr; surface that code instead of "ssh exited with code N".
       const stderr = String((error as { stderr?: unknown }).stderr ?? '');
       const refusal = /^(E_RECEIVER_[A-Z_]+): (.*)$/m.exec(stderr);
+      if (refusal?.[1] === 'E_RECEIVER_NODE_NOT_FOUND') {
+        throw await nodeNotFound(server, runtime, refusal[2]!.replace(/; set servers\.<name>\.node_bin.*$/, ''), error);
+      }
       if (refusal) {
         throw new Error(`${refusal[1]}: ${server.name}: ${refusal[2]}`, { cause: error });
       }
@@ -802,6 +936,10 @@ async function askReceiver(
     }
     if (isTransportFailure(error)) {
       throw new Error(`E_REMOTE_TRANSPORT: cannot reach ${server.name} to run \`${receiverCommand}\`: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    // #626: the receiver is current (so bootstrap did not run) but its node is gone, e.g. nvm removed that version.
+    if ((error as { code?: unknown }).code === 127) {
+      throw await nodeNotFound(server, runtime, `the remote shell could not run node for \`${receiverCommand}\``, error);
     }
     // Node prints an uncaught throw as `file:line`, the source line, a caret, then `Error: <message>`; name the message.
     const lines = (stderr === '' ? (error instanceof Error ? error.message : String(error)) : stderr).split('\n').map((line) => line.trim()).filter(Boolean);

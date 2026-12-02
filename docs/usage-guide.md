@@ -356,6 +356,9 @@ syncskill refresh --remote alpha
 
 # Show the local receiver backup for one remote
 syncskill remote show alpha
+
+# Check ssh, node_bin, the receiver and the remote manifest version without changing the server
+syncskill remote check alpha
 ```
 
 Recommended flow:
