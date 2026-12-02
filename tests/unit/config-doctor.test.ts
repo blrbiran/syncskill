@@ -1213,3 +1213,49 @@ describe('agent path containment diagnostics (#586)', () => {
     expect(report.isHealthy).toBe(true);
   });
 });
+
+describe('INCLUDE_NOT_VISIBLE (spec 2026-12-02 §5.5)', () => {
+  const testDir = join(tmpdir(), `config-doctor-include-${Date.now()}`);
+  const syncDir = join(testDir, '.syncskill');
+  const repo = join(testDir, 'repo');
+
+  beforeEach(async () => {
+    await mkdir(join(syncDir, 'skills', 'managed'), { recursive: true });
+    await writeFile(join(syncDir, 'skills', 'managed', 'SKILL.md'), '# managed\n');
+    await mkdir(join(repo, 'sourced'), { recursive: true });
+    await writeFile(join(repo, 'sourced', 'SKILL.md'), '# sourced\n');
+    await writeFile(join(syncDir, 'config.json'), JSON.stringify({
+      version: 1,
+      conflict_resolution: 'manual',
+      agents: {},
+      links: {},
+      servers: { alpha: { host: 'alpha.test', remote_agents: {}, skills: { include: ['managed', 'sourced', 'nowhere'] } } },
+      sources: { mine: { type: 'local', path: repo } }
+    }));
+  });
+
+  afterEach(async () => {
+    await rm(testDir, { recursive: true, force: true });
+  });
+
+  it('warns once per server for include names the engine cannot see (INCLUDE_NOT_VISIBLE)', async () => {
+    const config = {
+      version: 1,
+      conflict_resolution: 'manual',
+      agents: {},
+      links: {},
+      servers: { alpha: { host: 'alpha.test', remote_agents: {}, skills: { include: ['managed', 'sourced', 'nowhere'] } } },
+      sources: { mine: { type: 'local', path: repo } }
+    } as unknown as SyncSkillConfig;
+
+    const report = await diagnoseConfig(config, join(syncDir, 'skills'), testDir);
+
+    const items = [...report.errors, ...report.warnings].filter((item) => item.code === 'INCLUDE_NOT_VISIBLE');
+    expect({
+      count: items.length,
+      severity: items[0]?.severity,
+      names: items[0]?.message.match(/nowhere|sourced|managed/g),
+      canProceed: report.canProceed
+    }).toEqual({ count: 1, severity: 'warning', names: ['nowhere'], canProceed: true });
+  });
+});

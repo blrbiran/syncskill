@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { hashSkillDirectory } from '../../src/core/manifest.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
-import { createLocalRemote, errorCode, readCalls, remoteWrites, runCli, type LocalRemote } from '../helpers/local-remote.js';
+import { createLocalRemote, errorCode, readCalls, remoteWrites, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
 
 /**
  * Spec docs/superpowers/specs/2026-12-02-local-and-remote-truth-design.md §10. The remote is a local temp directory
@@ -260,4 +260,190 @@ describe('local and remote truth', () => {
     expect({ status: run.status, recorded: state?.recorded_hash, direction: state?.direction, row: state?.status })
       .toEqual({ status: 0, recorded: a, direction: 'skip', row: 'in-sync' });
   });
+
+  // ---- step 2 (#621): source-backed skills are local truth ----
+
+  async function writeRemoteManifest(remote: LocalRemote, skills: Record<string, unknown>): Promise<void> {
+    await writeFile(join(remote.remoteRoot, 'manifest.json'), `${JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-01-01T00:00:00.000Z', skills }, null, 2)}\n`, 'utf8');
+  }
+
+  /** §8 shape: `names` live only in a local source repo, are recorded with that content, and are on the remote. */
+  async function sourceBackedFixture(names: string[]): Promise<{ remote: LocalRemote; repo: string; hashes: Record<string, string> }> {
+    const remote = await fixture();
+    const repo = join(remote.root, 'src-repo');
+    await writeConfig(remote, { include: names, sources: { mine: { type: 'local', path: repo } } });
+    const hashes: Record<string, string> = {};
+    for (const name of names) {
+      hashes[name] = await writeSkill(join(repo, name), `# ${name}\n`);
+      await writeSkill(join(remote.remoteRoot, 'skills', name), `# ${name}\n`);
+    }
+    await writeLocalManifest(remote, Object.fromEntries(names.map((name) => [name, row(hashes[name])])));
+    await writeRemoteManifest(remote, Object.fromEntries(names.map((name) => [name, row(hashes[name])])));
+    return { remote, repo, hashes };
+  }
+
+  function deletedOf(run: ReturnType<typeof runCli>): string[] {
+    return ((resultData(run)?.deleted ?? []) as Array<{ skill: string }>).map((entry) => entry.skill).sort();
+  }
+
+  function warningsOf(run: ReturnType<typeof runCli>, code: string): string[] {
+    return ((resultData(run)?.warnings ?? []) as Array<{ code: string; detail: string }>).filter((w) => w.code === code).map((w) => w.detail).sort();
+  }
+
+  it('source-backed skills are not deleted', async () => {
+    const { remote } = await sourceBackedFixture(['s1', 's2', 's3']);
+
+    const dry = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+    const real = runCli(remote, ['--json', '--yes-destructive', 'push', 'alpha', '-y']);
+
+    expect({
+      dry: [dry.status, deletedOf(dry)],
+      real: [real.status, deletedOf(real)],
+      rm: (await readCalls(remote)).filter((call) => / rm -rf /.test(call)),
+      remoteSkills: await remoteSkillNames(remote)
+    }).toEqual({ dry: [0, []], real: [0, []], rm: [], remoteSkills: ['s1', 's2', 's3'] });
+  });
+
+  /** `gone` is recorded and on the remote but has no content anywhere; `keep` is a managed skill. */
+  async function missingFixture(): Promise<LocalRemote> {
+    const remote = await fixture();
+    await writeConfig(remote, { include: ['gone', 'keep'] });
+    const keep = await writeSkill(join(remote.syncDir, 'skills', 'keep'), '# keep\n');
+    const gone = await writeSkill(join(remote.remoteRoot, 'skills', 'gone'), '# gone\n');
+    await writeSkill(join(remote.remoteRoot, 'skills', 'keep'), '# keep\n');
+    await writeLocalManifest(remote, { gone: row(gone), keep: row(keep) });
+    await writeRemoteManifest(remote, { gone: row(gone), keep: row(keep) });
+    return remote;
+  }
+
+  it('status and push agree on missing-local', async () => {
+    const remote = await missingFixture();
+
+    const status = runCli(remote, ['--json', 'status']);
+    const dry = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+
+    const rows = ((resultData(status)?.servers as Array<{ skills: Array<{ name: string; status: string; local_presence?: string }> }>)[0]?.skills ?? []);
+    const pushed = ((resultData(dry)?.pushed ?? []) as Array<{ skill: string }>).map((entry) => entry.skill);
+    expect({
+      gone: rows.find((r) => r.name === 'gone'),
+      deleted: deletedOf(dry),
+      pushed
+    }).toMatchObject({
+      gone: { status: 'missing-local', local_presence: 'missing' },
+      deleted: ['gone'],
+      pushed: []
+    });
+  });
+
+  it('no-refresh marks rows unrefreshed', async () => {
+    const remote = await missingFixture();
+
+    const run = runCli(remote, ['--json', '--no-refresh', 'status']);
+
+    const data = resultData(run) as { unrefreshed?: boolean; servers: Array<{ skills: Array<{ unrefreshed?: boolean }> }> };
+    expect({
+      envelope: data?.unrefreshed,
+      rows: data?.servers.flatMap((server) => server.skills.map((skill) => skill.unrefreshed))
+    }).toEqual({ envelope: true, rows: [true, true] });
+  });
+
+  it('pull never touches a source-backed path', async () => {
+    const snapshot = async (dir: string) => [await hashSkillDirectory(dir), await readFile(join(dir, 'SKILL.md'), 'utf8')];
+
+    // (i) remote content change
+    const one = await sourceBackedFixture(['s']);
+    const changed = await writeSkill(join(one.remote.remoteRoot, 'skills', 's'), '# s remote edit\n');
+    await writeRemoteManifest(one.remote, { s: { ...row(changed), recorded_hash: one.hashes.s } });
+    const beforeOne = await snapshot(join(one.repo, 's'));
+    const runOne = runCli(one.remote, ['--json', 'pull', 'alpha', '-y']);
+
+    // (ii) remote deletion with --on-deletion delete
+    const two = await sourceBackedFixture(['s']);
+    await rm(join(two.remote.remoteRoot, 'skills', 's'), { recursive: true, force: true });
+    await writeRemoteManifest(two.remote, {});
+    const beforeTwo = await snapshot(join(two.repo, 's'));
+    const runTwo = runCli(two.remote, ['--json', 'pull', 'alpha', '--on-deletion', 'delete', '-y']);
+
+    // (iii) conflict resolved toward the remote
+    const three = await sourceBackedFixture(['s']);
+    await writeSkill(join(three.repo, 's'), '# s local edit\n');
+    const remoteEdit = await writeSkill(join(three.remote.remoteRoot, 'skills', 's'), '# s remote edit\n');
+    await writeRemoteManifest(three.remote, { s: { ...row(remoteEdit), recorded_hash: three.hashes.s } });
+    const beforeThree = await snapshot(join(three.repo, 's'));
+    const runThree = runCli(three.remote, ['--json', 'pull', 'alpha', '--on-conflict', 'keep-remote', '-y']);
+
+    expect({
+      one: [runOne.status, await snapshot(join(one.repo, 's')).catch(() => null), warningsOf(runOne, 'pull-source-backed')],
+      two: [runTwo.status, await snapshot(join(two.repo, 's')).catch(() => null), warningsOf(runTwo, 'pull-source-backed')],
+      three: [runThree.status, await snapshot(join(three.repo, 's')).catch(() => null), warningsOf(runThree, 'pull-source-backed')]
+    }).toEqual({
+      one: [0, beforeOne, ['s']],
+      two: [0, beforeTwo, ['s']],
+      three: [0, beforeThree, ['s']]
+    });
+  });
+
+  /** local == remote == A on disk, while the recorded baseline is a stale B. */
+  async function staleBaselineFixture(): Promise<{ remote: LocalRemote; a: string }> {
+    const remote = await fixture();
+    await writeConfig(remote, { include: ['s'] });
+    const a = await writeSkill(join(remote.syncDir, 'skills', 's'), '# s\n');
+    await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# s\n');
+    const stale = { ...row(a), recorded_hash: 'b'.repeat(32) };
+    await writeLocalManifest(remote, { s: stale });
+    await writeRemoteManifest(remote, { s: stale });
+    return { remote, a };
+  }
+
+  it('in-sync rerecords a stale baseline', async () => {
+    const { remote, a } = await staleBaselineFixture();
+
+    const pull = runCli(remote, ['--json', 'pull', 'alpha', '-y']);
+    const recorded = (JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')) as { skills: Record<string, { recorded_hash: string }> }).skills.s?.recorded_hash;
+    await writeSkill(join(remote.syncDir, 'skills', 's'), '# s local edit\n');
+    const status = runCli(remote, ['--json', 'status']);
+
+    const rows = ((resultData(status)?.servers as Array<{ skills: Array<{ name: string; status: string }> }>)[0]?.skills ?? []);
+    expect({ pull: pull.status, recorded, after: rows.find((r) => r.name === 's')?.status })
+      .toEqual({ pull: 0, recorded: a, after: 'local-changed' });
+  });
+
+  it('read-only commands do not rerecord', async () => {
+    const { remote } = await staleBaselineFixture();
+    const file = join(remote.syncDir, 'manifests', 'alpha.json');
+    const before = await readFile(file, 'utf8');
+
+    const status = runCli(remote, ['--json', 'status']);
+    const dry = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+
+    expect({ status: status.status, dry: dry.status, same: (await readFile(file, 'utf8')) === before })
+      .toEqual({ status: 0, dry: 0, same: true });
+  });
+
+  it('one skill one reason', async () => {
+    const remote = await fixture();
+    await writeConfig(remote, { include: ['gone', 'inl', 'keep'] });
+    const keep = await writeSkill(join(remote.syncDir, 'skills', 'keep'), '# keep\n');
+    const remoteRows: Record<string, unknown> = { keep: row(keep) };
+    for (const name of ['gone', 'inl', 'orph']) remoteRows[name] = row(await writeSkill(join(remote.remoteRoot, 'skills', name), `# ${name}\n`));
+    const hashOf = (name: string) => (remoteRows[name] as { remote_hash: string }).remote_hash;
+    await writeLocalManifest(remote, {
+      keep: row(keep),
+      gone: row(hashOf('gone')),
+      inl: { ...row(hashOf('inl'), null), local_hash: null },
+      orph: { ...row(hashOf('orph'), null), local_hash: null }
+    });
+    await writeRemoteManifest(remote, remoteRows);
+
+    const dry = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+
+    const deleted = deletedOf(dry);
+    const warned = ((resultData(dry)?.warnings ?? []) as Array<{ detail: string }>).map((w) => w.detail);
+    expect({
+      deleted,
+      includedNotLocal: warningsOf(dry, 'included-not-local'),
+      both: deleted.filter((skill) => warned.includes(skill))
+    }).toEqual({ deleted: ['gone', 'orph'], includedNotLocal: ['inl'], both: [] });
+  });
 });
+
