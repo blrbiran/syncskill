@@ -168,5 +168,6 @@ export function errorCode(run: CliRun): string | undefined {
 }
 
 export function resultData(run: CliRun): Record<string, unknown> | undefined {
-  return run.events.find((event) => event.type === 'result')?.data as Record<string, unknown> | undefined;
+  const summary = run.events.find((event) => event.type === 'result')?.summary as { data?: Record<string, unknown> } | undefined;
+  return summary?.data;
 }

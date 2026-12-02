@@ -523,6 +523,8 @@ describe('refresh orchestration', () => {
     expect(transportModule.refreshRemoteManifestFromServer).toHaveBeenCalled();
   });
 
+  // Spec 2026-12-02 §5.3 (C5d): rows are classified like any other instead of forced to `pull`; `docs` has no local
+  // content and a remote that moved past its baseline, which is a conflict, not a pull.
   it('rebuildRemoteManifestFromHashes uses real remote hashes as source of truth', () => {
     const manifest = createEmptyManifest('alpha', '2026-05-01T00:00:00.000Z');
     manifest.skills.docs = {
@@ -547,6 +549,7 @@ describe('refresh orchestration', () => {
           docs: 'new-docs',
           welcome: 'new-welcome'
         },
+        [],
         '2026-05-02T00:00:00.000Z'
       )
     ).toEqual({
@@ -558,8 +561,8 @@ describe('refresh orchestration', () => {
           local_hash: null,
           remote_hash: 'new-docs',
           recorded_hash: 'old-docs',
-          direction: 'pull',
-          status: 'remote-changed'
+          direction: 'conflict',
+          status: 'conflict'
         },
         welcome: {
           local_hash: null,
