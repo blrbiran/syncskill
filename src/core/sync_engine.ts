@@ -542,18 +542,13 @@ async function pushToServer(
     const preserveRemoteSkills = includeState.kind === 'unset';
     const pushSet = includeState.kind === 'list' ? includeState.skills : includeState.kind === 'unset' ? null : new Set<string>();
     const direction = directionOf(config, serverName);
-    const directionSkipped = new Set<string>();
-    const included = (skill: string): boolean => {
-      const inSet = pushSet === null || pushSet.has(skill);
-      if (inSet && direction(skill) === 'pull') directionSkipped.add(skill);
-      return inSet && direction(skill) !== 'pull';
-    };
+    const inPushSet = (skill: string): boolean => pushSet === null || pushSet.has(skill);
+    const included = (skill: string): boolean => inPushSet(skill) && direction(skill) !== 'pull';
     const includeWarnings: PushWarning[] = includeState.kind === 'empty'
       ? [{ code: 'no-skills-configured', detail: 'this server\'s skills.include is empty; nothing is carried to it (and that alone deletes nothing)' }]
       : includeState.kind === 'unset'
         ? [{ code: 'no-skills-configured', detail: 'skills.include is not set and no links are configured. Local skills can still be uploaded. Push will not remove remote skills.' }]
         : [];
-    if (directionSkipped.size > 0) includeWarnings.push(...[...directionSkipped].sort().map((skill) => ({ code: 'direction-pull' as const, detail: skill })));
     const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true);
     const savedReceiverBackup = await loadReceiverBackupIfExists(homeDir, serverName);
     let receiverBackup = savedReceiverBackup;
@@ -609,6 +604,9 @@ async function pushToServer(
     }
     if (updated.remoteUnknown) includeWarnings.push({ code: 'remote-state-unknown', detail: `no syncskill receiver on ${serverName}; a dry run does not install one` });
     let manifest = applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt);
+    // Tester #490: a skill this push would carry but the server pins `pull` is named, not silently left out.
+    includeWarnings.push(...Object.keys(manifest.skills).filter((skill) => inPushSet(skill) && direction(skill) === 'pull').sort()
+      .map((skill) => ({ code: 'direction-pull' as const, detail: skill })));
 
     const preferredLocalSkills = options.preferLocalSkillsByServer?.[serverName] ?? [];
     if (preferredLocalSkills.length > 0) {
