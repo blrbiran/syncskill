@@ -100,12 +100,34 @@ describe('syncskill doctor', () => {
 
     const { stdout, code } = await runDoctor(['--json']);
 
-    expect(code).toBe(1);
+    // Spec §11.3: doctor finding an error-level problem without --fix is the config exit code.
+    expect(code).toBe(3);
     const lines = stdout.trim().split('\n');
     expect(lines).toHaveLength(1);
     const event = JSON.parse(lines[0]) as { ok: boolean; summary: { errors: Array<{ code: string }> } };
     expect(event.ok).toBe(false);
     expect(event.summary.errors[0].code).toBe('NO_VALID_AGENTS');
+  });
+
+  it('exits with the config exit code when doctor finds errors in text mode', async () => {
+    await writeFile(configFile, JSON.stringify({
+      version: 1, conflict_resolution: 'manual', agents: { claude: join(homeDir, 'nonexistent') },
+      links: {}, servers: {}, sources: {}
+    }));
+
+    const { stdout, code } = await runDoctor();
+
+    expect(code).toBe(3);
+    expect(stdout).toContain('✗ Error');
+  });
+
+  it('exits with the config exit code when the config it diagnoses is corrupt', async () => {
+    await writeFile(configFile, '{"version":1,"agents":{');
+
+    const { stderr, code } = await runDoctor();
+
+    expect(code).toBe(3);
+    expect(stderr).toContain('E_CONFIG_CORRUPT');
   });
 
   it('keeps a dangling managed link while a source is unreadable (#486)', async () => {

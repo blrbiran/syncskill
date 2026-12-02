@@ -60,13 +60,13 @@ describe('errors no command handled go through the failure output', () => {
 
   const noStack = (stderr: string) => expect(stderr).not.toMatch(/\n\s+at |Node\.js v\d/);
 
-  it('a corrupt config under --json answers the envelope with E_CONFIG_CORRUPT and exit 1', async () => {
+  it('a corrupt config under --json answers the envelope with E_CONFIG_CORRUPT and the config exit code', async () => {
     const env = await syncDir();
     await writeFile(join(env.dir, 'config.json'), '{"version":1,"agents":{', 'utf8');
 
     const result = run(env, ['--sync-dir', env.dir, '--json', 'status']);
 
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(3);
     expect(envelope(result.stdout)).toMatchObject({ code: 'E_CONFIG_CORRUPT' });
     noStack(result.stderr);
   });
@@ -77,13 +77,13 @@ describe('errors no command handled go through the failure output', () => {
 
     const result = run(env, ['--sync-dir', env.dir, 'status']);
 
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(3);
     expect(result.stderr).toContain('is not valid JSON');
     expect(result.stderr).toContain(`${join(env.dir, 'config.json')}.bak`);
     noStack(result.stderr);
   });
 
-  it('a receiver that does not know the command answers E_RECEIVER_UNSUPPORTED', async () => {
+  it('a receiver that does not know the command answers E_RECEIVER_UNSUPPORTED with the remote exit code', async () => {
     const env = await syncDir();
     await withServer(env.dir);
 
@@ -91,9 +91,51 @@ describe('errors no command handled go through the failure output', () => {
       FAKE_SSH_STDERR: 'Unsupported receiver command: prune-staging', FAKE_SSH_EXIT: '1'
     });
 
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(8);
     expect(envelope(result.stdout)).toMatchObject({ code: 'E_RECEIVER_UNSUPPORTED' });
     noStack(result.stderr);
+  });
+
+  // The bootstrap script names the remote Node problem on stderr; it used to reach the CLI as "ssh exited with code
+  // 8: E_RECEIVER_NODE_TOO_OLD: ..." and end as E_UNEXPECTED, exit 1, so scripts could not tell it from a crash.
+  it.each([
+    ['E_RECEIVER_NODE_TOO_OLD', 'receiver requires Node.js 18 or newer; found v16.20.0 from node', '8'],
+    ['E_RECEIVER_NODE_NOT_FOUND', 'node is not executable on the remote host', '1'],
+    ['E_RECEIVER_NODE_VERSION', 'node reported an invalid version: banana', '1'],
+  ])('a remote Node the bootstrap refuses answers %s with the remote exit code', async (code, detail, exit) => {
+    const env = await syncDir();
+    await withServer(env.dir);
+    // Only the bootstrap call (`sh -s --`) fails; mkdir and md5sum succeed so deployReceiver reaches it.
+    await writeFile(join(env.bin, 'ssh'), `#!/bin/sh
+case "$*" in
+  *"sh -s --"*) printf '%s\\n' "$FAKE_SSH_STDERR" >&2; exit "$FAKE_SSH_EXIT" ;;
+esac
+exit 0
+`, 'utf8');
+
+    const result = run(env, ['--sync-dir', env.dir, '--json', '--no-interactive', 'refresh', 'lab'], {
+      FAKE_SSH_STDERR: `${code}: ${detail}`, FAKE_SSH_EXIT: exit
+    });
+
+    expect(result.status).toBe(8);
+    const error = envelope(result.stdout);
+    expect(error.code).toBe(code);
+    expect(error.message).toContain(detail);
+    expect(error.message).toContain('lab');
+    noStack(result.stderr);
+  });
+
+  it('removing a source that is not configured answers E_SOURCE_NOT_FOUND with the usage exit code', async () => {
+    const env = await syncDir();
+    await withServer(env.dir);
+
+    const json = run(env, ['--sync-dir', env.dir, '--json', 'source', 'remove', 'nope']);
+    expect(json.status).toBe(2);
+    expect(envelope(json.stdout)).toMatchObject({ code: 'E_SOURCE_NOT_FOUND', message: expect.stringContaining('nope') });
+
+    const text = run(env, ['--sync-dir', env.dir, 'source', 'remove', 'nope']);
+    expect(text.status).toBe(2);
+    expect(text.stderr).toContain('Source not found: nope');
   });
 
   it('an unreachable host answers E_REMOTE_TRANSPORT with the network exit code', async () => {

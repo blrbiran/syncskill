@@ -282,17 +282,19 @@ Commands output structured JSONL events when `--json` flag is set or `SYNCSKILL_
 
 ### Exit Codes
 
-| Code | Constant | Meaning |
-|------|----------|---------|
-| 0 | `EXIT_SUCCESS` | Success |
-| 1 | `EXIT_GENERAL_ERROR` | General error |
-| 2 | `EXIT_INVALID_ARGS` | Invalid arguments |
-| 3 | `EXIT_DOCTOR_CORRUPT` | Config/registry corrupt |
-| 4 | `EXIT_PERMISSION_ERROR` | Permission denied |
-| 5 | `EXIT_SYNC_CONFLICT` | Unresolved sync conflict |
-| 6 | `EXIT_SOURCE_DIRTY` | Source has uncommitted changes |
-| 7 | `EXIT_NETWORK_ERROR` | Network/SSH error |
-| 8 | `EXIT_USER_ABORT` | User cancelled operation |
+Source of truth: spec §11.3 and `ERROR_EXIT_CODES` in `src/cli/exit-codes.ts`.
+
+| Code | Constant (`ExitCode.*`) | Meaning | Error codes |
+|------|-------------------------|---------|-------------|
+| 0 | `SUCCESS` | Success | — |
+| 1 | `GENERAL_ERROR` | Unclassified runtime error | `E_UNEXPECTED`, `E_RESTORE_FAILED`, any unlisted code |
+| 2 | `USAGE_ERROR` | Usage error | `E_USAGE*`, `E_AGENT_NOT_CONFIGURED`, `E_SKILL_NOT_FOUND`, `E_PROFILE_NOT_FOUND`, `E_SOURCE_NOT_FOUND`, `E_REMOTE_NOT_FOUND` |
+| 3 | `CONFIG_ERROR` | Config error; `doctor` found an error without `--fix` | `E_CONFIG_NOT_FOUND`, `E_CONFIG_CORRUPT`, `E_MANIFEST_HISTORY_CORRUPT`, `E_AGENT_PATH_ESCAPE`, `E_SKILL_PATH_ESCAPE`, `E_SKILL_PATH_INVALID`, `E_REGISTRY_CORRUPT`, `E_REMOTE_NOT_INITIALIZED`, `E_BACKUP_NOT_FOUND`; no servers configured |
+| 4 | `NEEDS_INPUT` | Needs input under `--no-interactive` | `E_NEEDS_INPUT` |
+| 5 | `NETWORK_ERROR` | Network/SSH error, timeout | `E_REMOTE_TRANSPORT`, `E_NETWORK`, `E_TIMEOUT`, `E_TAKEOVER_FAILED` |
+| 6 | `DIRTY_SKIP` | Dirty/safety protection skipped the operation | `E_SOURCE_DIRTY` |
+| 7 | `CONFLICT_UNRESOLVED` | Unresolved conflict | `E_UNRESOLVED`, `E_CONFLICT`, `E_TARGET_OCCUPIED` |
+| 8 | `REMOTE_INCONSISTENT` | Remote inconsistent: receiver or remote root unusable | `E_RECEIVER_NODE_TOO_OLD`, `E_RECEIVER_NODE_NOT_FOUND`, `E_RECEIVER_NODE_VERSION`, `E_RECEIVER_UNSUPPORTED`, `E_RECEIVER_INVALID_OUTPUT`, `E_RECEIVER_DEPLOY`, `E_REMOTE_ROOT` |
 
 ### Environment Variables
 

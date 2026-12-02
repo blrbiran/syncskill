@@ -39,7 +39,7 @@ async function selectTargetServers(
 
   if (allServers.length === 0) {
     console.error('No servers configured.');
-    process.exit(1);
+    process.exit(ExitCode.CONFIG_ERROR);
     return null; // unreachable, but satisfies TypeScript
   }
 
@@ -49,7 +49,7 @@ async function selectTargetServers(
 
   if (options.noInteractive) {
     console.error('Error: This command requires interactive input. Use --no-interactive only with non-interactive commands.');
-    process.exit(4);
+    process.exit(ExitCode.NEEDS_INPUT);
     return null;
   }
 
@@ -2757,8 +2757,7 @@ export function createProgram(homeDir?: string): Command {
       const sourceRaw = config.sources[name];
 
       if (!sourceRaw) {
-        console.error(`Source not found: ${name}`);
-        process.exit(1);
+        return failWithOutputError('E_SOURCE_NOT_FOUND', `Source not found: ${name}`, 'Use `syncskill source list` to inspect configured sources');
       }
 
       const sourceType = (sourceRaw as Record<string, unknown>).type;
@@ -3789,7 +3788,8 @@ export function createProgram(homeDir?: string): Command {
         config = await loadConfig(resolvedHomeDir);
       } catch (error) {
         console.error('Failed to load config:', error instanceof Error ? error.message : error);
-        process.exit(1);
+        const parsed = parseStructuredError(error);
+        process.exit(parsed ? errorCodeToExitCode(parsed.code) : ExitCode.GENERAL_ERROR);
       }
 
       const report = await diagnoseConfig(config, skillsDir, resolvedHomeDir);
@@ -3802,12 +3802,12 @@ export function createProgram(homeDir?: string): Command {
             fixed: [],
             skipped: []
           });
-          process.exit(report.canProceed ? 0 : 1);
+          process.exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
           return;
         }
 
         console.log(formatDiagnosticReport(report));
-        process.exit(report.canProceed ? 0 : 1);
+        process.exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
       }
 
       if (report.isHealthy) {

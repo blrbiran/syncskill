@@ -440,14 +440,16 @@ CLI commands use the following exit codes:
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | General error |
-| `2` | Invalid arguments |
-| `3` | Config or registry corruption |
-| `4` | Permission error |
-| `5` | Sync conflict |
-| `6` | Source dirty |
-| `7` | Network error |
-| `8` | User abort |
+| `1` | Unclassified error (for example `E_UNEXPECTED`, `E_RESTORE_FAILED`) |
+| `2` | Usage error: bad arguments, or a named skill, source, profile, agent or remote that does not exist |
+| `3` | Config error: corrupt config or manifest history, a path outside the sync dir, no servers configured, or `doctor` found an error |
+| `4` | Needs input that `--no-interactive` cannot give |
+| `5` | Network or SSH error, timeout |
+| `6` | Dirty source or safety protection skipped the operation |
+| `7` | Unresolved conflict, or the target is already occupied |
+| `8` | Remote inconsistent: the remote Node.js is missing or too old, the receiver is outdated, or the remote root cannot be created |
+
+The error code behind each exit code is listed in [design-guide.md](design-guide.md#exit-codes).
 
 ## Install from Source
 

@@ -475,7 +475,17 @@ export async function deployReceiver(
       `SYNCSKILL_NODE_BIN=${remoteNode(server)}`,
       'sh', '-s', '--', quoteRemotePath(root)
     ];
-    await runtime.exec('ssh', buildSshArgs(server, bootstrapArgs), { stdin: bootstrap });
+    try {
+      await runtime.exec('ssh', buildSshArgs(server, bootstrapArgs), { stdin: bootstrap });
+    } catch (error) {
+      // The bootstrap names a remote Node problem on stderr; surface that code instead of "ssh exited with code N".
+      const stderr = String((error as { stderr?: unknown }).stderr ?? '');
+      const refusal = /^(E_RECEIVER_[A-Z_]+): (.*)$/m.exec(stderr);
+      if (refusal) {
+        throw new Error(`${refusal[1]}: ${server.name}: ${refusal[2]}`, { cause: error });
+      }
+      throw error;
+    }
     await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteReceiver(server))}`)]), { stdin: receiver });
   }
 

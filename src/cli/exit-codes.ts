@@ -28,34 +28,63 @@ export const ExitCode = {
 export type ExitCodeValue = (typeof ExitCode)[keyof typeof ExitCode];
 
 /**
+ * Spec §11.3: the exit code of every error code the CLI emits. `E_USAGE_*` is usage by prefix; a code listed in
+ * GENERAL_ERROR_CODES is exit 1 on purpose. tests/unit/error-codes-core-stability.test.ts fails on any other code.
+ */
+export const ERROR_EXIT_CODES: Readonly<Record<string, ExitCodeValue>> = {
+  E_USAGE: ExitCode.USAGE_ERROR,
+  E_AGENT_NOT_CONFIGURED: ExitCode.USAGE_ERROR,
+  E_SKILL_NOT_FOUND: ExitCode.USAGE_ERROR,
+  E_PROFILE_NOT_FOUND: ExitCode.USAGE_ERROR,
+  E_SOURCE_NOT_FOUND: ExitCode.USAGE_ERROR,
+  E_SERVER_NOT_FOUND: ExitCode.USAGE_ERROR,
+  E_REMOTE_NOT_FOUND: ExitCode.USAGE_ERROR,
+
+  E_NO_VALID_AGENTS: ExitCode.CONFIG_ERROR,
+  E_REGISTRY_CORRUPT: ExitCode.CONFIG_ERROR,
+  E_CONFIG_NOT_FOUND: ExitCode.CONFIG_ERROR,
+  E_CONFIG_CORRUPT: ExitCode.CONFIG_ERROR,
+  E_MANIFEST_HISTORY_CORRUPT: ExitCode.CONFIG_ERROR,
+  E_AGENT_PATH_ESCAPE: ExitCode.CONFIG_ERROR,
+  E_SKILL_PATH_ESCAPE: ExitCode.CONFIG_ERROR,
+  E_SKILL_PATH_INVALID: ExitCode.CONFIG_ERROR,
+  E_REMOTE_NOT_INITIALIZED: ExitCode.CONFIG_ERROR,
+  E_BACKUP_NOT_FOUND: ExitCode.CONFIG_ERROR,
+
+  E_NEEDS_INPUT: ExitCode.NEEDS_INPUT,
+
+  E_NETWORK: ExitCode.NETWORK_ERROR,
+  E_TIMEOUT: ExitCode.NETWORK_ERROR,
+  E_TAKEOVER_FAILED: ExitCode.NETWORK_ERROR,
+  E_REMOTE_TRANSPORT: ExitCode.NETWORK_ERROR,
+
+  E_SOURCE_DIRTY: ExitCode.DIRTY_SKIP,
+
+  E_CONFLICT: ExitCode.CONFLICT_UNRESOLVED,
+  E_UNRESOLVED: ExitCode.CONFLICT_UNRESOLVED,
+  E_TARGET_OCCUPIED: ExitCode.CONFLICT_UNRESOLVED,
+
+  E_RECEIVER_DEPLOY: ExitCode.REMOTE_INCONSISTENT,
+  E_RECEIVER_NODE_TOO_OLD: ExitCode.REMOTE_INCONSISTENT,
+  E_RECEIVER_NODE_NOT_FOUND: ExitCode.REMOTE_INCONSISTENT,
+  E_RECEIVER_NODE_VERSION: ExitCode.REMOTE_INCONSISTENT,
+  E_RECEIVER_UNSUPPORTED: ExitCode.REMOTE_INCONSISTENT,
+  E_RECEIVER_INVALID_OUTPUT: ExitCode.REMOTE_INCONSISTENT,
+  E_REMOTE_ROOT: ExitCode.REMOTE_INCONSISTENT,
+};
+
+/** Error codes that are exit 1 on purpose: an unclassified failure, or a local step that failed midway. */
+export const GENERAL_ERROR_CODES = ['E_UNEXPECTED', 'E_RESTORE_FAILED'] as const;
+
+/**
  * Map error codes to exit codes.
  */
 export function errorCodeToExitCode(errorCode: string): ExitCodeValue {
-  if (errorCode.startsWith('E_USAGE') || errorCode === 'E_AGENT_NOT_CONFIGURED' ||
-      errorCode === 'E_SKILL_NOT_FOUND' || errorCode === 'E_PROFILE_NOT_FOUND' || errorCode === 'E_SOURCE_NOT_FOUND' ||
-      errorCode === 'E_SERVER_NOT_FOUND' || errorCode === 'E_REMOTE_NOT_FOUND') {
+  if (Object.hasOwn(ERROR_EXIT_CODES, errorCode)) {
+    return ERROR_EXIT_CODES[errorCode];
+  }
+  if (errorCode.startsWith('E_USAGE')) {
     return ExitCode.USAGE_ERROR;
-  }
-  if (errorCode === 'E_NEEDS_INPUT') {
-    return ExitCode.NEEDS_INPUT;
-  }
-  if (errorCode === 'E_NO_VALID_AGENTS' || errorCode === 'E_REGISTRY_CORRUPT' ||
-      errorCode === 'E_CONFIG_NOT_FOUND' || errorCode === 'E_REMOTE_NOT_INITIALIZED' ||
-      errorCode === 'E_BACKUP_NOT_FOUND') {
-    return ExitCode.CONFIG_ERROR;
-  }
-  if (errorCode === 'E_NETWORK' || errorCode === 'E_TIMEOUT' || errorCode === 'E_TAKEOVER_FAILED' ||
-      errorCode === 'E_REMOTE_TRANSPORT') {
-    return ExitCode.NETWORK_ERROR;
-  }
-  if (errorCode === 'E_SOURCE_DIRTY') {
-    return ExitCode.DIRTY_SKIP;
-  }
-  if (errorCode === 'E_CONFLICT' || errorCode === 'E_TARGET_OCCUPIED') {
-    return ExitCode.CONFLICT_UNRESOLVED;
-  }
-  if (errorCode === 'E_RECEIVER_DEPLOY') {
-    return ExitCode.REMOTE_INCONSISTENT;
   }
   return ExitCode.GENERAL_ERROR;
 }

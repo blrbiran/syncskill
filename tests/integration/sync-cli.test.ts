@@ -812,7 +812,7 @@ describe('sync CLI', () => {
     expect(consoleError.mock.calls).toEqual([
       ['No servers configured.']
     ]);
-    expect(processExit).toHaveBeenCalledWith(1);
+    expect(processExit).toHaveBeenCalledWith(3);
   });
 
   it('push --all keeps exit 0 on partial skip by default', async () => {

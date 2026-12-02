@@ -3466,3 +3466,18 @@ $ syncskill --json --no-interactive link edit my-skill
 - `--quiet`：不支持，`E_USAGE_GLOBAL_FLAG`，hint 指向 `--json` 或重定向 stdout。
 - `push` / `sync` 的 `--on-local-deletion <policy>`：明确拒绝（`E_USAGE_ON_LOCAL_DELETION`），hint 指向 `--yes-destructive`（或交互确认）与 pull 侧的 `--on-remote-deletion`；不实现成熟版本的 keep-remote/delete/prompt 语义，因为当前模型的远端清理只有「确认/不确认」两种状态。
 
+## Correction 2 (2026-12-02, Orca 会话 `3fed6364`，基于 main `5b74b15`) — 错误码 → 退出码映射对齐 §11.3
+
+§11.3 的退出码语义不变；实现过去把下列错误码落到 exit 1，与 §11.3 矛盾。经人批准，现映射为（`src/cli/exit-codes.ts` 的 `ERROR_EXIT_CODES`）：
+
+- **3**：`E_CONFIG_CORRUPT`、`E_MANIFEST_HISTORY_CORRUPT`、`E_AGENT_PATH_ESCAPE`、`E_SKILL_PATH_ESCAPE`、`E_SKILL_PATH_INVALID`；`doctor` 无 `--fix` 发现 error 级问题；`No servers configured`。
+- **7**：`E_UNRESOLVED`（与 §11.4 / §11.5.1 一致，过去实现是 1）。
+- **8**：`E_RECEIVER_NODE_TOO_OLD`、`E_RECEIVER_NODE_NOT_FOUND`、`E_RECEIVER_NODE_VERSION`、`E_RECEIVER_UNSUPPORTED`、`E_RECEIVER_INVALID_OUTPUT`、`E_REMOTE_ROOT`。bootstrap 脚本 stderr 上的 `E_RECEIVER_NODE_*` 过去被包成 `ssh exited with code N: …` 落到 `E_UNEXPECTED`，现以原码上报。
+- **2**：`source remove <name>` 找不到 source 走 `E_SOURCE_NOT_FOUND`（过去是无码的 exit 1）。
+- **保持 1**：`E_UNEXPECTED`、`E_RESTORE_FAILED`。
+
+对正文的更正：
+
+1. §11.4 表中 `NO_VALID_AGENTS` 一行写 exit 1；它是 doctor 的 error 级诊断，按 §11.3「doctor 检测到 error 级问题且无 `--fix`」应为 **3**，实现即为 3。
+2. §11.5.1 所称的 lint `tests/error-codes-core-stability.test.ts` 此前不存在；按本仓库测试分层落在 `tests/unit/error-codes-core-stability.test.ts`。它锁定 5 条 core error 的退出码与 3 条 core warning/info 不进错误表，并要求 src 中出现的每个 `E_*` 码要么在映射表里、要么以 `E_USAGE_` 开头、要么显式列为 exit 1 或仅作 warning。
+3. 未落地、留待后续：§11.5.5 的 `src/core/error-codes.ts`（带 `stability` 字段的 `ERROR_CODES` 表）仍不存在；core 中的 `W_MANIFEST_MISSING` 与 `I_FORCE_PROMPT_HINT` 在 src 中没有任何发出点，`E_NETWORK` 只出现在映射表里（网络失败实际发 `E_REMOTE_TRANSPORT`，同为 5）。

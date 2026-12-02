@@ -4,6 +4,19 @@
 
 ---
 
+## v2.7.7（2026-12-02 — Orca 会话 `3fed6364`）
+
+- **退出码按 spec §11.3 对齐（用户可见，脚本需注意）**：下列错误过去一律 exit 1，依赖 `rc == 1` 判断它们的脚本需要改。
+  - exit **3**：`E_CONFIG_CORRUPT`、`E_MANIFEST_HISTORY_CORRUPT`、`E_AGENT_PATH_ESCAPE`、`E_SKILL_PATH_ESCAPE`、`E_SKILL_PATH_INVALID`；`doctor`（无 `--fix`）发现 error 级问题；`doctor` 读不了 config 时按其错误码退出；`push/pull/sync` 时 `No servers configured`。
+  - exit **7**：`E_UNRESOLVED`。
+  - exit **8**：`E_RECEIVER_NODE_TOO_OLD` / `E_RECEIVER_NODE_NOT_FOUND` / `E_RECEIVER_NODE_VERSION`、`E_RECEIVER_UNSUPPORTED`、`E_RECEIVER_INVALID_OUTPUT`、`E_REMOTE_ROOT`。远端 bootstrap 报的 `E_RECEIVER_NODE_*` 过去被包成 `E_UNEXPECTED`，现在以原码和服务器名上报。
+  - exit **2**：`source remove <name>` 找不到 source 时报 `E_SOURCE_NOT_FOUND`（`--json` 下有 error 事件与 `result ok:false`），过去是无码的 exit 1。
+  - 仍为 exit 1：`E_UNEXPECTED`、`E_RESTORE_FAILED`。
+- 映射改为表（`ERROR_EXIT_CODES`）；新增 `tests/unit/error-codes-core-stability.test.ts`：src 里出现的每个 `E_*` 码必须有归类，并锁定 §11.5.1 core 码的退出码。spec 的更正见 `syncskill-design.md` Correction 2。
+- `docs/design-guide.md`、`docs/config-guide.md` 的退出码表过去写的是另一套（4 = 权限、5 = 冲突、7 = 网络、8 = 用户取消），已按 §11.3 重写。
+
+---
+
 ## v2.7.6（2026-11-24 — Orca 会话 `221948a1`，测试者 #456 #457）
 
 - **`remote add <name>` 对已存在的名字改为合并**（#457）：基线是 `config.servers[name]` 的现有记录，只有本次显式给出的 flag 会覆盖；`--host` 只在新建时必传（缺失 → `E_USAGE` exit 2）。旧实现按本次 flag **重建**，未重复的字段全部丢失 —— 实测一次 `remote add srv --host h1` 丢掉 `user`/`port`/`remote_repo`/`node_bin`/`connect_timeout_ms`/**`skills.include`**，而 `skills.include` 是 `includeStateOf` 里唯一能收窄 orphan 集的东西，等于悄悄改写了下一次 `--yes-destructive` 的删除授权范围。输出改为 `Added remote "x"` / `Updated remote "x" (merge): <changed fields>`，`--json` 的 summary 带 `op`/`mode`/`changed_fields`/`server`。

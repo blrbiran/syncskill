@@ -65,6 +65,32 @@ describe('exit-codes', () => {
       expect(errorCodeToExitCode('E_RECEIVER_DEPLOY')).toBe(ExitCode.REMOTE_INCONSISTENT);
     });
 
+    // Human-approved mapping (spec §11.3): scripts branch on these without parsing output.
+    it.each([
+      ['E_CONFIG_CORRUPT', ExitCode.CONFIG_ERROR],
+      ['E_MANIFEST_HISTORY_CORRUPT', ExitCode.CONFIG_ERROR],
+      ['E_AGENT_PATH_ESCAPE', ExitCode.CONFIG_ERROR],
+      ['E_SKILL_PATH_ESCAPE', ExitCode.CONFIG_ERROR],
+      ['E_SKILL_PATH_INVALID', ExitCode.CONFIG_ERROR],
+      ['E_UNRESOLVED', ExitCode.CONFLICT_UNRESOLVED],
+      ['E_RECEIVER_NODE_TOO_OLD', ExitCode.REMOTE_INCONSISTENT],
+      ['E_RECEIVER_NODE_NOT_FOUND', ExitCode.REMOTE_INCONSISTENT],
+      ['E_RECEIVER_NODE_VERSION', ExitCode.REMOTE_INCONSISTENT],
+      ['E_RECEIVER_UNSUPPORTED', ExitCode.REMOTE_INCONSISTENT],
+      ['E_RECEIVER_INVALID_OUTPUT', ExitCode.REMOTE_INCONSISTENT],
+      ['E_REMOTE_ROOT', ExitCode.REMOTE_INCONSISTENT],
+      ['E_SOURCE_NOT_FOUND', ExitCode.USAGE_ERROR],
+      ['E_UNEXPECTED', ExitCode.GENERAL_ERROR],
+      ['E_RESTORE_FAILED', ExitCode.GENERAL_ERROR],
+    ])('maps %s to exit %i', (code, exit) => {
+      expect(errorCodeToExitCode(code)).toBe(exit);
+    });
+
+    it('does not map names inherited from Object.prototype', () => {
+      expect(errorCodeToExitCode('constructor')).toBe(ExitCode.GENERAL_ERROR);
+      expect(errorCodeToExitCode('toString')).toBe(ExitCode.GENERAL_ERROR);
+    });
+
     it('maps unknown codes to GENERAL_ERROR', () => {
       expect(errorCodeToExitCode('E_UNKNOWN')).toBe(ExitCode.GENERAL_ERROR);
       expect(errorCodeToExitCode('SOMETHING_ELSE')).toBe(ExitCode.GENERAL_ERROR);
