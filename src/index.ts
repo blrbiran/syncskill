@@ -146,6 +146,7 @@ import {
   formatSourceListLines,
   listSourcesWithDetails,
   loadSkillOwnershipState,
+  loadSourceState,
   RemovalAction,
   removeSource,
   scanSkillsInSource,
@@ -423,10 +424,12 @@ function hasJsonOutputEnabled(program: Command): boolean {
  * the duration and the command emits a single result event afterwards. The originals are always restored, including when
  * the wrapped command throws.
  */
-async function withHumanOutputSilenced<T>(run: () => Promise<T>): Promise<T> {
+async function withHumanOutputSilenced<T>(run: () => Promise<T>, warnings?: string[]): Promise<T> {
   const original = { log: console.log, error: console.error, warn: console.warn, info: console.info };
   const noop = (): void => undefined;
-  console.log = noop; console.error = noop; console.warn = noop; console.info = noop;
+  // What would have gone to stderr is kept for the result event's `warnings` instead of being dropped.
+  const keep = (...args: unknown[]): void => { warnings?.push(args.map(String).join(' ')); };
+  console.log = noop; console.error = keep; console.warn = keep; console.info = noop;
   try {
     return await run();
   } finally {
@@ -1962,7 +1965,10 @@ export function createProgram(homeDir?: string): Command {
         migrated: isDryRun ? 0 : undefined
       };
       };
-      if (json) getGlobalOutput().result(true, await withHumanOutputSilenced(performScan));
+      if (json) {
+        const warnings: string[] = [];
+        getGlobalOutput().result(true, { ...(await withHumanOutputSilenced(performScan, warnings)), warnings });
+      }
       else await performScan();
     });
 
@@ -2692,13 +2698,21 @@ export function createProgram(homeDir?: string): Command {
       if (options.all || name === undefined) {
         const updatedAt = new Date().toISOString();
         const runAll = () => updateAllSources(resolvedHomeDir, updatedAt, updateOptions);
-        const outcome = json ? await withHumanOutputSilenced(runAll) : await runAll();
+        const warnings: string[] = [];
+        const outcome = json ? await withHumanOutputSilenced(runAll, warnings) : await runAll();
         if (json) {
+          const results = [];
+          for (const { sourceName, status, reason, addedSkills, removedSkills } of outcome.results) {
+            results.push({
+              source: sourceName, status, ...(reason === undefined ? {} : { reason }), added: addedSkills, removed: removedSkills,
+              // The source's recorded update time: this run's for a success, the previous one for a skip or failure.
+              updated_at: (await loadSourceState(resolvedHomeDir, sourceName))?.updated_at ?? null
+            });
+          }
           getGlobalOutput().result(!outcome.results.some((result) => result.status === 'failed'), {
             dry_run: Boolean(options.dryRun),
-            results: outcome.results.map(({ sourceName, status, reason, addedSkills, removedSkills }) => ({
-              source: sourceName, status, ...(reason === undefined ? {} : { reason }), added: addedSkills, removed: removedSkills
-            }))
+            results,
+            warnings
           });
         }
 
@@ -2715,13 +2729,15 @@ export function createProgram(homeDir?: string): Command {
 
       const updatedAt = new Date().toISOString();
       const runOne = () => updateSource(resolvedHomeDir, name, updateOptions, updatedAt);
-      const result = json ? await withHumanOutputSilenced(runOne) : await runOne();
+      const warnings: string[] = [];
+      const result = json ? await withHumanOutputSilenced(runOne, warnings) : await runOne();
       if (json) {
         getGlobalOutput().result(true, {
           dry_run: Boolean(options.dryRun),
           source: name,
           skills: result.materialized_skills ?? [],
-          updated_at: result.updated_at ?? null
+          updated_at: result.updated_at ?? null,
+          warnings
         });
       }
 
