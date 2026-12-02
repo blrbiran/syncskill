@@ -666,7 +666,8 @@ async function applyLinks(preserveRemoteSkills) {
   if (!preserveRemoteSkills) {
     const expectedSkills = new Set(skillNames);
     for (const entry of await readdir(skillsDir, { withFileTypes: true }).catch(() => [])) {
-      if (!expectedSkills.has(entry.name)) {
+      // Spec 2026-12-02 I6: an entry that is not a real directory is not ours to remove (scan-skills names it unreadable).
+      if (!expectedSkills.has(entry.name) && entry.isDirectory()) {
         await rm(join(skillsDir, entry.name), { recursive: true, force: true });
       }
     }
@@ -680,7 +681,11 @@ async function applyLinks(preserveRemoteSkills) {
     await Promise.all(
       skillNames
         .filter((skill) => !managedSkills.has(skill))
-        .map((skill) => rm(join(skillsDir, skill), { recursive: true, force: true }))
+        .map(async (skill) => {
+          const entry = await lstat(join(skillsDir, skill)).catch(() => null);
+          if (entry && !entry.isDirectory()) return;
+          await rm(join(skillsDir, skill), { recursive: true, force: true });
+        })
     );
   }
 

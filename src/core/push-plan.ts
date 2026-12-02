@@ -42,9 +42,17 @@ export function planPush(input: PlanPushInput): PushPlan {
     }
   }
 
+  const unverifiable = new Set(input.remoteUnreadable);
   const content = Object.entries(manifest.skills)
     .filter(([skill, state]) => state.direction === 'push' && state.local_hash !== null && input.included(skill))
     .map(([skill]) => skill)
+    .filter((skill) => {
+      // I6: a remote entry that is not a real directory is not replaced either; promote would remove what is there.
+      if (!unverifiable.has(skill)) return true;
+      skipped.push(skill);
+      warnings.push({ code: 'remote-unverifiable', detail: skill });
+      return false;
+    })
     .sort();
 
   let deletions: string[] = [];
@@ -55,9 +63,8 @@ export function planPush(input: PlanPushInput): PushPlan {
       detail: `source(s) ${input.unreadableSources.join(', ')} could not be read; nothing is deleted from this server on this run`
     });
   } else if (!input.preserveRemoteSkills) {
-    const unreadable = new Set(input.remoteUnreadable);
     deletions = orphansForCleanup(
-      input.remoteSkills.filter((skill) => !unreadable.has(skill)),
+      input.remoteSkills.filter((skill) => !unverifiable.has(skill)),
       manifest,
       input.included,
       input.includeState,

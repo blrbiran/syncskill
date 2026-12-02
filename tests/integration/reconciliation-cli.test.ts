@@ -148,6 +148,8 @@ describe('reconciliation CLI', () => {
       data_schema_version: 1,
       summary: {
         data: {
+          // Spec 2026-12-02 §5.3: status is read-only; its remote state is the cache, as of the oldest manifest.
+          remote_state: { source: 'cache', as_of: '2026-05-01T00:00:00.000Z' },
           servers: [
             {
               server: 'alpha',

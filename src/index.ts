@@ -112,7 +112,7 @@ import { buildExternalInstallPlan, executeExternalInstallPlan, installSyncskillS
 import { PROFILE_NAME_PATTERN, expandMaterializedTargetAgents, expandTargetAgents, getConfigPaths, getConfiguredServer, getSyncPaths, loadConfig, parseConfigValue, resolveAgentPath, saveConfig, setAgentContainmentBoundary, setConfigValue, setSyncDirOverride, type SyncSkillConfig } from './config/config.js';
 import { createPromptApi, runConfigUi } from './config/config-ui.js';
 import { buildLinkMatrixJson, collectLinkStatus, discoverSkills, resolveConfiguredSkillSourceDir, findStaleLinks, findUnmanagedSkills, formatLinkStatusMatrix, linkConfiguredSkills, listLocalSkills, reconcileStaleLinks, unlinkSkill, unlinkSkillFromAgent, type StaleLinksBySkill } from './linker.js';
-import { listLocalSkillNames, loadServerManifest, saveServerManifest, setManifestPreview } from './core/manifest.js';
+import { listLocalSkillNames, loadServerManifest, readStoredManifestUpdatedAt, saveServerManifest, setManifestPreview } from './core/manifest.js';
 import {
   expandReceiverLinkAgents,
   formatRemoteAgentLines,
@@ -704,6 +704,14 @@ function formatSkillRows(action: 'pull' | 'push', result: PullResult | PushResul
   return action === 'pull' ? formatPullRows(result as PullResult) : formatPushRows(result as PushResult);
 }
 
+/** Spec 2026-12-02 §5.3: a read-only result names its remote state as the cache, as of the oldest server's last read. */
+function summarizeRemoteState(notes: Array<{ as_of: string | null } | undefined>): Record<string, unknown> {
+  const present = notes.filter((note): note is { as_of: string | null } => note !== undefined);
+  if (present.length === 0) return {};
+  const times = present.map((note) => note.as_of).filter((value): value is string => value !== null).sort();
+  return { remote_state: { source: 'cache', as_of: present.some((note) => note.as_of === null) ? null : times[0] ?? null } };
+}
+
 function summarizePushResults(results: PushResult[]): Record<string, unknown> {
   const pushed = results.flatMap((result) => result.pushed_skills.map((skill) => ({ skill, server: result.server })));
   // Tester #449: what this push removed (or would, under --dry-run), and any warning behind it.
@@ -741,7 +749,8 @@ function summarizePushResults(results: PushResult[]): Record<string, unknown> {
       conflicts,
       failed,
       changes: [...pushed.map((entry) => ({ op: 'push', ...entry })), ...deleted.map((entry) => ({ op: 'delete', ...entry }))],
-      backups: []
+      backups: [],
+      ...summarizeRemoteState(results.map((result) => result.remote_state))
     }
   };
 }
@@ -781,7 +790,8 @@ function summarizePullResults(results: PullResult[]): Record<string, unknown> {
         ...pulled.map((entry) => ({ op: 'pull', ...entry })),
         ...deleted.map((entry) => ({ op: 'delete', ...entry }))
       ],
-      backups
+      backups,
+      ...summarizeRemoteState(results.map((result) => result.remote_state))
     }
   };
 }
@@ -834,7 +844,8 @@ function summarizeSyncResults(results: SyncResult[]): Record<string, unknown> {
         ...deleted.map((entry) => ({ op: 'delete', ...entry })),
         ...pushed.map((entry) => ({ op: 'push', ...entry }))
       ],
-      backups
+      backups,
+      ...summarizeRemoteState(results.map((result) => result.push.remote_state ?? result.pull.remote_state))
     }
   };
 }
@@ -3240,8 +3251,12 @@ export function createProgram(homeDir?: string): Command {
       const manifests = await loadTrackedManifests(resolvedHomeDir);
 
       if (program.opts<{ json?: boolean }>().json) {
+        const asOf = await Promise.all(manifests.map((manifest) => readStoredManifestUpdatedAt(resolvedHomeDir, manifest.server)));
         getGlobalOutput().result(true, {
-          data: buildStatusJson(manifests, { unrefreshed: program.opts<{ refresh?: boolean }>().refresh === false })
+          data: {
+            ...buildStatusJson(manifests, { unrefreshed: program.opts<{ refresh?: boolean }>().refresh === false }),
+            ...summarizeRemoteState(asOf.map((as_of) => ({ as_of })))
+          }
         });
         return;
       }

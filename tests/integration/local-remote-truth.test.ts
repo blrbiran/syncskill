@@ -362,10 +362,10 @@ describe('local and remote truth', { timeout: 30_000 }, () => {
     const beforeOne = await snapshot(join(one.repo, 's'));
     const runOne = runCli(one.remote, ['--json', 'pull', 'alpha', '-y']);
 
-    // (ii) remote deletion with --on-deletion delete
-    const two = await sourceBackedFixture(['s']);
+    // (ii) remote deletion with --on-deletion delete (`t` stays, so the remote scan is not empty)
+    const two = await sourceBackedFixture(['s', 't']);
     await rm(join(two.remote.remoteRoot, 'skills', 's'), { recursive: true, force: true });
-    await writeRemoteManifest(two.remote, {});
+    await writeRemoteManifest(two.remote, { t: row(two.hashes.t) });
     const beforeTwo = await snapshot(join(two.repo, 's'));
     const runTwo = runCli(two.remote, ['--json', 'pull', 'alpha', '--on-deletion', 'delete', '-y']);
 
@@ -559,5 +559,87 @@ describe('local and remote truth: executor (#623)', { timeout: 30_000 }, () => {
       pushed: skillsOf(run, 'pushed'),
       remoteSkills: await remoteSkillNames(remote)
     }).toEqual({ status: 5, failed: [['a', 'E_REMOTE_TRANSPORT']], pushed: ['b', 'c'], remoteSkills: ['b', 'c'] });
+  });
+});
+
+describe('local and remote truth: remote disk (#620)', { timeout: 30_000 }, () => {
+  const tempDirs = useTempDirs();
+
+  /** `p` (and `keep`) pushed for real, so both manifests record them. */
+  async function pushed(names: string[], include: string[] = names): Promise<LocalRemote> {
+    const remote = await createLocalRemote();
+    tempDirs.push(remote.root);
+    await writeConfig(remote, { include });
+    for (const name of names) await writeSkill(join(remote.syncDir, 'skills', name), `# ${name}\n`);
+    const first = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    await writeFile(remote.log, '', 'utf8');
+    return remote;
+  }
+
+  const skillsOf = (run: ReturnType<typeof runCli>, key: string) => ((resultData(run)?.[key] ?? []) as Array<{ skill: string }>).map((entry) => entry.skill).sort();
+
+  it('direct remote edit is pulled', async () => {
+    const remote = await pushed(['p']);
+    await writeFile(join(remote.remoteRoot, 'skills', 'p', 'SKILL.md'), '# p edited on the server\n', 'utf8');
+
+    const run = runCli(remote, ['--json', 'pull', 'alpha', '-y']);
+
+    expect({
+      status: run.status,
+      pulled: skillsOf(run, 'pulled'),
+      local: await readFile(join(remote.syncDir, 'skills', 'p', 'SKILL.md'), 'utf8')
+    }).toEqual({ status: 0, pulled: ['p'], local: '# p edited on the server\n' });
+  });
+
+  it('remote edit plus local edit is a conflict', async () => {
+    const remote = await pushed(['p']);
+    await writeFile(join(remote.remoteRoot, 'skills', 'p', 'SKILL.md'), '# p edited on the server\n', 'utf8');
+    await writeFile(join(remote.syncDir, 'skills', 'p', 'SKILL.md'), '# p edited here\n', 'utf8');
+
+    const run = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+
+    expect({
+      conflicts: skillsOf(run, 'conflicts'),
+      pushed: skillsOf(run, 'pushed'),
+      remote: await readFile(join(remote.remoteRoot, 'skills', 'p', 'SKILL.md'), 'utf8')
+    }).toEqual({ conflicts: ['p'], pushed: [], remote: '# p edited on the server\n' });
+  });
+
+  it('dry run says cache and sends no ssh', async () => {
+    const remote = await pushed(['p']);
+    const asOf = (JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')) as { updated_at: string }).updated_at;
+    await writeFile(join(remote.syncDir, 'skills', 'p', 'SKILL.md'), '# p edited here\n', 'utf8');
+
+    const run = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+
+    expect({
+      status: run.status,
+      remoteState: resultData(run)?.remote_state,
+      calls: await readCalls(remote)
+    }).toEqual({ status: 0, remoteState: { source: 'cache', as_of: asOf }, calls: [] });
+  });
+
+  it('remote non-directory entry is not absent', async () => {
+    const remote = await pushed(['keep', 'x'], ['keep']);
+    // Replace the remote copy of `x` with a symlink to an identical directory elsewhere: not a real directory.
+    const elsewhere = join(remote.root, 'elsewhere-x');
+    await writeSkill(elsewhere, '# x\n');
+    await rm(join(remote.remoteRoot, 'skills', 'x'), { recursive: true, force: true });
+    await symlink(elsewhere, join(remote.remoteRoot, 'skills', 'x'));
+
+    const push = runCli(remote, ['--json', '--yes-destructive', 'push', 'alpha', '-y']);
+    const pull = runCli(remote, ['--json', 'pull', 'alpha', '--on-deletion', 'delete', '-y']);
+    const status = runCli(remote, ['--json', 'status']);
+
+    const rows = ((resultData(status)?.servers as Array<{ skills: Array<{ name: string; remote_presence?: string }> }>)[0]?.skills ?? []);
+    expect({
+      push: [push.status, skillsOf(push, 'deleted')],
+      pull: [pull.status, skillsOf(pull, 'deleted')],
+      rm: (await readCalls(remote)).filter((call) => / rm -rf /.test(call)),
+      remoteX: await readdir(join(remote.remoteRoot, 'skills')).then((names) => names.includes('x')),
+      localX: await access(join(remote.syncDir, 'skills', 'x')).then(() => true, () => false),
+      presence: rows.find((r) => r.name === 'x')?.remote_presence
+    }).toEqual({ push: [0, []], pull: [0, []], rm: [], remoteX: true, localX: true, presence: 'unverifiable' });
   });
 });

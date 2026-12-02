@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
+import { scanSkillsFromManifest } from '../helpers/fake-ssh.js';
 
 import { loadConfig, saveConfig, setSyncDirOverride } from '../../src/config/config.js';
-import { loadManifestHistory, loadServerManifest, saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
+import { hashSkillDirectory, loadManifestHistory, loadServerManifest, saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
 import { loadReceiverBackup, saveReceiverBackup } from '../../src/core/server.js';
 import { pullFromServer, pullFromServers, pushToServers, syncServer, syncServers } from '../../src/core/sync_engine.js';
 import { type TransportRuntime } from '../../src/core/transport.js';
@@ -32,6 +33,10 @@ function createRuntime(options: {
         return { stdout: options.remoteManifest ?? '', stderr: '' };
       }
 
+      if (file === 'ssh' && args.at(-1) === 'scan-skills') {
+        return { stdout: scanSkillsFromManifest(options.remoteManifest), stderr: '' };
+      }
+
       if (file === 'ssh' && args.includes('export-skill')) {
         const skill = args.at(-1) as string;
         const exported = options.exportedSkills?.[skill] ?? {};
@@ -46,6 +51,14 @@ function createRuntime(options: {
       return { stdout: '', stderr: '' };
     }
   };
+}
+
+/** A local skill that later remotes keep, so their scans are not empty. */
+async function addBystander(homeDir: string): Promise<string> {
+  const dir = join(homeDir, '.syncskill', 'skills', 'bystander');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'SKILL.md'), '# bystander\n', 'utf8');
+  return hashSkillDirectory(dir);
 }
 
 describe('sync engine orchestration', () => {
@@ -199,7 +212,8 @@ describe('sync engine orchestration', () => {
     const config = await loadConfig(homeDir);
     (config.servers.alpha as { skills: { include: string[] } }).skills.include.push('later');
     await saveConfig(config, homeDir);
-    const next = createRuntime({ remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} }) });
+    // Spec 2026-12-02 §5.3: push reads the remote disk; after the first push it holds what that push wrote.
+    const next = createRuntime({ remoteManifest: runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1) === 'write-manifest').at(-1)?.stdin });
     await pushToServers(homeDir, ['alpha'], { runtime: next, now: '2026-05-01T02:00:00.000Z' });
     const nextConfig = next.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
     expect(JSON.parse(nextConfig?.stdin ?? 'null')).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'], later: ['*'] } });
@@ -907,7 +921,8 @@ describe('sync engine orchestration', () => {
     });
 
     const runtime = createRuntime({
-      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T05:30:00.000Z', skills: {} })
+      // A bystander stays on the remote: a remote with no skills at all is E_REMOTE_SCAN_EMPTY (spec 2026-12-02 §5.3).
+      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T05:30:00.000Z', skills: { bystander: { remote_hash: await addBystander(homeDir) } } })
     });
 
     const result = await pullFromServer(homeDir, 'alpha', {
@@ -956,7 +971,8 @@ describe('sync engine orchestration', () => {
     });
 
     const runtime = createRuntime({
-      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T05:40:00.000Z', skills: {} })
+      // A bystander stays on the remote: a remote with no skills at all is E_REMOTE_SCAN_EMPTY (spec 2026-12-02 §5.3).
+      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T05:40:00.000Z', skills: { bystander: { remote_hash: await addBystander(homeDir) } } })
     });
 
     const result = await pullFromServer(homeDir, 'alpha', {
@@ -1004,7 +1020,8 @@ describe('sync engine orchestration', () => {
     });
 
     const runtime = createRuntime({
-      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T06:00:00.000Z', skills: {} })
+      // A bystander stays on the remote: a remote with no skills at all is E_REMOTE_SCAN_EMPTY (spec 2026-12-02 §5.3).
+      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T06:00:00.000Z', skills: { bystander: { remote_hash: await addBystander(homeDir) } } })
     });
 
     const result = await pullFromServer(homeDir, 'alpha', {
@@ -1052,7 +1069,8 @@ describe('sync engine orchestration', () => {
     });
 
     const runtime = createRuntime({
-      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T06:00:00.000Z', skills: {} })
+      // A bystander stays on the remote: a remote with no skills at all is E_REMOTE_SCAN_EMPTY (spec 2026-12-02 §5.3).
+      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T06:00:00.000Z', skills: { bystander: { remote_hash: await addBystander(homeDir) } } })
     });
 
     const result = await pullFromServer(homeDir, 'alpha', {
@@ -1108,7 +1126,8 @@ describe('sync engine orchestration', () => {
     });
 
     const runtime = createRuntime({
-      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T07:00:00.000Z', skills: {} })
+      // A bystander stays on the remote: a remote with no skills at all is E_REMOTE_SCAN_EMPTY (spec 2026-12-02 §5.3).
+      remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T07:00:00.000Z', skills: { bystander: { remote_hash: await addBystander(homeDir) } } })
     });
 
     const result = await pullFromServer(homeDir, 'alpha', {

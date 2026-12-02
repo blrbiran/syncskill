@@ -14,12 +14,25 @@ import type { TransportRuntime } from '../../src/core/transport.js';
  * orphans at all; `PushResult` had no field for what was deleted (while `PullResult` has `deleted_skills`); and nothing
  * warned in advance. The four checks below pin what a person and a script can now see without authorising a deletion.
  */
-function createRuntime(remoteSkills: string[]): TransportRuntime & { deletes: string[] } {
+type WrittenManifest = { skills?: Record<string, { remote_hash?: unknown }> };
+function createRuntime(remoteSkills: string[], seed: WrittenManifest = { skills: {} }): TransportRuntime & { deletes: string[]; written: () => WrittenManifest } {
   const deletes: string[] = [];
+  // Spec 2026-12-02 §5.3: push reads the remote disk through `scan-skills`. This remote holds `remoteSkills`, each with
+  // the content the controller last wrote to it (the manifest it sent), as a real remote after a push would.
+  let written = seed;
   return {
     deletes,
-    async exec(file, args) {
+    written: () => written,
+    async exec(file, args, options = {}) {
       if (file === 'ssh' && args.at(-1) === 'manifest') return { stdout: '', stderr: '' };
+      if (file === 'ssh' && args.at(-1) === 'write-manifest') {
+        written = JSON.parse(options.stdin ?? '{}') as typeof written;
+        return { stdout: '', stderr: '' };
+      }
+      if (file === 'ssh' && args.at(-1) === 'scan-skills') {
+        const remote_hashes = Object.fromEntries(remoteSkills.map((skill) => [skill, written.skills?.[skill]?.remote_hash]).filter((entry) => typeof entry[1] === 'string'));
+        return { stdout: JSON.stringify({ manifest_version: 1, manifest: written, remote_hashes, unreadable: [] }), stderr: '' };
+      }
       // listRemoteSkills runs `ssh … ls <remote skills dir>`; its last argument names that directory.
       if (file === 'ssh' && args.includes('ls')) return { stdout: remoteSkills.join('\n'), stderr: '' };
       // deleteRemoteSkills sends `rm -rf <path>...` as separate argv words.
@@ -167,10 +180,11 @@ describe('push discloses the remote deletions it would make (#449)', () => {
     await saveConfig(config(['keepme', 'dropped']), home);
     await localSkill(home, 'keepme');
     await localSkill(home, 'dropped');
-    await pushToServers(home, ['alpha'], { runtime: createRuntime(['keepme', 'dropped']), yes: true, yesDestructive: true, now: '2026-05-01T00:00:00.000Z' });
+    const first = createRuntime(['keepme', 'dropped']);
+    await pushToServers(home, ['alpha'], { runtime: first, yes: true, yesDestructive: true, now: '2026-05-01T00:00:00.000Z' });
     const { rm } = await import('node:fs/promises');
     await rm(join(home, '.syncskill', 'skills', 'dropped'), { recursive: true, force: true });
-    const runtime = createRuntime(['keepme', 'dropped']);
+    const runtime = createRuntime(['keepme', 'dropped'], first.written());
     const [result] = await pushToServers(home, ['alpha'], { runtime, yes: true, yesDestructive: true, now: '2026-05-02T00:00:00.000Z' });
     // mutation: never delete an included skill -> the local deletion is not carried, red
     expect(result.deleted_skills).toEqual(['dropped']);

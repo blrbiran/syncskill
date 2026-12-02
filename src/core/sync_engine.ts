@@ -12,6 +12,7 @@ import {
   finalizePushedSkills,
   loadManifestHistory,
   loadServerManifest,
+  readStoredManifestUpdatedAt,
   rerecordInSync,
   saveManifestHistory,
   saveServerManifest,
@@ -23,10 +24,11 @@ import { confirm, select } from '@inquirer/prompts';
 import {
   applyRemoteLinks,
   assertRemoteManifestCurrent,
+  assertScanNotEmpty,
   createTransportRuntime,
   deleteRemoteSkills,
   deployReceiver,
-  fetchRemoteManifest,
+  scanRemoteSkills,
   listRemoteSkills,
   pullSkillDirectory,
   pushManifest,
@@ -129,6 +131,13 @@ export interface PushResult {
   warnings?: PushWarning[];
   /** Spec 2026-12-02 §5.4 (#623): skills whose transfer failed; the others were still pushed. Exit 5 when non-empty. */
   failed?: PushFailure[];
+  remote_state?: RemoteStateNote;
+}
+
+/** Spec 2026-12-02 §5.3: read-only output says where its remote state came from. */
+export interface RemoteStateNote {
+  source: 'cache';
+  as_of: string | null;
 }
 
 export interface PushFailure {
@@ -148,7 +157,8 @@ export interface PushWarning {
     | 'local-presence-unverifiable'
     | 'source-ignored-kept'
     | 'pull-source-backed'
-    | 'local-skill-vanished';
+    | 'local-skill-vanished'
+    | 'remote-unverifiable';
   detail: string;
 }
 
@@ -175,6 +185,7 @@ export interface PullResult {
   manifest: ServerManifest;
   /** Spec 2026-12-02 §5.4: `pull-source-backed` -- a source-backed skill pull left untouched (R8). */
   warnings?: PushWarning[];
+  remote_state?: RemoteStateNote;
 }
 
 export interface SyncStepResult {
@@ -659,7 +670,9 @@ async function pushToServer(
         includeState,
         preserveRemoteSkills,
         remoteSkills,
-        remoteUnreadable: [],
+        remoteUnreadable: options.dryRun
+          ? Object.keys(manifest.skills).filter((skill) => manifest.skills[skill]?.remote_presence === 'unverifiable')
+          : updated.remoteUnreadable,
         keep: keepForPull
       });
       includeWarnings.push(...plan.warnings.filter((warning) => !includeWarnings.some((w) => w.code === warning.code && w.detail === warning.detail)));
@@ -689,7 +702,8 @@ async function pushToServer(
         conflicted_skills: conflictedSkills,
         manifest,
         deleted_skills: pushPlan.deletions,
-        ...(includeWarnings.length === 0 ? {} : { warnings: includeWarnings })
+        ...(includeWarnings.length === 0 ? {} : { warnings: includeWarnings }),
+        ...(updated.remoteState ? { remote_state: updated.remoteState } : {})
       };
       if (options.json !== true) {
         for (const line of formatPushPlan(plan)) console.log(line);
@@ -822,13 +836,17 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   // source directory. The gate sits after conflict resolution, so --on-conflict=keep-remote and an earlier
   // `resolve --take remote` reach it as ordinary pulls; the row keeps the state it had before this run's policy.
   const registry = await buildSkillsRegistry(homeDir);
-  const sourceBackedSkills = selectedPullSkills.filter((skill) => isSourceBacked(updated.resolved, skill, homeDir, registry.skills[skill]?.path));
+  const unverifiableSkills = selectedPullSkills.filter((skill) => manifest.skills[skill]?.remote_presence === 'unverifiable');
+  const sourceBackedSkills = selectedPullSkills.filter((skill) => !unverifiableSkills.includes(skill) && isSourceBacked(updated.resolved, skill, homeDir, registry.skills[skill]?.path));
   for (const skill of sourceBackedSkills) {
     const before = updated.manifest.skills[skill];
     if (before) manifest = { ...manifest, skills: { ...manifest.skills, [skill]: before } };
   }
-  const pullWarnings: PushWarning[] = sourceBackedSkills.map((skill) => ({ code: 'pull-source-backed', detail: skill }));
-  const pulledSkillsForExecution = selectedPullSkills.filter((skill) => !sourceBackedSkills.includes(skill));
+  const pullWarnings: PushWarning[] = [
+    ...sourceBackedSkills.map((skill) => ({ code: 'pull-source-backed' as const, detail: skill })),
+    ...unverifiableSkills.map((skill) => ({ code: 'remote-unverifiable' as const, detail: skill }))
+  ];
+  const pulledSkillsForExecution = selectedPullSkills.filter((skill) => !sourceBackedSkills.includes(skill) && !unverifiableSkills.includes(skill));
   const remoteDeletionCandidates = pulledSkillsForExecution.filter((skill) => isRemoteDeletionState(manifest.skills[skill]));
   const pulledContentSkills = pulledSkillsForExecution.filter((skill) => !remoteDeletionCandidates.includes(skill));
   const { deleteSkills: deletedSkillsForExecution, keepLocalSkills: keptLocalDeletionSkills } = await resolvePullDeletionActions(
@@ -840,13 +858,15 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     ...[...skippedCrossServerSkills],
     ...skippedConflictSkills,
     ...[...directionSkipped],
-    ...sourceBackedSkills
+    ...sourceBackedSkills,
+    ...unverifiableSkills
   ]);
 
 
   if (options.dryRun) {
     if (options.json !== true) {
       console.log(`\n[dry-run] pull from ${serverName}:\n`);
+      if (updated.remoteState) console.log(formatRemoteStateNote(serverName, updated.remoteState));
 
       let totalAdded = 0;
       let totalModified = 0;
@@ -910,7 +930,8 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
       conflicted_skills: reportedConflicts,
       backups: [],
       manifest,
-      ...(pullWarnings.length === 0 ? {} : { warnings: pullWarnings })
+      ...(pullWarnings.length === 0 ? {} : { warnings: pullWarnings }),
+      ...(updated.remoteState ? { remote_state: updated.remoteState } : {})
     };
   }
 
@@ -1033,14 +1054,31 @@ async function prepareManifest(
   runtime: TransportRuntime,
   now?: string,
   readOnly = false
-): Promise<{ previousManifest: ServerManifest; manifest: ServerManifest; updatedAt: string; remoteUnknown: boolean; resolved: ResolvedLocalSkills }> {
+): Promise<{
+  previousManifest: ServerManifest;
+  manifest: ServerManifest;
+  updatedAt: string;
+  remoteUnknown: boolean;
+  resolved: ResolvedLocalSkills;
+  remoteUnreadable: string[];
+  remoteState?: RemoteStateNote;
+}> {
   const updatedAt = now ?? new Date().toISOString();
   const previousManifest = await loadServerManifest(homeDir, server.name);
   const { hashes: localHashes, resolved } = await buildLocalState(homeDir, !readOnly);
-  const remoteState = readOnly
-    ? { manifest: previousManifest, unknown: false }
-    : await fetchRemoteState(server, runtime);
-  const { manifest: remoteManifest, unknown: remoteUnknown } = remoteState;
+  // Spec 2026-12-02 §5.3 (#620): a non-read-only command takes remote_hash from the remote disk in this command; the
+  // manifest is only the baseline. A read-only one stays SSH-free and says its remote state is the cache.
+  const cachedHashes = Object.fromEntries(
+    Object.entries(previousManifest.skills).map(([skill, state]) => [skill, state.remote_hash]).filter((entry): entry is [string, string] => entry[1] !== null)
+  );
+  const scan = readOnly ? null : await fetchRemoteState(server, runtime, previousManifest);
+  const remoteUnreadable = scan?.unreadable ?? [];
+  const remoteHashes: Record<string, string> = scan ? { ...scan.remoteHashes } : cachedHashes;
+  for (const skill of remoteUnreadable) {
+    if (cachedHashes[skill] !== undefined) remoteHashes[skill] = cachedHashes[skill];
+  }
+  const remoteManifest = { skills: remoteHashes };
+  const remoteUnknown = false;
   const nextManifest = reconcileManifest({
     ...applyRemoteSnapshot(
       {
@@ -1063,9 +1101,14 @@ async function prepareManifest(
                 local_presence: presenceOf(resolved, skill)
               }
             ])
+            .map(([skill, state]) => {
+              if (!scan) return [skill, state];
+              const { remote_presence: _previous, ...rest } = state as ManifestSkillState;
+              return [skill, remoteUnreadable.includes(skill as string) ? { ...rest, remote_presence: 'unverifiable' as const } : rest];
+            })
         )
       },
-      Object.fromEntries(Object.entries(remoteManifest.skills).map(([skill, state]) => [skill, state.remote_hash]).filter((entry): entry is [string, string] => entry[1] !== null)),
+      remoteHashes,
       updatedAt
     )
   });
@@ -1075,15 +1118,19 @@ async function prepareManifest(
     manifest: nextManifest,
     updatedAt,
     remoteUnknown,
-    resolved
+    resolved,
+    remoteUnreadable,
+    ...(readOnly ? { remoteState: { source: 'cache' as const, as_of: await readStoredManifestUpdatedAt(homeDir, server.name) } } : {})
   };
 }
 
-async function fetchRemoteState(server: ConfiguredServer, runtime: TransportRuntime): Promise<{ manifest: ServerManifest; unknown: boolean }> {
+/** Spec 2026-12-02 §5.3: one `scan-skills` per command, after the receiver redeploy; both guards run before any write. */
+async function fetchRemoteState(server: ConfiguredServer, runtime: TransportRuntime, localManifest: ServerManifest): Promise<{ remoteHashes: Record<string, string>; unreadable: string[] }> {
   await deployReceiver(server, runtime);
-  const manifest = await fetchRemoteManifest(server, runtime);
-  assertRemoteManifestCurrent(server, (manifest as { version?: unknown }).version);
-  return { manifest, unknown: false };
+  const scan = await scanRemoteSkills(server, runtime);
+  assertRemoteManifestCurrent(server, scan.manifestVersion);
+  assertScanNotEmpty(server, scan, localManifest);
+  return { remoteHashes: scan.remoteHashes, unreadable: scan.unreadable };
 }
 
 function applyConflictPolicy(
@@ -1417,6 +1464,11 @@ export function formatPushWarning(warning: PushWarning): string {
   return `  warning: ${warning.code}: ${warning.detail}`;
 }
 
+/** Spec 2026-12-02 §5.3: the one human line a read-only plan prints about where its remote state came from. */
+export function formatRemoteStateNote(server: string, note: RemoteStateNote): string {
+  return `  remote state from cache (as of ${note.as_of ?? 'never'}); run without --dry-run or \`syncskill refresh ${server} --remote\` to read the remote disk`;
+}
+
 /** Tester #477: the dry-run plan a person reads, rendered only from the result --json reports. */
 export function formatPushPlan(result: PushResult): string[] {
   const lines = ['', `[dry-run] push to ${result.server}:`, ''];
@@ -1436,6 +1488,7 @@ export function formatPushPlan(result: PushResult): string[] {
   for (const skill of deleted) lines.push(`  - ${skill} (deleted)`);
   for (const skill of result.conflicted_skills) lines.push(`  ! ${skill} (conflict)`);
   for (const warning of result.warnings ?? []) lines.push(formatPushWarning(warning));
+  if (result.remote_state) lines.push(formatRemoteStateNote(result.server, result.remote_state));
 
   const total = result.pushed_skills.length + deleted.length + result.conflicted_skills.length;
   if (total === 0) {

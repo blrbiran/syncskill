@@ -54,6 +54,8 @@ export interface ManifestSkillState {
   forced_conflict?: boolean;
   /** In memory only (never written): where the local content stands this run. */
   local_presence?: LocalPresence;
+  /** Spec 2026-12-02 §5.3: the remote entry is not a real directory; its last known remote_hash is kept. */
+  remote_presence?: 'unverifiable';
 }
 
 export interface ServerManifest {
@@ -295,8 +297,12 @@ export function rebuildRemoteManifestFromHashes(
     updated_at: updatedAt,
     skills: Object.fromEntries(
       skillNames.map((skill) => {
-        const previous = localManifest.skills[skill] ?? createEmptySkillState();
-        return [skill, { ...previous, remote_hash: remoteHashes[skill] ?? previous.remote_hash }];
+        const { remote_presence: _stale, ...previous } = localManifest.skills[skill] ?? createEmptySkillState();
+        return [skill, {
+          ...previous,
+          remote_hash: remoteHashes[skill] ?? previous.remote_hash,
+          ...(unreadable.includes(skill) ? { remote_presence: 'unverifiable' as const } : {})
+        }];
       })
     )
   });
@@ -464,8 +470,19 @@ function normalizeSkillState(value: unknown): ManifestSkillState {
       state.status === 'missing-local'
         ? state.status
         : 'in-sync',
-    ...(state.forced_conflict === true ? { forced_conflict: true } : {})
+    ...(state.forced_conflict === true ? { forced_conflict: true } : {}),
+    ...(state.remote_presence === 'unverifiable' ? { remote_presence: 'unverifiable' as const } : {})
   };
+}
+
+/** The stored file's `updated_at` (not a read-only preview's): when the remote state in it was last read. */
+export async function readStoredManifestUpdatedAt(homeDir: string, server: string): Promise<string | null> {
+  try {
+    const raw = JSON.parse(await readFile(join(getSyncPaths(homeDir).manifestsDir, `${server}.json`), 'utf8')) as { updated_at?: unknown };
+    return typeof raw.updated_at === 'string' ? raw.updated_at : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeHistoryEntry(value: unknown): ManifestHistoryEntry[] {

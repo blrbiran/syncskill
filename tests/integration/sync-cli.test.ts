@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
+import { scanSkillsFromManifest } from '../helpers/fake-ssh.js';
 
 import { saveConfig } from '../../src/config/config.js';
 import { ExitCode } from '../../src/cli/exit-codes.js';
@@ -48,24 +49,23 @@ describe('sync CLI', () => {
       calls,
       async exec(file: string, args: string[], execOptions: { stdin?: string } = {}) {
         calls.push({ file, args, stdin: execOptions.stdin });
-        if (file === 'ssh' && args.at(-1) === 'manifest') {
-          return {
-            stdout: JSON.stringify({
-              version: 1,
-              server: 'alpha',
-              updated_at: '2026-05-01T00:00:00.000Z',
-              skills: {
-                welcome: {
-                  local_hash: null,
-                  remote_hash: 'remote-version',
-                  recorded_hash: 'base-version',
-                  direction: 'skip',
-                  status: 'in-sync'
-                }
+        // Spec 2026-12-02 §5.3: push reads the remote through `scan-skills`; this remote's disk holds what its manifest says.
+        if (file === 'ssh' && (args.at(-1) === 'manifest' || args.at(-1) === 'scan-skills')) {
+          const manifest = JSON.stringify({
+            version: 1,
+            server: 'alpha',
+            updated_at: '2026-05-01T00:00:00.000Z',
+            skills: {
+              welcome: {
+                local_hash: null,
+                remote_hash: 'remote-version',
+                recorded_hash: 'base-version',
+                direction: 'skip',
+                status: 'in-sync'
               }
-            }),
-            stderr: ''
-          };
+            }
+          });
+          return { stdout: args.at(-1) === 'manifest' ? manifest : scanSkillsFromManifest(manifest), stderr: '' };
         }
         return { stdout: '', stderr: '' };
       }

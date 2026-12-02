@@ -130,6 +130,8 @@ export interface StatusJsonSkill {
   local_presence?: string;
   /** `--no-refresh`: the row is stored state, not re-read this run. */
   unrefreshed?: true;
+  /** Spec 2026-12-02 §5.3: the remote entry was not a real directory at the last read. */
+  remote_presence?: 'unverifiable';
 }
 
 export interface StatusJsonServer {
@@ -150,6 +152,7 @@ export function buildStatusJson(manifests: ServerManifest[], options: { unrefres
       server: manifest.server,
       skills: getStatusRows(manifest).map((row) => {
         const presence = manifest.skills[row.skill]?.local_presence;
+        const remotePresence = manifest.skills[row.skill]?.remote_presence;
         return {
           name: row.skill,
           status: row.status,
@@ -159,6 +162,7 @@ export function buildStatusJson(manifests: ServerManifest[], options: { unrefres
           baseline_hash: row.recorded_hash,
           recorded_hash: row.recorded_hash,
           ...(presence === undefined ? {} : { local_presence: presence }),
+          ...(remotePresence === undefined ? {} : { remote_presence: remotePresence }),
           ...unrefreshed
         };
       })
