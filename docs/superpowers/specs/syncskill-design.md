@@ -2862,6 +2862,10 @@ syncskill 管的是 AI agent 的 skill 文件，本身也必须能被 AI agent /
 | `W_NO_BASELINE_RISK` | warning | push/sync plan：远端 manifest 无 baseline（从未 sync 过），提示可能覆盖远端内容 | — |
 | `E_REMOTE_NOT_INITIALIZED` | error | `remote takeover` / `remote show` 等需要 receiver backup 但 `receivers/<server>.json` 不存在 | 3 |
 | `I_FORCE_PROMPT_HINT` | info | `--force` 下任何 prompt 真正调用 promptConfirm/promptSelect 时,每个 ctx 一次性 info 提示 ``--force` only bypasses dirty protection; use `-y` to auto-confirm prompts``。dirty-related prompt 在 callsite 已被 `if (!force)` 守卫（不会调用 prompt 函数），因此自然不发；详见 §3.0.3 "架构不变量" | — |
+| `E_REMOTE_MANIFEST_LEGACY` | error | 远端 `manifest.json` 的 `version` 存在且 ≠ 1（如旧工具写的 v2）；push/pull/sync 在 receiver 重部署之后、任何其它远端写入之前停止。hint：`refresh <server> --remote` 从远端磁盘重建（原文件留作 `manifest.legacy-v<N>.json`，永不覆盖）。见 Correction 3 | 8 |
+| `E_LOCAL_MANIFEST_LEGACY` | error | 本地 `manifests/<server>.json` 的 `version` 存在且 ≠ 1；除 `refresh --remote` 外所有命令停止。`refresh --remote` 把它复制为 `<server>.legacy-v<N>.json`（永不覆盖），以空 baseline 重建 | 3 |
+| `E_REMOTE_SCAN_EMPTY` | error | 远端 `skills/` 扫不到任何技能目录，而远端（v1）或本地 manifest 记有远端技能；什么都不写。唯一出口：`refresh <server> --remote --accept-empty`（两边旧 manifest 留作 `.bak`） | 8 |
+| `E_USAGE_ACCEPT_EMPTY` | error | `--accept-empty` 只被 `refresh --remote` 接受；push/pull/sync 或 `refresh --local` 带它即拒绝 | 2 |
 
 **命名约定（非强制前缀）**：很多运行时/plan code 仍沿用 `E_*` / `W_*` / `I_*` 作为常见命名模式，但公共 `code` API 不要求所有已发布 code 都遵循此前缀。尤其 doctor 诊断可使用稳定字符串（如 `NO_VALID_AGENTS`、`AGENT_PATH_INVALID`、`AGENT_PATH_DUPLICATE`）；是否阻断由 `severity` 决定，调用方应基于 `severity` 判断行为、基于 `code` 识别具体问题，而不是从前缀推断。
 
@@ -3137,6 +3141,8 @@ plain-text 输出（无 `--json`）**不含**这些字段（人类优先 C1：te
   "remote_changes": []
 }
 ```
+
+**`--accept-empty`（Correction 3）**：只对远端刷新有效。远端 `skills/` 为空而任一 manifest 记有远端技能时，`refresh --remote` 默认以 `E_REMOTE_SCAN_EMPTY`（exit 8）拒绝；带 `--accept-empty` 才写空 manifest（远端旧文件留作 `manifest.json.bak`，本地留作 `manifests/<server>.json.bak`）。
 
 #### 11.6.12 `init`
 
@@ -3481,3 +3487,16 @@ $ syncskill --json --no-interactive link edit my-skill
 1. §11.4 表中 `NO_VALID_AGENTS` 一行写 exit 1；它是 doctor 的 error 级诊断，按 §11.3「doctor 检测到 error 级问题且无 `--fix`」应为 **3**，实现即为 3。
 2. §11.5.1 所称的 lint `tests/error-codes-core-stability.test.ts` 此前不存在；按本仓库测试分层落在 `tests/unit/error-codes-core-stability.test.ts`。它锁定 5 条 core error 的退出码与 3 条 core warning/info 不进错误表，并要求 src 中出现的每个 `E_*` 码要么在映射表里、要么以 `E_USAGE_` 开头、要么显式列为 exit 1 或仅作 warning。
 3. 未落地、留待后续：§11.5.5 的 `src/core/error-codes.ts`（带 `stability` 字段的 `ERROR_CODES` 表）仍不存在；core 中的 `W_MANIFEST_MISSING` 与 `I_FORCE_PROMPT_HINT` 在 src 中没有任何发出点，`E_NETWORK` 只出现在映射表里（网络失败实际发 `E_REMOTE_TRANSPORT`，同为 5）。
+
+## Correction 3 (2026-12-02, Orca 会话 `3fed6364`，分支 `feat/local-remote-truth`，基于 main `c0a435b`) — 本地与远端真相
+
+设计：`docs/superpowers/specs/2026-12-02-local-and-remote-truth-design.md`（含 Revision 1）。本节记录正文与实现的差异，正文旧句保留原样。
+
+**步骤 1：refresh 不再清空 manifest；旧版 manifest 不被解读（#619）**
+
+1. §3.12「`refreshRemoteManifest()` SSH 重算远程 hash」：receiver 的 `scan-skills` 过去只数 agent 目录里的真目录，而 `apply` 在那里放的是 symlink，结果 `remote_hashes = {}` 并被当成完整远端写回两边 manifest。现在它哈希 `<remote_repo>/skills/<name>` 的真目录（跳过点开头的 staging/backup 条目），其它类型条目列入 `unreadable` 且没有 hash；不再读 agent 目录，也不再因 agent 根缺失而失败（`scan-agents` 保留该检查）。输出 `{ manifest_version, manifest, remote_hashes, unreadable }`。
+2. `refresh --remote` 只发一次 `scan-skills`（不再另发 `manifest`）；技能集合取远端磁盘（加上 `unreadable` 中本地已知的名字，保留旧行）；`recorded_hash` 取**本地** manifest（过去远端优先）；每行经 `reconcileManifest` 分类（过去硬写 `direction: 'pull'`）。
+3. 空扫描保护：`remote_hashes` 为空而远端（v1）或本地 manifest 有 ≥1 个非空 `remote_hash` ⇒ `E_REMOTE_SCAN_EMPTY`（exit 8），两边 manifest 字节不变；`--accept-empty` 是唯一出口（§11.6.11）。
+4. 版本保护：远端 manifest `version` 存在且 ≠ 1 ⇒ push/pull/sync 停在 `E_REMOTE_MANIFEST_LEGACY`（exit 8），唯一先于它的远端写入是 md5 触发的 receiver 重部署；`refresh --remote` 可以接受旧版输入，receiver 在第一次替换它之前复制为 `manifest.legacy-v<N>.json`（已存在则不覆盖）。本地 `manifests/<s>.json` 版本 ≠ 1 ⇒ `E_LOCAL_MANIFEST_LEGACY`（exit 3），`refresh --remote` 复制为 `manifests/<s>.legacy-v<N>.json` 后以空 baseline 重建。不做 v2→v1 的 hash 迁移。
+5. 共用同一台服务器的所有机器必须一起升级：每台 controller 的 md5 检查会把远端 receiver 换成自己的版本，旧 controller 的 `refresh --remote` 会装回旧 `scan-skills` 且没有空扫描保护。
+

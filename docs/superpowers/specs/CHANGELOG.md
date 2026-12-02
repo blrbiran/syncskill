@@ -4,6 +4,16 @@
 
 ---
 
+## v2.7.8（2026-12-02 — Orca 会话 `3fed6364`，分支 `feat/local-remote-truth`；设计 `2026-12-02-local-and-remote-truth-design.md`）
+
+- **共用一台服务器的所有机器必须一起升级（用户可见）**：每台机器的 push/pull/refresh 都会用 md5 检查把远端 receiver 换成自己的版本。新旧版本混用时 receiver 来回切换，旧版 `refresh --remote` 会装回旧的 `scan-skills`，且没有空扫描保护。
+- **`refresh --remote` 不再把 manifest 刷成空的**（#619）：receiver `scan-skills` 改为哈希 `<remote_repo>/skills/<name>` 的真目录（过去数 agent 目录里的真目录，而 `apply` 放在那里的是 symlink，结果是 `{}`，被当成完整远端写回两边）。`recorded_hash` 改取本地 manifest，行按正常规则分类（过去一律 `pull`）。
+- **空扫描被拒绝**：远端 `skills/` 为空而 manifest 记着远端技能时，`refresh --remote` 以 `E_REMOTE_SCAN_EMPTY`（exit 8）停止，什么都不写。确认远端确实被清空时用 `refresh <server> --remote --accept-empty`（旧 manifest 留作 `.bak`）；push/pull/sync 带 `--accept-empty` 是用法错误（`E_USAGE_ACCEPT_EMPTY`，exit 2）。
+- **旧版 manifest 不再被当作 v1 解读**：远端 `manifest.json` 的 `version` ≠ 1 时 push/pull/sync 以 `E_REMOTE_MANIFEST_LEGACY`（exit 8）停止；本地 `manifests/<s>.json` 版本 ≠ 1 时除 `refresh --remote` 外所有命令以 `E_LOCAL_MANIFEST_LEGACY`（exit 3）停止。由人运行 `syncskill refresh <server> --remote` 从远端磁盘重建；原文件保留为 `manifest.legacy-v<N>.json`（远端）/ `manifests/<s>.legacy-v<N>.json`（本地），已存在的副本永不覆盖。修复前在 main 上复现（C0）：v2 远端 manifest 下 `push -y --yes-destructive` 删掉了两个本地缺失的已记录技能，随后的 `apply` 又删掉了第三个。
+- 判据：`tests/integration/local-remote-truth.test.ts`（真实 receiver 经假 ssh/rsync 跑在临时目录里，见 `tests/helpers/local-remote.ts`）与 `tests/integration/transport.test.ts`；旧的「scan-skills 读 agent 目录」两条与「refresh 远端优先」一条测试按设计改写。
+
+---
+
 ## v2.7.7（2026-12-02 — Orca 会话 `3fed6364`）
 
 - **退出码按 spec §11.3 对齐（用户可见，脚本需注意）**：下列错误过去一律 exit 1，依赖 `rc == 1` 判断它们的脚本需要改。
