@@ -21,6 +21,7 @@ import {
   saveReceiverBackup,
 } from './core/server.js';
 import { createTransportRuntime, refreshRemoteManifestFromServer, scanRemoteAgents } from './core/transport.js';
+import { buildLocalState, presenceOf } from './core/local-skills.js';
 
 export interface RefreshStoredManifestOptions {
   all?: boolean;
@@ -78,12 +79,15 @@ export async function refreshStoredManifests(
   const manifests: ServerManifest[] = [];
 
   const config = refreshRemote ? await loadConfig(homeDir) : null;
+  // Spec 2026-12-02 §5.1: local truth is the linker's -- managed dirs plus skills resolved through configured sources.
+  const localState = refreshLocal ? await buildLocalState(homeDir, persist) : null;
+  const local = localState ? { hashes: localState.hashes, presence: (skill: string) => presenceOf(localState.resolved, skill) } : undefined;
 
   for (const server of servers) {
     // Spec 2026-12-02 §5.3: only a remote refresh may replace a legacy local manifest; it rebuilds from an empty baseline.
     const base = refreshRemote && persist && await setAsideLegacyLocalManifest(homeDir, server) ? createEmptyManifest(server, updatedAt) : undefined;
     const loaded = refreshLocal
-      ? await refreshLocalManifest(homeDir, server, updatedAt, persist, base)
+      ? await refreshLocalManifest(homeDir, server, updatedAt, persist, base, local)
       : base ?? await loadServerManifest(homeDir, server);
     let reconciled = reconcileManifest(loaded);
 
@@ -122,6 +126,10 @@ export interface StatusJsonSkill {
   remote_hash: string | null;
   baseline_hash: string | null;
   recorded_hash: string | null;
+  /** Spec 2026-12-02 §5.2: present / missing / ignored, when this run resolved local content. */
+  local_presence?: string;
+  /** `--no-refresh`: the row is stored state, not re-read this run. */
+  unrefreshed?: true;
 }
 
 export interface StatusJsonServer {
@@ -135,20 +143,27 @@ export function formatStatusLines(manifests: ServerManifest[]): string[] {
   );
 }
 
-export function buildStatusJson(manifests: ServerManifest[]): { servers: StatusJsonServer[] } {
+export function buildStatusJson(manifests: ServerManifest[], options: { unrefreshed?: boolean } = {}): { servers: StatusJsonServer[]; unrefreshed?: true } {
+  const unrefreshed = options.unrefreshed === true ? { unrefreshed: true as const } : {};
   return {
     servers: manifests.map((manifest) => ({
       server: manifest.server,
-      skills: getStatusRows(manifest).map((row) => ({
-        name: row.skill,
-        status: row.status,
-        action: row.direction,
-        local_hash: row.local_hash,
-        remote_hash: row.remote_hash,
-        baseline_hash: row.recorded_hash,
-        recorded_hash: row.recorded_hash
-      }))
-    }))
+      skills: getStatusRows(manifest).map((row) => {
+        const presence = manifest.skills[row.skill]?.local_presence;
+        return {
+          name: row.skill,
+          status: row.status,
+          action: row.direction,
+          local_hash: row.local_hash,
+          remote_hash: row.remote_hash,
+          baseline_hash: row.recorded_hash,
+          recorded_hash: row.recorded_hash,
+          ...(presence === undefined ? {} : { local_presence: presence }),
+          ...unrefreshed
+        };
+      })
+    })),
+    ...unrefreshed
   };
 }
 

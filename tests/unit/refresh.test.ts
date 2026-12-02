@@ -364,7 +364,8 @@ describe('refresh orchestration', () => {
             remote_hash: '11111111111111111111111111111111',
             recorded_hash: '11111111111111111111111111111111',
             direction: 'push',
-            status: 'local-changed'
+            status: 'local-changed',
+            local_presence: 'present'
           }
         }
       }

@@ -5,7 +5,7 @@ import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { type ConfiguredServer } from '../config/config.js';
-import { createEmptyManifest, isLegacyManifestVersion, legacyVersionTag, rebuildRemoteManifestFromHashes, type ServerManifest } from './manifest.js';
+import { createEmptyManifest, isLegacyManifestVersion, legacyVersionTag, rebuildRemoteManifestFromHashes, serializeManifest, type ServerManifest } from './manifest.js';
 import { execFileAsync } from '../utils/utils.js';
 
 export interface ServerProbeResult {
@@ -741,7 +741,7 @@ export async function fetchRemoteManifest(server: ConfiguredServer, runtime: Tra
 
 export async function pushManifest(server: ConfiguredServer, manifest: ServerManifest, runtime: TransportRuntime): Promise<void> {
   await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'write-manifest']), {
-    stdin: `${JSON.stringify(manifest, null, 2)}\n`
+    stdin: serializeManifest(manifest)
   });
 }
 

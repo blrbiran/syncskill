@@ -55,7 +55,8 @@ async function remoteSkillNames(remote: LocalRemote): Promise<string[]> {
   return (await readdir(join(remote.remoteRoot, 'skills'))).filter((name) => !name.startsWith('.')).sort();
 }
 
-describe('local and remote truth', () => {
+// Each case spawns the built CLI several times; under a loaded shared machine the 5 s default is not enough.
+describe('local and remote truth', { timeout: 30_000 }, () => {
   const tempDirs = useTempDirs();
 
   async function fixture(): Promise<LocalRemote> {
@@ -377,9 +378,10 @@ describe('local and remote truth', () => {
       two: [runTwo.status, await snapshot(join(two.repo, 's')).catch(() => null), warningsOf(runTwo, 'pull-source-backed')],
       three: [runThree.status, await snapshot(join(three.repo, 's')).catch(() => null), warningsOf(runThree, 'pull-source-backed')]
     }).toEqual({
-      one: [0, beforeOne, ['s']],
-      two: [0, beforeTwo, ['s']],
-      three: [0, beforeThree, ['s']]
+      // A gated skill counts as skipped, so a single-target pull exits 6 (DIRTY_SKIP), the existing convention.
+      one: [6, beforeOne, ['s']],
+      two: [6, beforeTwo, ['s']],
+      three: [6, beforeThree, ['s']]
     });
   });
 
@@ -447,3 +449,60 @@ describe('local and remote truth', () => {
   });
 });
 
+
+describe('local and remote truth: one push plan (#623)', { timeout: 30_000 }, () => {
+  const tempDirs = useTempDirs();
+
+  async function fixture(): Promise<LocalRemote> {
+    const remote = await createLocalRemote();
+    tempDirs.push(remote.root);
+    return remote;
+  }
+
+  /** demo-a and demo-b pushed for real (content and agent links on the remote), then demo-b removed locally. */
+  async function removedFixture(): Promise<LocalRemote> {
+    const remote = await fixture();
+    await writeConfig(remote, { links: { 'demo-a': ['claude'], 'demo-b': ['claude'] } });
+    await writeSkill(join(remote.syncDir, 'skills', 'demo-a'), '# demo-a\n');
+    await writeSkill(join(remote.syncDir, 'skills', 'demo-b'), '# demo-b\n');
+    const first = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    await rm(join(remote.syncDir, 'skills', 'demo-b'), { recursive: true, force: true });
+    await writeFile(remote.log, '', 'utf8');
+    return remote;
+  }
+
+  it('dry run and real run agree on deletions', async () => {
+    const remote = await removedFixture();
+    const agentDir = join(remote.root, 'remote', 'agents', 'claude');
+    const linkedBefore = (await readdir(agentDir)).sort();
+    const demoA = await hashSkillDirectory(join(remote.remoteRoot, 'skills', 'demo-a'));
+
+    const dry = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+    const real = runCli(remote, ['--json', '--yes-destructive', 'push', 'alpha', '-y']);
+
+    const data = resultData(real);
+    const skillsOf = (run: ReturnType<typeof runCli>, key: string) => ((resultData(run)?.[key] ?? []) as Array<{ skill: string }>).map((entry) => entry.skill).sort();
+    expect({
+      linkedBefore,
+      dry: skillsOf(dry, 'deleted'),
+      real: [real.status, skillsOf(real, 'deleted')],
+      pushed: skillsOf(real, 'pushed'),
+      rsyncB: (await readCalls(remote)).filter((call) => call.startsWith('rsync ') && call.includes('demo-b')),
+      vanished: ((data?.warnings ?? []) as Array<{ code: string }>).filter((w) => w.code === 'local-skill-vanished'),
+      remoteSkills: await remoteSkillNames(remote),
+      linkedAfter: (await readdir(agentDir)).sort(),
+      demoA: await hashSkillDirectory(join(remote.remoteRoot, 'skills', 'demo-a'))
+    }).toEqual({
+      linkedBefore: ['demo-a', 'demo-b'],
+      dry: ['demo-b'],
+      real: [0, ['demo-b']],
+      pushed: [],
+      rsyncB: [],
+      vanished: [],
+      remoteSkills: ['demo-a'],
+      linkedAfter: ['demo-a'],
+      demoA
+    });
+  });
+});

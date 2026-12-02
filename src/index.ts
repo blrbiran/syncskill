@@ -681,7 +681,8 @@ function formatPullRows(result: PullResult): string[] {
   return [
     ...result.pulled_skills.map((skill: string) => `${skill}\t${result.server}\tpull\tin-sync`),
     ...(result.deleted_skills ?? []).map((skill: string) => `${skill}\t${result.server}\tdelete\tin-sync`),
-    ...result.conflicted_skills.map((skill: string) => `${skill}\t${result.server}\tconflict\tconflict`)
+    ...result.conflicted_skills.map((skill: string) => `${skill}\t${result.server}\tconflict\tconflict`),
+    ...(result.warnings ?? []).map(formatPushWarning)
   ];
 }
 
@@ -749,6 +750,7 @@ function summarizePullResults(results: PullResult[]): Record<string, unknown> {
   const skipped = results.flatMap((result) => result.skipped_skills.map((skill) => ({ skill, server: result.server })));
   const conflicts = results.flatMap((result) => result.conflicted_skills.map((skill) => ({ skill, server: result.server })));
   const backups = results.flatMap((result) => result.backups ?? []);
+  const warnings = results.flatMap((result) => (result.warnings ?? []).map(({ code, detail }) => ({ code, server: result.server, detail })));
   const servers = results.map((result) => ({
     server: result.server,
     ok: true,
@@ -763,12 +765,13 @@ function summarizePullResults(results: PullResult[]): Record<string, unknown> {
     pulled: pulled.length,
     skipped: skipped.length,
     conflicts: conflicts.length,
-    warnings: 0,
+    warnings: warnings.length,
     data: {
       servers,
       pushed: [],
       pulled,
       deleted,
+      warnings,
       skipped,
       conflicts,
       failed: [],
@@ -798,7 +801,7 @@ function summarizeSyncResults(results: SyncResult[]): Record<string, unknown> {
   const conflicts = [...conflictMap.values()];
   const backups = results.flatMap((result) => result.pull.backups ?? []);
   // Tester #477: the push phase's warnings, as push --json reports them.
-  const warnings = results.flatMap((result) => (result.push.warnings ?? []).map(({ code, detail }) => ({ code, server: result.server, detail })));
+  const warnings = results.flatMap((result) => [...(result.pull.warnings ?? []), ...(result.push.warnings ?? [])].map(({ code, detail }) => ({ code, server: result.server, detail })));
   const servers = results.map((result) => ({
     server: result.server,
     ok: true,
@@ -3235,7 +3238,7 @@ export function createProgram(homeDir?: string): Command {
 
       if (program.opts<{ json?: boolean }>().json) {
         getGlobalOutput().result(true, {
-          data: buildStatusJson(manifests)
+          data: buildStatusJson(manifests, { unrefreshed: program.opts<{ refresh?: boolean }>().refresh === false })
         });
         return;
       }

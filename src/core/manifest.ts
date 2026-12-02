@@ -40,7 +40,10 @@ export async function hashSkillDirectory(skillDir: string): Promise<string> {
 }
 
 export type ManifestDirection = 'push' | 'pull' | 'skip' | 'conflict';
-export type ManifestStatus = 'in-sync' | 'local-changed' | 'remote-changed' | 'conflict' | 'new';
+/** Spec 2026-12-02 §5.2: `missing-local` is a recorded skill with no content anywhere, all sources readable. */
+export type ManifestStatus = 'in-sync' | 'local-changed' | 'remote-changed' | 'conflict' | 'new' | 'missing-local';
+/** Spec 2026-12-02 §5.1. `missing` is the only presence that can become a deletion, and only with every source readable. */
+export type LocalPresence = 'present' | 'missing' | 'ignored';
 
 export interface ManifestSkillState {
   local_hash: string | null;
@@ -49,6 +52,8 @@ export interface ManifestSkillState {
   direction: ManifestDirection;
   status: ManifestStatus;
   forced_conflict?: boolean;
+  /** In memory only (never written): where the local content stands this run. */
+  local_presence?: LocalPresence;
 }
 
 export interface ServerManifest {
@@ -183,7 +188,32 @@ export async function setAsideLegacyLocalManifest(homeDir: string, server: strin
 export async function saveServerManifest(homeDir: string, manifest: ServerManifest): Promise<void> {
   const { manifestsDir } = getSyncPaths(homeDir);
   await mkdir(manifestsDir, { recursive: true });
-  await writeJsonAtomic(join(manifestsDir, `${manifest.server}.json`), `${JSON.stringify(manifest, null, 2)}\n`);
+  await writeJsonAtomic(join(manifestsDir, `${manifest.server}.json`), serializeManifest(manifest));
+}
+
+const TRANSIENT_SKILL_FIELDS = new Set(['local_presence']);
+
+/** The manifest file format: per-run fields such as `local_presence` are reported, not stored. */
+export function serializeManifest(manifest: ServerManifest): string {
+  return `${JSON.stringify(manifest, (key, value) => (TRANSIENT_SKILL_FIELDS.has(key) ? undefined : value), 2)}\n`;
+}
+
+/**
+ * Spec 2026-12-02 §5.2: a non-read-only command that read both sides and found them equal re-records a stale baseline,
+ * so the first one-sided edit after a migration is not judged a conflict.
+ */
+export function rerecordInSync(manifest: ServerManifest): ServerManifest {
+  return reconcileManifest({
+    ...manifest,
+    skills: Object.fromEntries(
+      Object.entries(manifest.skills).map(([skill, state]) => [
+        skill,
+        state.local_hash !== null && state.local_hash === state.remote_hash && state.recorded_hash !== state.local_hash
+          ? { ...state, recorded_hash: state.local_hash }
+          : state
+      ])
+    )
+  });
 }
 
 export async function loadManifestHistory(homeDir: string): Promise<ManifestHistory> {
@@ -359,11 +389,12 @@ export async function refreshLocalManifest(
   server: string,
   updatedAt = nowIso(),
   persist = true,
-  base?: ServerManifest
+  base?: ServerManifest,
+  local?: { hashes: Record<string, string>; presence: (skill: string) => LocalPresence }
 ): Promise<ServerManifest> {
   const manifest = base ?? await loadServerManifest(homeDir, server);
   const history = await loadManifestHistory(homeDir);
-  const localHashes = await buildLocalSkillHashes(homeDir, persist);
+  const localHashes = local?.hashes ?? await buildLocalSkillHashes(homeDir, persist);
   const skillNames = [...new Set([...Object.keys(manifest.skills), ...Object.keys(localHashes)])].sort();
   const nextSkills: Record<string, ManifestSkillState> = {};
 
@@ -384,7 +415,8 @@ export async function refreshLocalManifest(
 
     nextSkills[skill] = {
       ...previous,
-      local_hash: nextLocalHash
+      local_hash: nextLocalHash,
+      ...(local ? { local_presence: local.presence(skill) } : {})
     };
   }
 
@@ -428,7 +460,8 @@ function normalizeSkillState(value: unknown): ManifestSkillState {
       state.status === 'local-changed' ||
       state.status === 'remote-changed' ||
       state.status === 'conflict' ||
-      state.status === 'new'
+      state.status === 'new' ||
+      state.status === 'missing-local'
         ? state.status
         : 'in-sync',
     ...(state.forced_conflict === true ? { forced_conflict: true } : {})

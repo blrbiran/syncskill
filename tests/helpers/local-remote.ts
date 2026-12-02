@@ -42,6 +42,11 @@ unhost() {
 }
 src=$(unhost "$1")
 dst=$(unhost "$2")
+if [ -n "$LRT_RSYNC_VANISH_AFTER" ]; then
+  case "$src" in
+    */"$LRT_RSYNC_VANISH_AFTER"/) rm -rf "$LRT_RSYNC_VANISH" ;;
+  esac
+fi
 if [ -n "$LRT_RSYNC_FAIL" ]; then
   case "$src" in
     */"$LRT_RSYNC_FAIL"/) echo "rsync: injected failure for $LRT_RSYNC_FAIL" >&2; exit 23 ;;

@@ -54,6 +54,17 @@ export function classifySkillDelta(
   return { direction: 'skip', status: 'in-sync' };
 }
 
+/**
+ * Spec 2026-12-02 §5.2: a recorded skill with no local content is `missing-local`, never `classify(null, X, X)` =
+ * "local-changed". A remote that moved after the baseline keeps it a conflict; a name a source ignores is not missing.
+ */
+function isMissingLocal(state: ManifestSkillState): boolean {
+  return state.local_hash === null
+    && state.recorded_hash !== null
+    && (state.remote_hash === null || state.remote_hash === state.recorded_hash)
+    && state.local_presence !== 'ignored';
+}
+
 export function reconcileManifest(manifest: ServerManifest): ServerManifest {
   const skills = Object.fromEntries(
     Object.entries(manifest.skills)
@@ -62,7 +73,9 @@ export function reconcileManifest(manifest: ServerManifest): ServerManifest {
         const forcedConflict = state.forced_conflict === true;
         const classification: SkillDeltaClassification = forcedConflict
           ? { direction: 'conflict', status: 'conflict' }
-          : classifySkillDelta(state.local_hash, state.remote_hash, state.recorded_hash);
+          : isMissingLocal(state)
+            ? { direction: 'skip', status: 'missing-local' }
+            : classifySkillDelta(state.local_hash, state.remote_hash, state.recorded_hash);
         const { forced_conflict: _forcedConflict, ...restState } = state;
 
         return [
@@ -97,7 +110,7 @@ export function getStatusRows(manifest: ServerManifest): StatusRow[] {
 }
 
 export function getDiffRows(manifest: ServerManifest): StatusRow[] {
-  return getStatusRows(manifest).filter((row) => row.direction !== 'skip');
+  return getStatusRows(manifest).filter((row) => row.direction !== 'skip' || row.status === 'missing-local');
 }
 
 export interface ConflictMarker {

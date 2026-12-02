@@ -1,11 +1,8 @@
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 
-import { getSyncPaths, loadConfig } from '../config/config.js';
+import { getSyncPaths, loadConfig, type SyncSkillConfig } from '../config/config.js';
 import { resolveLinkedSkillSourcePath, scanSourceSkills } from '../source.js';
-import { hashSkillDirectory, listLocalSkillNames } from './manifest.js';
-
-/** Spec 2026-12-02 §5.1. `missing` is the only presence that can become a deletion, and only with every source readable. */
-export type LocalPresence = 'present' | 'missing' | 'ignored';
+import { hashSkillDirectory, listLocalSkillNames, type LocalPresence } from './manifest.js';
 
 export interface ResolvedLocalSkills {
   skills: Map<string, { path: string; origin: string }>;
@@ -16,21 +13,21 @@ export interface ResolvedLocalSkills {
 }
 
 /**
- * #621: the engine's local truth uses the linker's rule. A managed `skills/<name>` directory wins; any other name a
- * configured source lists resolves through `resolveLinkedSkillSourcePath` (ownership table first, then the first source
- * that has it and does not ignore it), the same function `link build` uses.
+ * #621 (spec 2026-12-02 §5.1): the engine's local truth uses the linker's rule. A managed `skills/<name>` directory
+ * wins; any other name a configured source lists resolves through `resolveLinkedSkillSourcePath` (ownership table
+ * first, then the first source that has it and does not ignore it), the same function `link build` uses.
  */
-export async function resolveLocalSkills(homeDir: string, create = true): Promise<ResolvedLocalSkills> {
+export async function resolveLocalSkills(homeDir: string, create = true, config?: SyncSkillConfig | null): Promise<ResolvedLocalSkills> {
   const { skillsDir } = getSyncPaths(homeDir);
   const skills = new Map<string, { path: string; origin: string }>();
   for (const name of await listLocalSkillNames(homeDir, create)) {
     skills.set(name, { path: join(skillsDir, name), origin: 'managed' });
   }
 
-  const config = await loadConfig(homeDir).catch(() => null);
+  const sources = (config === undefined ? await loadConfig(homeDir).catch(() => null) : config)?.sources ?? {};
   const ignored = new Set<string>();
   const unreadableSources: string[] = [];
-  for (const [sourceName, sourceDef] of Object.entries(config?.sources ?? {})) {
+  for (const [sourceName, sourceDef] of Object.entries(sources)) {
     const scan = await scanSourceSkills(homeDir, sourceName, sourceDef);
     if (scan.unreadable) unreadableSources.push(sourceName);
     for (const name of scan.ignored) ignored.add(name);
@@ -51,8 +48,12 @@ export function presenceOf(resolved: ResolvedLocalSkills, skill: string): LocalP
   return resolved.ignored.has(skill) ? 'ignored' : 'missing';
 }
 
-export function isSourceBacked(resolved: ResolvedLocalSkills, skill: string): boolean {
-  return resolved.skills.get(skill)?.origin.startsWith('source:') === true;
+/** R8: content that is not under the sync dir lives in a person's own directory; pull never writes there. */
+export function isSourceBacked(resolved: ResolvedLocalSkills, skill: string, homeDir: string, registryPath?: string): boolean {
+  if (resolved.skills.get(skill)?.origin.startsWith('source:') === true) return true;
+  if (registryPath === undefined) return false;
+  const inside = relative(getSyncPaths(homeDir).syncDir, registryPath);
+  return inside.startsWith('..') || isAbsolute(inside);
 }
 
 export async function buildLocalState(homeDir: string, create = true): Promise<{ hashes: Record<string, string>; resolved: ResolvedLocalSkills }> {

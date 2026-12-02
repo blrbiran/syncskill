@@ -2,6 +2,7 @@ import { access, copyFile, readFile, readdir, realpath } from 'node:fs/promises'
 
 import { inspectAgentPath, isKnownLinkTarget, type SyncSkillConfig } from './config.js';
 import { rebuildRegistryV2 } from '../core/registry-builder.js';
+import { resolveLocalSkills } from '../core/local-skills.js';
 import { discoverActiveSourceSkillNames, discoverActiveSourceSkillNamesWithFailures, resolveLocalSourceRoot } from '../source.js';
 import {
   getSkillsRegistryPath,
@@ -153,7 +154,10 @@ export const DiagnosticCode = {
   LINK_UNMANAGED: 'LINK_UNMANAGED',
   /** Tester #586: an agent path that resolves outside an active --sync-dir boundary would write outside the
    *  relocated runtime; doctor names it instead of reporting a healthy config. */
-  AGENT_PATH_ESCAPE: 'AGENT_PATH_ESCAPE'
+  AGENT_PATH_ESCAPE: 'AGENT_PATH_ESCAPE',
+  /** Spec 2026-12-02 §5.5: `servers.<n>.skills.include` names that the sync engine cannot see; push will not send them.
+   *  A warning, never an error -- an error would trip the preflight gate and block the commands that recover. */
+  INCLUDE_NOT_VISIBLE: 'INCLUDE_NOT_VISIBLE'
 } as const;
 
 export type DiagnosticCodeType = (typeof DiagnosticCode)[keyof typeof DiagnosticCode];
@@ -396,6 +400,28 @@ export async function checkLinkTargets(homeDir: string, config: SyncSkillConfig)
   return items;
 }
 
+async function checkIncludeVisible(config: SyncSkillConfig, homeDir: string): Promise<DiagnosticItem[]> {
+  const servers = Object.entries(config.servers ?? {}).flatMap(([name, server]) => {
+    const include = (server as { skills?: { include?: unknown } }).skills?.include;
+    return Array.isArray(include) ? [{ name, include: include.filter((skill): skill is string => typeof skill === 'string') }] : [];
+  });
+  if (servers.length === 0) return [];
+  const resolved = await resolveLocalSkills(homeDir, false, config);
+  return servers.flatMap(({ name, include }) => {
+    const hidden = [...new Set(include)].filter((skill) => !resolved.skills.has(skill)).sort();
+    if (hidden.length === 0) return [];
+    const shown = hidden.slice(0, 20).join(', ') + (hidden.length > 20 ? ` (+${hidden.length - 20} more)` : '');
+    const incomplete = resolved.sourcesComplete ? '' : ` (source(s) ${resolved.unreadableSources.join(', ')} could not be read, so this list may be incomplete)`;
+    return [{
+      code: DiagnosticCode.INCLUDE_NOT_VISIBLE,
+      severity: 'warning' as const,
+      message: `servers.${name}.skills.include names ${hidden.length} skill(s) with no local content: ${shown}${incomplete}`,
+      path: `servers.${name}.skills.include`,
+      suggestion: `add their source, restore them under skills/, or remove them from servers.${name}.skills.include; push will not send them`
+    }];
+  });
+}
+
 export async function diagnoseConfig(
   config: SyncSkillConfig,
   skillsDir: string,
@@ -427,6 +453,8 @@ export async function diagnoseConfig(
   warnings.push(...await checkSourcePaths(config.sources, homeDir));
 
   warnings.push(...await checkRegistryHealth(homeDir, config, skillsDir));
+
+  warnings.push(...await checkIncludeVisible(config, homeDir));
 
   for (const name of discovered.unreadable) {
     warnings.push({

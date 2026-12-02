@@ -88,8 +88,8 @@ describe('reconciliation CLI', () => {
     await createProgram(homeDir).parseAsync(['node', 'syncskill', 'status'], { from: 'node' });
 
     expect(consoleLog.mock.calls).toEqual([
-      ['docs\talpha\tpush\tlocal-changed'],
-      ['welcome\talpha\tpush\tlocal-changed'],
+      ['docs\talpha\tskip\tmissing-local'],
+      ['welcome\talpha\tskip\tmissing-local'],
       ['deploy\tbeta\tpull\tnew']
     ]);
   });
@@ -154,21 +154,23 @@ describe('reconciliation CLI', () => {
               skills: [
                 {
                   name: 'docs',
-                  status: 'local-changed',
-                  action: 'push',
+                  status: 'missing-local',
+                  action: 'skip',
                   local_hash: null,
                   remote_hash: '111',
                   baseline_hash: '111',
-                  recorded_hash: '111'
+                  recorded_hash: '111',
+                  local_presence: 'missing'
                 },
                 {
                   name: 'welcome',
-                  status: 'local-changed',
-                  action: 'push',
+                  status: 'missing-local',
+                  action: 'skip',
                   local_hash: null,
                   remote_hash: '111',
                   baseline_hash: '111',
-                  recorded_hash: '111'
+                  recorded_hash: '111',
+                  local_presence: 'missing'
                 }
               ]
             },
@@ -182,7 +184,8 @@ describe('reconciliation CLI', () => {
                   local_hash: null,
                   remote_hash: '333',
                   baseline_hash: null,
-                  recorded_hash: null
+                  recorded_hash: null,
+                  local_presence: 'missing'
                 }
               ]
             }
@@ -631,7 +634,7 @@ describe('reconciliation CLI', () => {
 
     await createProgram(homeDir).parseAsync(['node', 'syncskill', '--no-refresh', 'status'], { from: 'node' });
 
-    expect(secondConsoleLog.mock.calls).toEqual([['welcome\talpha\tpush\tlocal-changed']]);
+    expect(secondConsoleLog.mock.calls).toEqual([['welcome\talpha\tskip\tmissing-local']]);
     await expect(loadServerManifest(homeDir, 'alpha')).resolves.toEqual(staleManifest);
   });
 
@@ -717,9 +720,9 @@ describe('reconciliation CLI', () => {
     await createProgram(homeDir).parseAsync(['node', 'syncskill', 'diff', 'alpha'], { from: 'node' });
 
     expect(consoleLog.mock.calls).toEqual([
-      ['docs\tpush\t-\t111\t111'],
+      ['docs\tskip\t-\t111\t111'],
       ['remote\tpull\t-\t333\t-'],
-      ['welcome\tpush\t-\t111\t111']
+      ['welcome\tskip\t-\t111\t111']
     ]);
   });
 
@@ -778,7 +781,7 @@ describe('reconciliation CLI', () => {
       from: 'node'
     });
 
-    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tpush\tlocal-changed']]);
+    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tskip\tmissing-local']]);
 
     await expect(loadServerManifest(homeDir, 'alpha')).resolves.toMatchObject({
       skills: {
@@ -786,8 +789,8 @@ describe('reconciliation CLI', () => {
           local_hash: null,
           remote_hash: 'remote-alpha',
           recorded_hash: 'remote-alpha',
-          direction: 'push',
-          status: 'local-changed'
+          direction: 'skip',
+          status: 'missing-local'
         }
       }
     });
@@ -798,8 +801,8 @@ describe('reconciliation CLI', () => {
           local_hash: null,
           remote_hash: 'same',
           recorded_hash: 'same',
-          direction: 'push',
-          status: 'local-changed'
+          direction: 'skip',
+          status: 'missing-local'
         },
         deploy: {
           local_hash: null,
@@ -873,8 +876,8 @@ describe('reconciliation CLI', () => {
           local_hash: null,
           remote_hash: 'same',
           recorded_hash: 'same',
-          direction: 'push',
-          status: 'local-changed'
+          direction: 'skip',
+          status: 'missing-local'
         }
       }
     });
@@ -906,7 +909,7 @@ describe('reconciliation CLI', () => {
       from: 'node'
     });
 
-    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tpush\tlocal-changed']]);
+    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tskip\tmissing-local']]);
 
     await expect(loadServerManifest(homeDir, 'alpha')).resolves.toMatchObject({
       skills: {
@@ -914,8 +917,8 @@ describe('reconciliation CLI', () => {
           local_hash: null,
           remote_hash: 'remote-alpha',
           recorded_hash: 'remote-alpha',
-          direction: 'push',
-          status: 'local-changed'
+          direction: 'skip',
+          status: 'missing-local'
         }
       }
     });
