@@ -599,7 +599,7 @@ async function pushToServer(
     if (Object.keys(receiverConfig.remote_agents).length === 0) {
       includeWarnings.push({
         code: 'no-remote-agents',
-        detail: `${serverName} declares no remote agents, so skills are copied but linked into no agent; run \`syncskill refresh ${serverName} --remote\` to discover them, or \`syncskill remote agent add ${serverName} <name> <path>\``
+        detail: `${serverName} declares no remote agents, so skills are copied but linked into no agent; declare one with \`syncskill remote agent add ${serverName} <name> <path>\` (\`syncskill refresh ${serverName} --remote\` lists the usual skill directories that exist on the server)`
       });
     }
     if (updated.remoteUnknown) includeWarnings.push({ code: 'remote-state-unknown', detail: `no syncskill receiver on ${serverName}; a dry run does not install one` });

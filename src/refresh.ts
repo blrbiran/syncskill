@@ -1,7 +1,9 @@
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, relative, isAbsolute } from 'node:path';
 
 import { getConfiguredServer, loadConfig, getSyncPaths, type ConfiguredServer } from './config/config.js';
+import type { SyncSkillConfig } from './config/types.js';
 import { isNotFoundError } from './utils/utils.js';
 import { getDiffRows, getStatusRows, reconcileManifest } from './core/conflict.js';
 import {
@@ -33,6 +35,41 @@ export interface RefreshStoredManifestOptions {
   persist?: boolean;
   /** Spec 2026-12-02 §5.3: let an empty remote scan replace manifests that list remote skills. */
   acceptEmpty?: boolean;
+  /** #561: called when a server declares no remote agents and the remote has candidate skill dirs (never adopted). */
+  onAgentSuggestions?: (server: string, suggestions: AgentSuggestion[]) => void;
+}
+
+export interface AgentSuggestion {
+  name: string;
+  path: string;
+  command: string;
+}
+
+/** #561: the usual skill dirs, then the local agent targets under HOME, in remote-home (`~/…`) form. */
+const COMMON_AGENT_DIRS: Array<{ name: string; path: string }> = [
+  { name: 'claude', path: '~/.claude/skills' },
+  { name: 'codex', path: '~/.codex/skills' },
+  { name: 'agents', path: '~/.agents/skills' }
+];
+
+export function agentDirCandidates(config: SyncSkillConfig, home: string = homedir()): Array<{ name: string; path: string }> {
+  const candidates = [...COMMON_AGENT_DIRS];
+  for (const [name, path] of Object.entries(config.agents ?? {}).sort(([left], [right]) => left.localeCompare(right))) {
+    if (typeof path !== 'string') continue;
+    let remotePath: string | null = null;
+    if (path === '~' || path.startsWith('~/')) remotePath = path;
+    else if (isAbsolute(path)) {
+      const rel = relative(home, path);
+      if (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)) remotePath = `~/${rel.split('\\').join('/')}`;
+    }
+    if (remotePath === null || candidates.some((candidate) => candidate.path === remotePath)) continue;
+    candidates.push({ name, path: remotePath });
+  }
+  return candidates.filter((candidate) => /^[A-Za-z0-9_.-]+$/.test(candidate.name));
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 export async function listTrackedServers(homeDir: string): Promise<string[]> {
@@ -104,7 +141,8 @@ export async function refreshStoredManifests(
       if (persist) await saveServerManifest(homeDir, refreshedRemote);
 
       if (persist && options.server === server) {
-        await saveRefreshedReceiverBackup(homeDir, configuredServer, runtime, updatedAt);
+        const backup = await saveRefreshedReceiverBackup(homeDir, configuredServer, runtime, updatedAt, agentDirCandidates(config ?? await loadConfig(homeDir)));
+        if (backup.suggestions.length > 0) options.onAgentSuggestions?.(server, backup.suggestions);
       }
 
       manifests.push(refreshedRemote);
@@ -202,12 +240,22 @@ async function saveRefreshedReceiverBackup(
   homeDir: string,
   server: ConfiguredServer,
   runtime: ReturnType<typeof createTransportRuntime>,
-  updatedAt: string
-): Promise<void> {
+  updatedAt: string,
+  candidates: Array<{ name: string; path: string }>
+): Promise<{ suggestions: AgentSuggestion[] }> {
   const previous = await loadReceiverBackupIfExists(homeDir, server.name);
-  const scanned = await scanRemoteAgents(server, runtime, { deploy: false });
+  const scanned = await scanRemoteAgents(server, runtime, { deploy: false, candidates });
   const backup = mergeRefreshedReceiverBackup(previous, server, scanned, updatedAt);
   await saveReceiverBackup(homeDir, backup);
+  // Suggestions only while the server still links into no agent; they are printed, never merged into the backup.
+  if (Object.keys(backup.remote_agents).length > 0) return { suggestions: [] };
+  return {
+    suggestions: (scanned.suggested_agents ?? []).map(({ name, path }) => ({
+      name,
+      path,
+      command: `syncskill remote agent add ${server.name} ${name} ${shellSingleQuote(path)}`
+    }))
+  };
 }
 
 async function listConfiguredServers(homeDir: string): Promise<string[]> {

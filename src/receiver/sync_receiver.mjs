@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import process from 'node:process';
@@ -509,8 +509,26 @@ async function scanSkills() {
   );
 }
 
-async function scanAgents() {
+// #561: with no declared agents there is nothing to scan; name which candidate skill dirs (`--candidate name=path`,
+// from the controller) exist here, as suggestions only. Nothing is adopted.
+async function suggestAgents(args) {
+  const suggested = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] !== '--candidate' || typeof args[index + 1] !== 'string') continue;
+    const value = args[index + 1];
+    const separator = value.indexOf('=');
+    if (separator <= 0) continue;
+    const name = value.slice(0, separator);
+    const path = value.slice(separator + 1);
+    const info = await stat(resolve(path.replace(/^~(?=\/|$)/, homedir()))).catch(() => null);
+    if (info?.isDirectory()) suggested.push({ name, path });
+  }
+  return suggested;
+}
+
+async function scanAgents(args = []) {
   const config = await readJson(configFile, { remote_agents: {} });
+  const declared = Object.values(config.remote_agents ?? {}).some((path) => typeof path === 'string');
   const discoveredAgents = [];
   const attachedSkills = new Set();
 
@@ -558,7 +576,8 @@ async function scanAgents() {
 
   process.stdout.write(`${JSON.stringify({
     discovered_agents: discoveredAgents.sort((left, right) => left.name.localeCompare(right.name)),
-    remote_only_skills: remoteOnlySkills
+    remote_only_skills: remoteOnlySkills,
+    ...(declared ? {} : { suggested_agents: await suggestAgents(args) })
   })}\n`);
 }
 
@@ -765,7 +784,7 @@ async function main() {
   } else if (command === 'scan-skills') {
     await scanSkills();
   } else if (command === 'scan-agents') {
-    await scanAgents();
+    await scanAgents(process.argv.slice(3));
   } else if (command === 'probe-access') {
     await probeAccess();
   } else if (command === 'apply' || command === 'apply-preserving-skills') {

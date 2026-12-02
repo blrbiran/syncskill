@@ -362,7 +362,7 @@ Recommended flow:
 
 1. Run `syncskill remote list` to see configured remote targets
 2. Run `syncskill config show` or inspect `~/.syncskill/config.json` to review transport fields such as `host`, `user`, `port`, `identity_file`, and optional `remote_repo`
-3. Run `syncskill refresh --remote alpha` when you want reconciliation to rescan the remote skill tree and update `~/.syncskill/receivers/alpha.json`
+3. Run `syncskill refresh --remote alpha` when you want reconciliation to rescan the remote skill tree and update `~/.syncskill/receivers/alpha.json`. On a new server with no remote agents it prints a `syncskill remote agent add alpha <name> '<path>'` command for each usual skill directory it finds there; run the ones you want
 4. Run `syncskill remote show alpha` to inspect the resulting local receiver backup (`updated_at`, `remote_agents`, `links`)
 5. Use `syncskill remote` / `syncskill config remote` to edit skill → server intent in the matrix UI when needed; this updates `config.json` and the next `push` seeds missing per-server backup links for included skills.
 6. Run `syncskill pull alpha` when you want to materialize remote skill contents locally.

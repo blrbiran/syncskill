@@ -317,6 +317,7 @@ Remote lifecycle notes:
 
 - `config show` or direct inspection of `~/.syncskill/config.json` is the source of truth for configured transport fields such as `host`, optional `user`, optional `port`, optional `identity_file`, optional `remote_repo`, configured `remote_agents`, and optional per-server `skills.include`
 - `refresh --remote <server>` scans the configured `remote_agents` roots and updates `~/.syncskill/receivers/<server>.json` from the real remote skill directories
+- With no remote agents declared, `refresh --remote <server>` checks which of `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills` and the local `config.agents` paths under your home (as `~/...`) exist on the remote, and prints one `syncskill remote agent add <server> <name> '<path>'` per directory found; it adopts none of them
 - `remote show <name>` prints the local receiver backup for one remote (`version`, `server`, `updated_at`, `remote_agents`, `links`)
 - The remote matrix editor (`syncskill remote` / `syncskill config remote`) updates `config.json` intent first; when a receiver backup already exists, the next `push` seeds any missing `backup.links[skill]` entries for included skills without overriding explicit per-server backup state
 - If a configured remote agent root path does not exist, `refresh --remote` fails instead of treating the remote skill tree as empty

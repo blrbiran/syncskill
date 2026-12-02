@@ -8,6 +8,7 @@
 
 - **README 故障排查（#538）**：OpenSSH 10.x 每次连接打印的后量子密钥交换警告可在 `~/.ssh/config` 的对应 `Host` 下用 `WarnWeakCrypto no-pq-kex` 关掉（按本机 `man ssh_config`，OpenSSH_10.3p1 核对）；只是不再提示，连接本身不变。
 - **receiver 失败不再是 `E_UNEXPECTED`（#522 残留，用户可见）**：receiver 打印 usage 行并非 0 退出时报 `E_RECEIVER_UNSUPPORTED`（exit 8，提示用 `syncskill push <server>` 升级 receiver）；其余非 0 退出报新码 `E_RECEIVER_FAILED`（exit 8），message 带服务器名、子命令与 receiver 的错误行（从 Node 未捕获异常的输出里取 `Error: …` 那一行）。`refresh --remote` 用的 `scan-agents` 输出不是 JSON 时报 `E_RECEIVER_INVALID_OUTPUT`，不再是 `SyntaxError`。判据：`tests/integration/transport.test.ts`（#522 一组）、`tests/integration/cli-error-exit.test.ts`。
+- **新服务器链接不到任何 agent，提示指错方向（#561/#554，用户可见）**：`refresh <server> --remote` 过去在没有 `remote_agents` 的服务器上什么都发现不了（`scan-agents` 只扫已声明的 agent），而 push 的 `no-remote-agents` 警告和 README 让人去跑它。现在该警告先给 `syncskill remote agent add <server> <name> <path>`；`refresh --remote` 在服务器无 agent 时检查远端 `~/.claude/skills`、`~/.codex/skills`、`~/.agents/skills` 与本地 `config.agents` 中 home 下的路径，存在的逐个打印可直接复制的 `remote agent add` 命令（`--json` 为 `info` 事件的 `data.suggested_agents`），**不自动采纳**。判据：`tests/integration/remote-onboarding.test.ts`、`tests/integration/push-result-surfaces.test.ts`（warning 文本改写）。
 
 ---
 

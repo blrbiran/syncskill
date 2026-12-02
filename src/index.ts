@@ -3234,7 +3234,17 @@ export function createProgram(homeDir?: string): Command {
         local: Boolean(options.local),
         remote: Boolean(options.remote),
         server,
-        acceptEmpty: Boolean(options.acceptEmpty)
+        acceptEmpty: Boolean(options.acceptEmpty),
+        // #561: printed for the person to copy; refresh never adopts them.
+        onAgentSuggestions: (name, suggestions) => {
+          const message = `${name} declares no remote agents; these skill directories exist on it. To link skills into one, run:`;
+          if (hasJsonOutputEnabled(program)) {
+            getGlobalOutput().info(message, { server: name, suggested_agents: suggestions });
+            return;
+          }
+          console.log(message);
+          for (const suggestion of suggestions) console.log(`  ${suggestion.command}`);
+        }
       });
 
       if (showStatus) {

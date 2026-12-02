@@ -24,6 +24,8 @@ export interface RemoteAgentScanEntry {
 export interface RemoteAgentScanResult {
   discovered_agents: RemoteAgentScanEntry[];
   remote_only_skills: string[];
+  /** #561: with no declared remote agents, the candidate skill dirs that exist on the remote; suggestions only. */
+  suggested_agents?: Array<{ name: string; path: string }>;
 }
 
 export interface ReceiverConfigPayload {
@@ -362,22 +364,32 @@ export async function refreshRemoteManifestFromServer(
 export async function scanRemoteAgents(
   server: ConfiguredServer,
   runtime: TransportRuntime,
-  options: { deploy?: boolean } = {}
+  options: { deploy?: boolean; candidates?: Array<{ name: string; path: string }> } = {}
 ): Promise<RemoteAgentScanResult> {
   if (options.deploy !== false) {
     await deployReceiver(server, runtime);
   }
 
-  const parsed = await askReceiver(server, runtime, 'scan-agents') as {
+  // Single-quoted for the remote shell, so `~` reaches the receiver literally and it expands it to the remote home.
+  const candidateArgs = (options.candidates ?? []).flatMap(({ name, path }) => ['--candidate', `'${`${name}=${path}`.replaceAll("'", "'\\''")}'`]);
+  const parsed = await askReceiver(server, runtime, 'scan-agents', candidateArgs) as {
     discovered_agents?: unknown[];
     remote_only_skills?: unknown;
+    suggested_agents?: unknown;
   };
 
+  const suggested = Array.isArray(parsed.suggested_agents)
+    ? parsed.suggested_agents.flatMap((entry) => {
+        const record = entry as { name?: unknown; path?: unknown } | null;
+        return typeof record?.name === 'string' && typeof record.path === 'string' ? [{ name: record.name, path: record.path }] : [];
+      })
+    : [];
   return {
     discovered_agents: Array.isArray(parsed.discovered_agents)
       ? parsed.discovered_agents.flatMap(normalizeRemoteAgentScanEntry).sort((left, right) => left.name.localeCompare(right.name))
       : [],
-    remote_only_skills: normalizeStringArray(parsed.remote_only_skills)
+    remote_only_skills: normalizeStringArray(parsed.remote_only_skills),
+    ...(suggested.length > 0 ? { suggested_agents: suggested } : {})
   };
 }
 

@@ -157,7 +157,7 @@ syncskill remote add alpha --host alpha.example.com --node-bin '~/.nvm/versions/
 | `syncskill sync [server\|--all] [--timeout <seconds>] [--cross-server-policy <policy>] [--on-conflict <policy>] [--on-remote-deletion <policy>]` | Full sync (pull then push) |
 | `syncskill prune [server\|--all] [--apply] [--older-than <hours>]` | List (or with `--apply`, delete) staging trees an interrupted push left on the remote; defaults to a 24-hour dry run |
 
-A push to a server with no remote agents copies the skills but links them into no agent; it warns `no-remote-agents` (in text and in `--json` `data.warnings`). Run `syncskill refresh <server> --remote` to discover the remote agents, or declare one with `syncskill remote agent add <server> <name> <path>`.
+A push to a server with no remote agents copies the skills but links them into no agent; it warns `no-remote-agents` (in text and in `--json` `data.warnings`). Declare an agent with `syncskill remote agent add <server> <name> <path>`. On such a server, `syncskill refresh <server> --remote` checks which of `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills` (and the remote-home form of each local agent path in `config.agents`) exist there and prints a ready `remote agent add` command for each (`--json`: an `info` event with `data.suggested_agents`). It never adds them itself.
 
 What push and pull treat as "the local skill" and "the remote skill":
 

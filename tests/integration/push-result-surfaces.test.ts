@@ -19,7 +19,7 @@ import { createProgram } from '../../src/index.js';
  * `elsewhere` (included, never on this machine -> kept, warned) and `old-one` (not included -> orphan). `delta` is no
  * longer in the listing, so only the manifest knows it is a deletion.
  */
-const NO_AGENTS_DETAIL = 'lab declares no remote agents, so skills are copied but linked into no agent; run `syncskill refresh lab --remote` to discover them, or `syncskill remote agent add lab <name> <path>`';
+const NO_AGENTS_DETAIL = 'lab declares no remote agents, so skills are copied but linked into no agent; declare one with `syncskill remote agent add lab <name> <path>` (`syncskill refresh lab --remote` lists the usual skill directories that exist on the server)';
 const state = (hash: string): ManifestSkillState => ({ local_hash: hash, remote_hash: hash, recorded_hash: hash, direction: 'skip', status: 'in-sync' });
 
 async function fixture(tempDirs: string[]): Promise<string> {
