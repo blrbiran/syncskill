@@ -1,6 +1,6 @@
 // tests/integration/doctor-cli.test.ts
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -346,10 +346,10 @@ describe('syncskill doctor', () => {
       skills: { demo: { local_hash: null, remote_hash: 'abc', recorded_hash: null, direction: 'pull', status: 'remote-changed' } }
     }));
 
-    const runCli = async (args: string[]): Promise<{ stdout: string; stderr: string; code: number }> => {
+    const runCli = async (args: string[], extraEnv: Record<string, string> = {}): Promise<{ stdout: string; stderr: string; code: number }> => {
       try {
-        const result = await execFileAsync('node', [cliPath, ...args], {
-          env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir }
+        const result = await execFileAsync(process.execPath, [cliPath, ...args], {
+          env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir, ...extraEnv }
         });
         return { stdout: result.stdout, stderr: result.stderr, code: 0 };
       } catch (error: unknown) {
@@ -395,7 +395,16 @@ describe('syncskill doctor', () => {
     const include = await runCli(['--json', 'remote', 'include', 'list', 'lab']);
     expect(include.code).toBe(0);
     expect(JSON.parse(include.stdout.trim().split('\n').at(-1)!)).toMatchObject({ type: 'result', ok: true });
-   }, 60_000);
+    // remote check gets past the gate to its own (fake, unreachable) ssh: exit 5, not the config's exit 3.
+    const bin = join(testDir, 'bin');
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, 'ssh'), '#!/bin/sh\necho "ssh: connect to host lab.example.invalid port 22: Connection refused" >&2\nexit 255\n');
+    await chmod(join(bin, 'ssh'), 0o755);
+    const check = await runCli(['--json', 'remote', 'check', 'lab'], { PATH: `${bin}:/usr/bin:/bin` });
+    expect(check.code).toBe(5);
+    expect(check.stdout).toContain('"E_REMOTE_TRANSPORT"');
+    expect(check.stdout).not.toContain('E_CONFIG_UNHEALTHY');
+  }, 60_000);
 
   // #626 criterion 2 / #533 residual: the tester's ~/.claude/skills held links into deleted test sync dirs
   // (/tmp/ss-del.*). syncskill never made them, yet they stopped push/link with exit 3, and doctor showed neither the
@@ -433,7 +442,7 @@ describe('syncskill doctor', () => {
     const fix = await runDoctor(['--fix', '--yes']);
     expect(fix.code).toBe(0);
     expect(await readlink(join(agentDir, 'demo'))).toBe(leftover);
-   }, 30_000);
+  }, 30_000);
 
   it.each([
     [['link', 'set', 'demo', 'claude']],
