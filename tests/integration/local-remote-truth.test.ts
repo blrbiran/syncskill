@@ -498,6 +498,36 @@ else if (command !== 'apply-preserving-skills') throw new Error('Unsupported rec
     });
   });
 
+  it('refuses a lone destructive flag in a non-TTY before push starts (#630)', async () => {
+    const remote = await missingFixture();
+    const manifestPath = join(remote.syncDir, 'manifests', 'alpha.json');
+    const before = await readFile(manifestPath, 'utf8');
+
+    const run = runCli(remote, ['push', 'alpha', '--yes-destructive']);
+
+    expect({
+      status: run.status,
+      remoteCalls: await readCalls(remote),
+      localManifest: await readFile(manifestPath, 'utf8'),
+      remoteSkills: await remoteSkillNames(remote),
+      stderr: run.stderr
+    }).toEqual({ status: 2, remoteCalls: [], localManifest: before, remoteSkills: ['gone', 'keep'], stderr: expect.stringContaining('--yes') });
+    expect(run.stderr).toContain('--yes-destructive');
+  });
+
+  it('push cleanup still requires both unattended confirmations (#630)', async () => {
+    const remote = await missingFixture();
+
+    for (const flags of [[], ['-y']]) {
+      const run = runCli(remote, ['--json', 'push', 'alpha', ...flags]);
+      expect([run.status, deletedOf(run), await remoteSkillNames(remote)]).toEqual([0, [], ['gone', 'keep']]);
+      expect(warningsOf(run, 'destructive-not-confirmed')).toEqual([expect.stringContaining('gone')]);
+    }
+    const preview = runCli(remote, ['--json', 'push', 'alpha', '-y', '--yes-destructive', '--dry-run']);
+    const applied = runCli(remote, ['--json', 'push', 'alpha', '-y', '--yes-destructive']);
+    expect([preview.status, deletedOf(preview), applied.status, deletedOf(applied), await remoteSkillNames(remote)]).toEqual([0, ['gone'], 0, ['gone'], ['keep']]);
+  });
+
   it('no-refresh marks rows unrefreshed', async () => {
     const remote = await missingFixture();
 

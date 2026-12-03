@@ -425,6 +425,8 @@ Remote sync options:
 
 Use `--timeout` when a remote server is slow to respond or you want the command to fail faster than the system SSH defaults. Use `--on-remote-deletion` when you need to choose how remote deletions affect local skills.
 
+For unattended remote cleanup during `push` or `sync`, pass both `-y` (or `--yes`) and `--yes-destructive`. For example, use `syncskill push alpha -y --yes-destructive` after reviewing the deletion candidates with `--dry-run`. Without a terminal, a lone `--yes-destructive` is refused before any sync work. When an ordinary JSON push keeps eligible deletions because cleanup was unconfirmed, `summary.data.warnings` includes `destructive-not-confirmed` with the server and affected skills.
+
 A `--dry-run` preview only reads: it refreshes local manifest state in memory and writes nothing under `~/.syncskill`, so two previews in a row give the same answer. Its plan lists planned pushes, one deletion set (local deletions and remote skills no longer in local config) and every warning as `warning: <code>: <detail>`; `--json` reports the same plan, with the warnings in `summary.data.warnings`.
 
 Local pre-pull backups for `pull` / `sync` are controlled by `config.pull_backup` and `SYNCSKILL_PULL_BACKUP`; `--no-pull-backup` is no longer a public CLI flag.

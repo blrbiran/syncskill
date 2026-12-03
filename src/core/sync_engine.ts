@@ -164,7 +164,8 @@ export interface PushWarning {
     | 'source-ignored-kept'
     | 'pull-source-backed'
     | 'local-skill-vanished'
-    | 'remote-unverifiable';
+    | 'remote-unverifiable'
+    | 'destructive-not-confirmed';
   detail: string;
 }
 
@@ -774,7 +775,14 @@ async function pushToServer(
         deletedSkills = [...orphanSkills];
         if (options.json !== true) console.log(`  Removed ${orphanSkills.length} remote skill(s)`);
       } else {
-        if (options.json !== true) console.log(cleanupSkippedMessage(updated.previousManifest, serverName, orphanSkills));
+        if (options.json === true) {
+          includeWarnings.push({
+            code: 'destructive-not-confirmed',
+            detail: `Kept ${orphanSkills.join(', ')} on ${serverName}; unattended remote cleanup requires -y and --yes-destructive`
+          });
+        } else {
+          console.log(cleanupSkippedMessage(updated.previousManifest, serverName, orphanSkills));
+        }
       }
     }
 

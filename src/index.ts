@@ -1625,6 +1625,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         return failWithOutputError('E_USAGE_GLOBAL_FLAG', '--quiet is not supported', 'Use --json for machine output, or redirect stdout');
       }
 
+      const commandOptions = actionCommand.opts<{ dryRun?: boolean; yes?: boolean }>();
+      if ((commandName === 'push' || commandName === 'sync') && !commandOptions.dryRun && !commandOptions.yes
+        && isYesDestructiveEnabled(program) && (mergedConfig.json || mergedConfig.noInteractive || !process.stdout.isTTY || !process.stdin.isTTY)) {
+        return failWithOutputError(
+          'E_USAGE',
+          `${commandName}: --yes-destructive requires -y/--yes for unattended remote cleanup`,
+          'Pass -y and --yes-destructive together, or use a terminal to confirm cleanup interactively'
+        );
+      }
+
       const linkTargetChange = (commandName === 'link set' || commandName === 'link add')
         && actionCommand.opts<{ dryRun?: boolean }>().dryRun !== true;
       if (linkTargetChange) {
@@ -3689,7 +3699,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
   program
     .command('push [server]')
-    .description('Push local skill changes to one server or all configured servers')
+    .description('Push local skill changes to one server or all configured servers. Unattended remote cleanup requires -y and --yes-destructive')
     .option('--all', 'Push to all configured servers')
     .option('--dry-run', 'Preview changes without pushing')
     .option('--remote', 'With --dry-run: read the remote disk once (read-only) instead of the cached remote state')
@@ -3709,7 +3719,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           return failWithOutputError(
             'E_USAGE_ON_LOCAL_DELETION',
             '--on-local-deletion is not supported on push',
-            'Remote cleanup after a local deletion is confirmed by --yes-destructive (or an interactive prompt); the pull direction uses pull --on-remote-deletion'
+            'Unattended remote cleanup after a local deletion requires -y and --yes-destructive; the pull direction uses pull --on-remote-deletion'
           );
         }
         const noInteractive = isNoInteractive(program);
@@ -3870,7 +3880,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           return failWithOutputError(
             'E_USAGE_ON_LOCAL_DELETION',
             '--on-local-deletion is not supported on sync',
-            'Remote cleanup after a local deletion is confirmed by --yes-destructive (or an interactive prompt); the pull direction uses --on-remote-deletion'
+            'Unattended remote cleanup after a local deletion requires -y and --yes-destructive; the pull direction uses --on-remote-deletion'
           );
         }
         const noInteractive = isNoInteractive(program);
