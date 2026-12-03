@@ -46,6 +46,7 @@ describe('sync CLI', () => {
       calls,
       async exec(file: string, args: string[], execOptions: { stdin?: string } = {}) {
         calls.push({ file, args, stdin: execOptions.stdin });
+        if (file === 'ssh' && args.includes('apply-links-only')) return { stdout: '{"links_applied":true}', stderr: '' };
         // Spec 2026-12-02 §5.3: push reads the remote through `scan-skills`; this remote's disk holds what its manifest says.
         if (file === 'ssh' && (args.at(-1) === 'manifest' || args.at(-1) === 'scan-skills')) {
           const manifest = JSON.stringify({
