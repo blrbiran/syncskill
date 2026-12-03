@@ -49,6 +49,7 @@
 
 ## Do-Not-Repeat
 
+- **[2026-12-04, session `c151418a`, base `5aa0c43`]** Run the SyncSkill test gate with a short private `TMPDIR` under `/tmp`. A temp root inside the checkout triggers the protected-home fixture guard and parent Git discovery, and a long path can exceed the `tsx` socket limit.
 - **[2026-05-06]** 绝对不能执行 `rm -rf ~/` 或任何针对 home 目录的递归删除。任何破坏性操作都必须先询问用户、列出影响范围、等待明确同意。
 - **[2026-05-07]** `.wolf/memory.md` 和 `.wolf/buglog.json` 是本地记录文件，不要提交到 git。
 - **[2026-05-18]** 涉及用户配置路径的文件系统操作前，必须先展开 `~`；Node.js 会把它当普通目录名而不是 home shortcut。
