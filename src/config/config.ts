@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -169,6 +170,25 @@ export function validateConfig(value: unknown): SyncSkillConfig {
   };
 }
 
+/**
+ * #489: config.json as each loaded config object found it, and as this process last wrote it. saveConfig refuses when
+ * the file changed in between and the change is not this process's own write: another command (Orca runs several in
+ * parallel) saved after this one read, and writing now would silently drop that command's change.
+ */
+const loadedConfigText = new WeakMap<SyncSkillConfig, string | null>();
+const ownConfigWrites = new Map<string, string>();
+
+async function readConfigText(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (error) {
+    if (isNotFoundError(error)) return null;
+    throw error;
+  }
+}
+
+const fingerprint = (text: string | null): string | null => text === null ? null : createHash('sha256').update(text).digest('hex');
+
 export async function loadConfig(homeDir = homedir()): Promise<SyncSkillConfig> {
   const { syncDir } = getSyncPaths(homeDir);
   const jsonPath = join(syncDir, 'config.json');
@@ -176,7 +196,9 @@ export async function loadConfig(homeDir = homedir()): Promise<SyncSkillConfig> 
 
   try {
     const raw = await readFile(jsonPath, 'utf8');
-    return validateConfig(JSON.parse(raw));
+    const config = validateConfig(JSON.parse(raw));
+    loadedConfigText.set(config, fingerprint(raw));
+    return config;
   } catch (jsonError) {
     // A config that parses as neither JSON nor (fallback) YAML must not be reported as missing:
     // `init` would overwrite the corrupt file and its recoverable `.bak`.
@@ -193,7 +215,9 @@ export async function loadConfig(homeDir = homedir()): Promise<SyncSkillConfig> 
 
   try {
     const raw = await readFile(yamlPath, 'utf8');
-    return validateConfig(YAML.parse(raw));
+    const config = validateConfig(YAML.parse(raw));
+    loadedConfigText.set(config, null);
+    return config;
   } catch (yamlError) {
     if (isNotFoundError(yamlError)) {
       throw new Error('Config not found. Run `syncskill init` first.');
@@ -209,7 +233,16 @@ export async function saveConfig(config: SyncSkillConfig, homeDir = homedir()): 
   const yamlPath = join(syncDir, 'config.yaml');
 
   await mkdir(syncDir, { recursive: true });
-  await writeJsonAtomic(jsonPath, JSON.stringify(config, null, 2) + '\n');
+  const text = JSON.stringify(config, null, 2) + '\n';
+  await writeJsonAtomic(jsonPath, text, async () => {
+    if (!loadedConfigText.has(config)) return;
+    const current = fingerprint(await readConfigText(jsonPath));
+    if (current !== loadedConfigText.get(config) && current !== ownConfigWrites.get(jsonPath)) {
+      throw new Error(`E_CONFIG_CHANGED: ${jsonPath} changed after this command read it (another syncskill command saved it); nothing was written. Run this command again.`);
+    }
+  });
+  loadedConfigText.set(config, fingerprint(text));
+  ownConfigWrites.set(jsonPath, fingerprint(text)!);
 
   try {
     await rm(yamlPath);

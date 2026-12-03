@@ -412,6 +412,42 @@ describe('config persistence', () => {
       fsHarness.failCloseAndCleanup = true;
       await expect(saveConfig(createDefaultConfig(homeDir, {}), homeDir)).rejects.toBe(error);
     });
+
+    // #489 criterion 2: atomic writes keep the file whole but not both writers' changes. Two commands that each load,
+    // edit and save would leave only the second one's edit and both exit 0; the second must refuse instead.
+    it('refuses with E_CONFIG_CHANGED when another writer saved after this config was loaded, and writes nothing', async () => {
+      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-config-'));
+      tempDirs.push(homeDir);
+      const { configFile } = getSyncPaths(homeDir);
+      await saveConfig(createDefaultConfig(homeDir, {}), homeDir);
+      const mine = await loadConfig(homeDir);
+      // Another process (not this module's saveConfig) adds its link.
+      await writeFile(configFile, `${JSON.stringify({ ...mine, links: { theirs: ['claude'] } }, null, 2)}\n`);
+      const theirs = await readFile(configFile, 'utf8');
+
+      mine.links = { mine: ['claude'] };
+      await expect(saveConfig(mine, homeDir)).rejects.toThrow(/^E_CONFIG_CHANGED: .*config\.json changed after this command read it.*Run this command again/);
+
+      expect(await readFile(configFile, 'utf8')).toBe(theirs);
+      expect((await readdir(getSyncPaths(homeDir).syncDir)).filter((name) => name.includes('.tmp-'))).toEqual([]);
+    });
+
+    it('lets one command save the same loaded config twice, and an older in-process copy after a newer one', async () => {
+      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-config-'));
+      tempDirs.push(homeDir);
+      await saveConfig(createDefaultConfig(homeDir, {}), homeDir);
+      const outer = await loadConfig(homeDir);
+      const inner = await loadConfig(homeDir);
+
+      inner.links = { a: ['claude'] };
+      await saveConfig(inner, homeDir);
+      inner.links = { a: ['claude'], b: ['claude'] };
+      await saveConfig(inner, homeDir);
+      outer.links = { c: ['claude'] };
+      await saveConfig(outer, homeDir);
+
+      expect((await loadConfig(homeDir)).links).toEqual({ c: ['claude'] });
+    });
   });
 });
 

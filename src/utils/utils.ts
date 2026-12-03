@@ -23,7 +23,7 @@ export function isNotFoundError(error: unknown): boolean {
  * temp file, are fsync'd, and only then rename(2) into place. The previous file is kept as `.bak`
  * so a corrupt current file still has a known-good copy to restore.
  */
-export async function writeJsonAtomic(path: string, text: string): Promise<void> {
+export async function writeJsonAtomic(path: string, text: string, beforeRename?: () => Promise<void>): Promise<void> {
   const temporary = `${path}.tmp-${randomUUID()}`;
   const handle = await open(temporary, 'wx', 0o600);
 
@@ -45,6 +45,7 @@ export async function writeJsonAtomic(path: string, text: string): Promise<void>
       }
     }
 
+    await beforeRename?.();
     await rename(temporary, path);
   } catch (error) {
     await unlink(temporary).catch(() => {});
