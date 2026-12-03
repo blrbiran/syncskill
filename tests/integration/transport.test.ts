@@ -275,7 +275,7 @@ describe('transport', () => {
       remote_agents: {}
     };
 
-    await expect(deployReceiver(server, runtime)).rejects.toThrow('cannot write');
+    await expect(deployReceiver(server, runtime, null)).rejects.toThrow('cannot write');
   });
 
   it('fetchRemoteManifest reads manifest JSON through the receiver command', async () => {

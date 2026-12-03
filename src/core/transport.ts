@@ -353,7 +353,7 @@ export async function refreshRemoteManifestFromServer(
   updatedAt: string,
   options: { acceptEmpty?: boolean } = {}
 ): Promise<ServerManifest> {
-  await deployReceiver(server, runtime);
+  await deployReceiver(server, runtime, null);
   const scan = await scanRemoteSkills(server, runtime);
   if (options.acceptEmpty !== true) assertScanNotEmpty(server, scan, localManifest);
   const corrected = rebuildRemoteManifestFromHashes(localManifest, scan.remoteHashes, scan.unreadable, updatedAt);
@@ -367,7 +367,7 @@ export async function scanRemoteAgents(
   options: { deploy?: boolean; candidates?: Array<{ name: string; path: string }> } = {}
 ): Promise<RemoteAgentScanResult> {
   if (options.deploy !== false) {
-    await deployReceiver(server, runtime);
+    await deployReceiver(server, runtime, null);
   }
 
   // Single-quoted for the remote shell, so `~` reaches the receiver literally and it expands it to the remote home.
@@ -541,7 +541,7 @@ export async function probeServerAccess(
   }
 
   try {
-    await deployReceiver(server, runtime);
+    await deployReceiver(server, runtime, null);
   } catch (error) {
     return [
       { check: 'transport', ok: true, detail: 'ssh ok' },
@@ -609,13 +609,14 @@ export async function receiverNeedsUpdate(server: ConfiguredServer, runtime: Tra
 
 /**
  * Installs this CLI's receiver when the remote one differs, then writes `receiverConfig` to receiver_config.json.
- * #522: `null` keeps the remote receiver_config.json as it is (`remote upgrade`); the default would replace its links.
- * Returns whether the receiver was replaced.
+ * `null` keeps the remote receiver_config.json as it is. No default: a bare `{ remote_agents }` replaced the per-skill
+ * `links` a push wrote (#522, #554), so only a caller about to apply links passes a config. Read-only commands never
+ * call this (they write nothing on the remote). Returns whether the receiver was replaced.
  */
 export async function deployReceiver(
   server: ConfiguredServer,
   runtime: TransportRuntime,
-  receiverConfig: ReceiverConfigPayload | null = { remote_agents: server.remote_agents }
+  receiverConfig: ReceiverConfigPayload | null
 ): Promise<boolean> {
   // Issue 422: a non-default `remote_repo` may not exist yet. Create it (and `skills/`) before
   // bootstrap, otherwise bootstrap only provisions `~/.syncskill` and the receiver write dies

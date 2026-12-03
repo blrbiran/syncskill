@@ -1148,7 +1148,7 @@ async function previewRemoteState(
 ): Promise<{ scan?: { remoteHashes: Record<string, string>; unreadable: string[] }; fallback?: { code: string; reason: string } }> {
   try {
     if (await receiverNeedsUpdate(server, runtime, { throwOnTransport: true })) {
-      return { fallback: { code: 'E_RECEIVER_UNSUPPORTED', reason: `the receiver on ${server.name} is missing or older than this CLI; a real run installs it first` } };
+      return { fallback: { code: 'E_RECEIVER_UNSUPPORTED', reason: `the receiver on ${server.name} is missing or older than this CLI; run \`syncskill remote upgrade ${server.name}\` to install it (a preview writes nothing on the remote)` } };
     }
     const scan = await scanRemoteSkills(server, runtime);
     assertRemoteManifestCurrent(server, scan.manifestVersion);
@@ -1164,7 +1164,7 @@ async function previewRemoteState(
 
 /** Spec 2026-12-02 §5.3: one `scan-skills` per command, after the receiver redeploy; both guards run before any write. */
 async function fetchRemoteState(server: ConfiguredServer, runtime: TransportRuntime, localManifest: ServerManifest): Promise<{ remoteHashes: Record<string, string>; unreadable: string[] }> {
-  await deployReceiver(server, runtime);
+  await deployReceiver(server, runtime, null);
   const scan = await scanRemoteSkills(server, runtime);
   assertRemoteManifestCurrent(server, scan.manifestVersion);
   assertScanNotEmpty(server, scan, localManifest);

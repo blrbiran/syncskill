@@ -94,9 +94,9 @@ describe('transport failures in the real execFile error shape (#456)', () => {
   it('deployReceiver files a DNS failure under E_REMOTE_TRANSPORT and a refused mkdir under E_REMOTE_ROOT', async () => {
     process.env.FAKE_SSH_MKDIR = 'dns';
     // mutation: classify by message text only -> the DNS failure is reported as an unwritable root (exit 1), red
-    await expect(deployReceiver(server, createTransportRuntime())).rejects.toThrow(/^E_REMOTE_TRANSPORT:/);
+    await expect(deployReceiver(server, createTransportRuntime(), null)).rejects.toThrow(/^E_REMOTE_TRANSPORT:/);
     process.env.FAKE_SSH_MKDIR = 'denied';
-    await expect(deployReceiver(server, createTransportRuntime())).rejects.toThrow(/^E_REMOTE_ROOT:/);
+    await expect(deployReceiver(server, createTransportRuntime(), null)).rejects.toThrow(/^E_REMOTE_ROOT:/);
   });
 
   describe('push transport failures through the real CLI (#482)', () => {

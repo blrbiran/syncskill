@@ -56,7 +56,7 @@ describe('server transport configuration', () => {
     const runtime = createRuntime();
     const server = { name: 'alpha', host: 'alpha.example.com', remote_repo: '/srv/syncskill', remote_agents: {} };
 
-    await deployReceiver(server, runtime);
+    await deployReceiver(server, runtime, { remote_agents: {} });
     await listRemoteSkills(server, runtime);
     await scanRemoteAgents(server, runtime);
 
@@ -125,7 +125,7 @@ printf 'v22.0.0\\n'
       host: 'alpha.example.com',
       node_bin: nodeBin,
       remote_agents: {}
-    }, runtime);
+    }, runtime, null);
 
     const bootstrapCall = runtime.calls.find((call) => call.file === 'ssh' && call.args.includes('-s'));
     expect(bootstrapCall?.args.slice(bootstrapCall.args.indexOf('alpha.example.com') + 1).join(' ')).toBe(
@@ -292,7 +292,7 @@ printf '{"discovered_agents":[],"remote_only_skills":["ran-configured-node"]}'
     };
 
     await expect(
-      deployReceiver({ name: 'alpha', host: 'alpha.example.com', remote_repo: '/srv/My Skills', remote_agents: {} }, runtime)
+      deployReceiver({ name: 'alpha', host: 'alpha.example.com', remote_repo: '/srv/My Skills', remote_agents: {} }, runtime, null)
     ).rejects.toThrow('E_REMOTE_ROOT: cannot create /srv/My Skills on alpha');
   });
 
@@ -304,7 +304,7 @@ printf '{"discovered_agents":[],"remote_only_skills":["ran-configured-node"]}'
     };
 
     await expect(
-      deployReceiver({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, runtime)
+      deployReceiver({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, runtime, null)
     ).rejects.toThrow('E_REMOTE_TRANSPORT: cannot reach alpha');
   });
 
