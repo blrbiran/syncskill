@@ -34,6 +34,7 @@ describe('stale checkout handling', () => {
       await ctx.exec('git', ['-C', checkoutDir, '-c', 'user.name=Stale', '-c', 'user.email=stale@test.local', 'commit', '-m', 'Stale commit']);
       // ctx.exec always runs in the home dir (a `cwd` option was silently ignored), so the checkout is addressed with -C.
       // Without this premise the case only repeats the non-git-dir case below.
+      await ctx.assertFileExists('.syncskill/.sources/correct-repo/checkout/.git');
       const staleRemote = await ctx.exec('git', ['-C', checkoutDir, 'remote', 'get-url', 'origin']);
       expect(staleRemote.stdout.trim()).toBe('https://wrong.example.com/other.git');
 
