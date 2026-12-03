@@ -268,6 +268,50 @@ describe('local and remote truth', { timeout: 30_000 }, () => {
     await writeFile(join(remote.remoteRoot, 'manifest.json'), `${JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-01-01T00:00:00.000Z', skills }, null, 2)}\n`, 'utf8');
   }
 
+  it.each(['delete', 'keep-local'] as const)('pull previews the same remote candidates in text and JSON (%s)', async (policy) => {
+    const remote = await fixture();
+    await writeConfig(remote);
+    const skills = join(remote.syncDir, 'skills');
+    const disk = join(remote.remoteRoot, 'skills');
+    const modified = await writeSkill(join(skills, 'modified'), '# before\n');
+    const deleted = await writeSkill(join(skills, 'deleted'), '# keep until approved\n');
+    const baseline = { modified: row(modified), deleted: row(deleted) };
+    await writeSkill(join(disk, 'modified'), '# after\n');
+    await writeSkill(join(disk, 'added'), '# new\n');
+    await writeLocalManifest(remote, baseline);
+    await writeRemoteManifest(remote, baseline);
+    // Check the actual deployed receiver bytes on both macOS and Linux test hosts.
+    await writeFile(join(remote.bin, 'md5sum'), `#!${process.execPath}\nconst {createHash} = require('node:crypto');\nconst {readFileSync} = require('node:fs');\nconsole.log(createHash('md5').update(readFileSync(process.argv[2])).digest('hex'));\n`, { mode: 0o755 });
+    expect(runCli(remote, ['remote', 'upgrade', 'alpha']).status).toBe(0);
+    const args = ['pull', 'alpha', '--dry-run', '--remote', '--on-remote-deletion', policy];
+    const manifestFile = join(remote.syncDir, 'manifests', 'alpha.json');
+    const before = await readFile(manifestFile, 'utf8');
+    const text = runCli(remote, args);
+    const json = runCli(remote, ['--json', ...args]);
+
+    expect(text.status, text.stderr).toBe(0);
+    expect(text.stdout).toContain(`Summary: 3 skill(s), 1 added, 1 modified, 1 ${policy === 'delete' ? 'deleted' : 'kept local'}`);
+    expect(text.stdout).not.toContain('in-sync');
+    expect(json.status, json.stderr).toBe(0);
+    expect(json.events.at(-1)?.summary).toMatchObject({
+      dry_run: true, pulled: 2, added: 1, modified: 1,
+      deleted: Number(policy === 'delete'), kept_local: Number(policy === 'keep-local'),
+      data: {
+        remote_state: { source: 'remote' },
+        changes: [
+          { op: 'pull', skill: 'added', server: 'alpha' },
+          { op: 'pull', skill: 'modified', server: 'alpha' },
+          ...(policy === 'delete' ? [{ op: 'delete', skill: 'deleted', server: 'alpha' }] : [])
+        ],
+        backups: []
+      }
+    });
+    expect(await readFile(manifestFile, 'utf8')).toBe(before);
+    expect(await readdir(skills)).toEqual(['deleted', 'modified']);
+    expect(await readFile(join(skills, 'modified', 'SKILL.md'), 'utf8')).toBe('# before\n');
+    expect(await readFile(join(skills, 'deleted', 'SKILL.md'), 'utf8')).toBe('# keep until approved\n');
+  });
+
   /** §8 shape: `names` live only in a local source repo, are recorded with that content, and are on the remote. */
   async function sourceBackedFixture(names: string[]): Promise<{ remote: LocalRemote; repo: string; hashes: Record<string, string> }> {
     const remote = await fixture();

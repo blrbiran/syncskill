@@ -183,6 +183,7 @@ export interface PullBackupRecord {
 
 export interface PullResult {
   server: string;
+  preview?: { pulled: string[]; deleted: string[]; added: number; modified: number; keptLocal: number };
   pulled_skills: string[];
   deleted_skills?: string[];
   skipped_skills: string[];
@@ -868,30 +869,24 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
 
 
   if (options.dryRun) {
+    const isNew = (skill: string) => Boolean(manifest.skills[skill].remote_hash && !manifest.skills[skill].local_hash);
+    const added = pulledContentSkills.filter(isNew).length;
+    const preview = {
+      pulled: pulledContentSkills,
+      deleted: deletedSkillsForExecution,
+      added,
+      modified: pulledContentSkills.length - added,
+      keptLocal: keptLocalDeletionSkills.length
+    };
     if (options.json !== true) {
       console.log(`\n[dry-run] pull from ${serverName}:\n`);
       if (updated.remoteState) console.log(formatRemoteStateNote(serverName, updated.remoteState));
 
-      let totalAdded = 0;
-      let totalModified = 0;
-      let totalDeleted = 0;
-
-      for (const skill of pulledContentSkills) {
-        const state = manifest.skills[skill];
-        const isNew = state.remote_hash && !state.local_hash;
-
-        if (isNew) {
-          console.log(`  + ${skill} (new)`);
-          totalAdded++;
-        } else {
-          console.log(`  ~ ${skill} (modified)`);
-          totalModified++;
-        }
+      for (const skill of preview.pulled) {
+        console.log(isNew(skill) ? `  + ${skill} (new)` : `  ~ ${skill} (modified)`);
       }
-
-      for (const skill of deletedSkillsForExecution) {
+      for (const skill of preview.deleted) {
         console.log(`  - ${skill} (deleted)`);
-        totalDeleted++;
       }
 
       for (const skill of keptLocalDeletionSkills) {
@@ -911,10 +906,10 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
         console.log('  (no changes)');
       } else {
         const parts: string[] = [];
-        if (totalAdded > 0) parts.push(`${totalAdded} added`);
-        if (totalModified > 0) parts.push(`${totalModified} modified`);
-        if (totalDeleted > 0) parts.push(`${totalDeleted} deleted`);
-        if (keptLocalDeletionSkills.length > 0) parts.push(`${keptLocalDeletionSkills.length} kept local`);
+        if (preview.added > 0) parts.push(`${preview.added} added`);
+        if (preview.modified > 0) parts.push(`${preview.modified} modified`);
+        if (preview.deleted.length > 0) parts.push(`${preview.deleted.length} deleted`);
+        if (preview.keptLocal > 0) parts.push(`${preview.keptLocal} kept local`);
         if (reportedConflicts.length > 0) parts.push(`${reportedConflicts.length} conflict(s)`);
 
         const skillCount =
@@ -925,6 +920,7 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
 
     return {
       server: serverName,
+      preview,
       pulled_skills: [],
       deleted_skills: [],
       skipped_skills: uniqueSorted([

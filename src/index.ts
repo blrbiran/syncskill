@@ -789,9 +789,9 @@ function summarizePushResults(results: PushResult[]): Record<string, unknown> {
   };
 }
 
-function summarizePullResults(results: PullResult[]): Record<string, unknown> {
-  const pulled = results.flatMap((result) => result.pulled_skills.map((skill) => ({ skill, server: result.server })));
-  const deleted = results.flatMap((result) => (result.deleted_skills ?? []).map((skill) => ({ skill, server: result.server })));
+function summarizePullResults(results: PullResult[], dryRun?: boolean): Record<string, unknown> {
+  const pulled = results.flatMap((result) => (result.preview?.pulled ?? result.pulled_skills).map((skill) => ({ skill, server: result.server })));
+  const deleted = results.flatMap((result) => (result.preview?.deleted ?? result.deleted_skills ?? []).map((skill) => ({ skill, server: result.server })));
   const skipped = results.flatMap((result) => result.skipped_skills.map((skill) => ({ skill, server: result.server })));
   const conflicts = results.flatMap((result) => result.conflicted_skills.map((skill) => ({ skill, server: result.server })));
   const backups = results.flatMap((result) => result.backups ?? []);
@@ -800,7 +800,7 @@ function summarizePullResults(results: PullResult[]): Record<string, unknown> {
     server: result.server,
     ok: true,
     pushed: 0,
-    pulled: result.pulled_skills.length,
+    pulled: (result.preview?.pulled ?? result.pulled_skills).length,
     skipped: result.skipped_skills.length,
     conflicts: result.conflicted_skills.length
   }));
@@ -808,6 +808,13 @@ function summarizePullResults(results: PullResult[]): Record<string, unknown> {
   return {
     pushed: 0,
     pulled: pulled.length,
+    ...(dryRun ? {
+      dry_run: true,
+      added: results.reduce((count, result) => count + (result.preview?.added ?? 0), 0),
+      modified: results.reduce((count, result) => count + (result.preview?.modified ?? 0), 0),
+      deleted: deleted.length,
+      kept_local: results.reduce((count, result) => count + (result.preview?.keptLocal ?? 0), 0)
+    } : {}),
     skipped: skipped.length,
     conflicts: conflicts.length,
     warnings: warnings.length,
@@ -3823,7 +3830,7 @@ export function createProgram(homeDir?: string): Command {
           }
         }
 
-        getGlobalOutput().result(true, summarizePullResults(results));
+        getGlobalOutput().result(true, summarizePullResults(results, options.dryRun));
         exitForRemoteFallback(results.map((result) => result.remote_state));
 
         if (shouldExitDirtySkip(results, {
