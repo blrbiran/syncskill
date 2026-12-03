@@ -228,6 +228,7 @@ npm run build
 npm test
 ```
 
+`npm test` first typechecks `src/` and `tests/` (`npm run typecheck`, `tsconfig.json`); a type error fails the run.
 The integration tests run the compiled CLI (`dist/index.js`). Every `vitest run` (`npm test` or `npx vitest run …`)
 first rebuilds `dist/` when it was not built from the current `src/`, `skills/` and build config
 (`tests/setup/build-dist.ts`, stamp `dist/.build-inputs.json`), so a test never checks a stale build; a failing build

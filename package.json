@@ -13,7 +13,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && shx cp -r skills dist/ && shx rm -rf dist/receiver && shx cp -r src/receiver dist/receiver",
     "dev": "tsx src/index.ts",
-    "test": "vitest run tests/unit tests/integration",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run typecheck && vitest run tests/unit tests/integration",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "test:e2e": "vitest run tests/end2end/cases --exclude '**/network/**'",

@@ -22,7 +22,10 @@ describe('package metadata', () => {
     expect(packageJson.private).not.toBe(true);
     expect(packageJson.description).toBe('Multi-device AI Agent Skill sync tool');
     expect(packageJson.bin?.syncskill).toBe('dist/index.js');
-    expect(packageJson.scripts?.test).toBe('vitest run tests/unit tests/integration');
+    // The build config only checks src/, so a test fixture of a shape production can never hand over (a config missing
+    // a required field, an option the callee silently drops) compiled away unseen; npm test typechecks tests/ first.
+    expect(packageJson.scripts?.typecheck).toBe('tsc -p tsconfig.json --noEmit');
+    expect(packageJson.scripts?.test).toBe('npm run typecheck && vitest run tests/unit tests/integration');
     expect(packageJson.scripts?.['test:unit']).toBe('vitest run tests/unit');
     expect(packageJson.scripts?.['test:integration']).toBe('vitest run tests/integration');
     expect(packageJson.scripts?.['test:e2e']).toBe("vitest run tests/end2end/cases --exclude '**/network/**'");

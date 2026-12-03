@@ -12,7 +12,7 @@ describe('test tier layout', () => {
       scripts: Record<string, string>;
     };
 
-    expect(packageJson.scripts.test).toBe('vitest run tests/unit tests/integration');
+    expect(packageJson.scripts.test).toBe('npm run typecheck && vitest run tests/unit tests/integration');
     expect(packageJson.scripts['test:unit']).toBe('vitest run tests/unit');
     expect(packageJson.scripts['test:integration']).toBe('vitest run tests/integration');
     expect(packageJson.scripts['test:e2e']).toBe("vitest run tests/end2end/cases --exclude '**/network/**'");
