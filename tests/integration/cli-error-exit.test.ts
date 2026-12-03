@@ -2,7 +2,7 @@
 // stack, the process exited 1, and under --json stdout was empty. Every one of these now ends in the failure output:
 // one error event and a `result ok:false` line under --json, the exit code from the table, and no stack.
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,6 +138,65 @@ exit 0
     expect(error.message).toContain(detail);
     expect(error.message).toContain('lab');
     noStack(result.stderr);
+  });
+
+  // #522: one old or unreachable server used to abort `prune --all`; the servers after it were never asked.
+  it('prune --all asks every server, reports the one that failed, and exits non-zero at the end', async () => {
+    const env = await syncDir();
+    await writeFile(join(env.dir, 'config.json'), `${JSON.stringify({
+      version: 1, conflict_resolution: 'manual', agents: {}, links: {},
+      servers: {
+        'a-old': { host: 'old.example.invalid', remote_agents: {} },
+        'b-new': { host: 'new.example.invalid', remote_agents: {} }
+      },
+      sources: {}
+    }, null, 2)}\n`, 'utf8');
+    await writeFile(join(env.bin, 'ssh'), `#!/bin/sh
+case "$*" in
+  *old.example.invalid*) printf 'Unsupported receiver command: prune-staging\\n' >&2; exit 1 ;;
+esac
+printf '{"applied":false,"pruned":[],"skipped":[]}'
+`, 'utf8');
+
+    const result = run(env, ['--sync-dir', env.dir, '--json', '--no-interactive', '--no-refresh', 'prune', '--all']);
+
+    expect(result.status).toBe(8);
+    const error = envelope(result.stdout);
+    expect(error).toMatchObject({ code: 'E_RECEIVER_UNSUPPORTED' });
+    // The hint upgrades the receiver without pushing skills.
+    expect(error.message).toContain('syncskill remote upgrade a-old');
+    expect(error.message).not.toContain('syncskill push');
+    const summary = (JSON.parse(result.stdout.trim().split('\n').at(-1)!) as { summary: { servers: Array<{ server: string }>; failed: Array<{ server: string; code: string }> } }).summary;
+    expect(summary.servers.map((row) => row.server)).toEqual(['b-new']);
+    expect(summary.failed).toEqual([expect.objectContaining({ server: 'a-old', code: 'E_RECEIVER_UNSUPPORTED' })]);
+    noStack(result.stderr);
+
+    const text = run(env, ['--sync-dir', env.dir, '--no-interactive', '--no-refresh', 'prune', '--all']);
+    expect(text.status).toBe(8);
+    expect(text.stdout).toContain('b-new: no stale staging trees');
+    expect(text.stderr).toContain('a-old');
+  });
+
+  // #522: the old hint said "syncskill push writes the current receiver" -- pushing content only to upgrade. `remote
+  // upgrade` installs the receiver and must keep the remote receiver_config.json (its links), which a bare deploy overwrote.
+  it('remote upgrade installs the receiver without pushing skills or rewriting receiver_config.json', async () => {
+    const env = await syncDir();
+    await withServer(env.dir);
+    const log = join(env.home, 'ssh.log');
+    await writeFile(join(env.bin, 'ssh'), `#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_SSH_LOG"
+case "$*" in *"sh -s"*|*"cat >"*) cat > /dev/null ;; esac
+exit 0
+`, 'utf8');
+
+    const result = run(env, ['--sync-dir', env.dir, '--json', '--no-interactive', 'remote', 'upgrade', 'lab'], { FAKE_SSH_LOG: log });
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1)!)).toMatchObject({ type: 'result', ok: true, summary: { data: { server: 'lab', receiver: 'upgraded' } } });
+    const calls = await readFile(log, 'utf8');
+    expect(calls).toContain('sync_receiver.mjs');
+    expect(calls).not.toContain('receiver_config.json');
+    expect(calls).not.toMatch(/\bapply\b|skills\/[a-z]/);
   });
 
   it('removing a source that is not configured answers E_SOURCE_NOT_FOUND with the usage exit code', async () => {

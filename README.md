@@ -139,6 +139,7 @@ Repeated installs from the same git or HTTP source reuse the existing source ent
 | `syncskill remote list` / `ls` | List configured remotes |
 | `syncskill remote show <name>` | Show the local receiver backup for one remote |
 | `syncskill remote check <name>` | Check a remote without changing it: ssh reachability, `node_bin` runs and is Node.js 18+, the remote receiver matches this CLI (md5), the remote manifest version. Exit 5 when ssh fails, 8 when node or the manifest is unusable (spec §11.3); a stale receiver is only a warning |
+| `syncskill remote upgrade <name>` | Install this CLI's receiver on the remote without pushing any skill; the remote `receiver_config.json` (agents and links) is kept. Use it when `prune` or `remote check` says the receiver is older than this CLI |
 | `syncskill remote include list/add/rm <server> [skills...]` | Edit `servers.<server>.skills.include`, the skills a remote carries. `add` warns `include-not-local` for a name with no local content (it is still added); removing the last name leaves `[]`, which means "carries no skills" and deletes nothing |
 | `syncskill remote agent ls/add/rm ...` | Inspect or edit remote agent paths in the local receiver backup |
 | `syncskill remote link ls/add/rm ...` | Inspect or edit remote skill links in the local receiver backup |

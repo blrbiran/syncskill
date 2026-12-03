@@ -130,7 +130,7 @@ import { initializeRepo } from './repo.js';
 import { getPullBackupDir, getRestorePreBackupDir, restoreSkillFromPullBackup } from './utils/backup.js';
 import { pathExists } from './utils/utils.js';
 import { resolveLocalSkills } from './core/local-skills.js';
-import { checkServer, createTransportRuntime, pruneRemoteStaging, recoverRemoteBackups, takeOverRemoteSkill, type RemoteBackupRecoverResult, type RemoteStagingPruneResult } from './core/transport.js';
+import { checkServer, createTransportRuntime, deployReceiver, pruneRemoteStaging, recoverRemoteBackups, takeOverRemoteSkill, type RemoteBackupRecoverResult, type RemoteStagingPruneResult } from './core/transport.js';
 import {
   autoRefreshManifests,
   buildStatusJson,
@@ -3056,6 +3056,29 @@ export function createProgram(homeDir?: string): Command {
       }
     });
 
+  remoteCommand
+    .command('upgrade <name>')
+    .description("Install this CLI's receiver on a remote without pushing skills; the remote receiver_config.json is kept")
+    .action(async (name: string) => {
+      const config = await loadConfig(resolvedHomeDir);
+      if (!(name in config.servers)) {
+        return failWithOutputError('E_REMOTE_NOT_FOUND', `Remote not found: ${name}`, 'Use `syncskill remote list` to inspect configured remotes');
+      }
+      // #522: prune and other maintenance commands need a current receiver; pushing skills just to get one is wrong.
+      let replaced: boolean;
+      try {
+        replaced = await deployReceiver(getConfiguredServer(config, name), createTransportRuntime(), null);
+      } catch (error) {
+        return handleSyncCommandError(error);
+      }
+      const receiver = replaced ? 'upgraded' : 'current';
+      if (hasJsonOutputEnabled(program)) {
+        getGlobalOutput().result(true, { server: name, data: { server: name, receiver } });
+        return;
+      }
+      console.log(replaced ? `${name}: receiver upgraded to this CLI's version` : `${name}: receiver already matches this CLI; nothing changed`);
+    });
+
   // servers.<name>.skills.include had no command of its own: only `config set` with a JSON array, where a typo in the
   // path wrote a key nothing reads.
   const remoteIncludeCommand = remoteCommand.command('include').description('Manage the skills a remote carries (servers.<name>.skills.include)');
@@ -3956,26 +3979,44 @@ export function createProgram(homeDir?: string): Command {
         const hours = typeof options.olderThan === 'number' && Number.isFinite(options.olderThan) ? options.olderThan : 24;
         const olderThanMs = Math.max(0, hours) * 3_600_000;
         const results: Array<{ server: string; result: RemoteStagingPruneResult; backups?: RemoteBackupRecoverResult }> = [];
+        // #522: one unreachable or old server used to abort `prune --all` before the others were asked.
+        const failures: Array<{ server: string; code: string; message: string }> = [];
         for (const name of targetServers) {
-          const configured = getConfiguredServer(config, name);
-          results.push({
-            server: name,
-            result: await pruneRemoteStaging(configured, runtime, { apply: options.apply, olderThanMs }),
-            ...(options.recoverBackups === true
-              ? { backups: await recoverRemoteBackups(configured, runtime, { apply: options.apply }) }
-              : {})
-          });
+          try {
+            const configured = getConfiguredServer(config, name);
+            results.push({
+              server: name,
+              result: await pruneRemoteStaging(configured, runtime, { apply: options.apply, olderThanMs }),
+              ...(options.recoverBackups === true
+                ? { backups: await recoverRemoteBackups(configured, runtime, { apply: options.apply }) }
+                : {})
+            });
+          } catch (error) {
+            const parsed = parseStructuredError(error);
+            failures.push({ server: name, code: parsed?.code ?? 'E_UNEXPECTED', message: parsed?.message ?? (error instanceof Error ? error.message : String(error)) });
+          }
         }
+        const serversPayload = () => results.map(({ server: name, result, backups }) => ({
+          server: name,
+          ...result,
+          ...(backups === undefined ? {} : { backups })
+        }));
+        const finishFailures = (): void => {
+          if (failures.length === 0) return;
+          const output = getGlobalOutput();
+          let exitCode: number = ExitCode.GENERAL_ERROR;
+          failures.forEach((failure, index) => {
+            const code = output.error(failure.code, failure.message);
+            if (index === 0) exitCode = code;
+          });
+          output.result(false, { servers: serversPayload(), failed: failures });
+          process.exit(exitCode);
+        };
 
         const json = program.opts<{ json?: boolean }>().json === true;
         if (json) {
-          getGlobalOutput().result(true, {
-            servers: results.map(({ server: name, result, backups }) => ({
-              server: name,
-              ...result,
-              ...(backups === undefined ? {} : { backups })
-            }))
-          });
+          finishFailures();
+          getGlobalOutput().result(true, { servers: serversPayload() });
           return;
         }
 
@@ -4004,6 +4045,7 @@ export function createProgram(homeDir?: string): Command {
         if (!options.apply && total > 0) {
           console.log(`Dry run: ${total} B reclaimable. Re-run with --apply to delete.`);
         }
+        finishFailures();
         getGlobalOutput().result(true, { applied: options.apply === true, total_bytes: total });
       } catch (error) {
         handleSyncCommandError(error);

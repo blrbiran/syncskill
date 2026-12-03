@@ -492,7 +492,7 @@ export async function checkServer(server: ConfiguredServer, runtime: TransportRu
   const receiverCurrent = !(await receiverNeedsUpdate(server, runtime));
   checks.push(receiverCurrent
     ? { check: 'receiver', status: 'ok', detail: `${remoteReceiver(server)} matches this CLI` }
-    : { check: 'receiver', status: 'warn', detail: `${remoteReceiver(server)} is missing or differs from this CLI; the next push, pull, sync or refresh --remote replaces it` });
+    : { check: 'receiver', status: 'warn', detail: `${remoteReceiver(server)} is missing or differs from this CLI; \`syncskill remote upgrade ${server.name}\` replaces it without pushing skills`, commands: [`syncskill remote upgrade ${server.name}`] });
 
   const manifestPath = quoteRemotePath(`${remoteRoot(server)}/manifest.json`);
   try {
@@ -607,11 +607,16 @@ export async function receiverNeedsUpdate(server: ConfiguredServer, runtime: Tra
   }
 }
 
+/**
+ * Installs this CLI's receiver when the remote one differs, then writes `receiverConfig` to receiver_config.json.
+ * #522: `null` keeps the remote receiver_config.json as it is (`remote upgrade`); the default would replace its links.
+ * Returns whether the receiver was replaced.
+ */
 export async function deployReceiver(
   server: ConfiguredServer,
   runtime: TransportRuntime,
-  receiverConfig: ReceiverConfigPayload = { remote_agents: server.remote_agents }
-): Promise<void> {
+  receiverConfig: ReceiverConfigPayload | null = { remote_agents: server.remote_agents }
+): Promise<boolean> {
   // Issue 422: a non-default `remote_repo` may not exist yet. Create it (and `skills/`) before
   // bootstrap, otherwise bootstrap only provisions `~/.syncskill` and the receiver write dies
   // with a bare `No such file or directory`.
@@ -661,9 +666,12 @@ export async function deployReceiver(
     await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteReceiver(server))}`)]), { stdin: receiver });
   }
 
-  await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteConfigPath(server))}`)]), {
-    stdin: `${JSON.stringify(receiverConfig, null, 2)}\n`
-  });
+  if (receiverConfig !== null) {
+    await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteConfigPath(server))}`)]), {
+      stdin: `${JSON.stringify(receiverConfig, null, 2)}\n`
+    });
+  }
+  return needsUpdate;
 }
 
 export async function applyRemoteLinks(
@@ -936,7 +944,7 @@ async function askReceiver(
     if (/unsupported receiver command|^\s*usage:/im.test(text)) {
       throw new Error(
         `E_RECEIVER_UNSUPPORTED: ${server.name}'s receiver does not know \`${receiverCommand}\`; ` +
-        `upgrade it (syncskill push writes the current receiver), then run this again`, { cause: error });
+        `upgrade it with \`syncskill remote upgrade ${server.name}\` (installs the current receiver, pushes no skills), then run this again`, { cause: error });
     }
     if (isTransportFailure(error)) {
       throw new Error(`E_REMOTE_TRANSPORT: cannot reach ${server.name} to run \`${receiverCommand}\`: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
@@ -950,7 +958,7 @@ async function askReceiver(
     const said = (lines.find((line) => /^(?:[A-Za-z]*Error|E_[A-Z_]+)\b/.test(line)) ?? lines[0] ?? 'no output').slice(0, 300);
     throw new Error(
       `E_RECEIVER_FAILED: ${server.name}'s receiver failed \`${receiverCommand}\`: ${said}. ` +
-      `If the receiver is older than this CLI, upgrade it (syncskill push writes the current receiver), then run this again`, { cause: error });
+      `If the receiver is older than this CLI, upgrade it with \`syncskill remote upgrade ${server.name}\` (pushes no skills), then run this again`, { cause: error });
   }
   try {
     return (stdout.trim() === '' ? {} : JSON.parse(stdout)) as Record<string, unknown>;
@@ -958,7 +966,7 @@ async function askReceiver(
     const preview = stdout.trim().slice(0, 120);
     throw new Error(
       `E_RECEIVER_INVALID_OUTPUT: ${server.name}'s receiver answered \`${receiverCommand}\` with something that is not JSON ` +
-      `(${JSON.stringify(preview)}); the receiver is probably older than this CLI — upgrade it, then run this again`);
+      `(${JSON.stringify(preview)}); the receiver is probably older than this CLI — upgrade it with \`syncskill remote upgrade ${server.name}\`, then run this again`);
   }
 }
 
