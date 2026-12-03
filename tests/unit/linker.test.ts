@@ -9,6 +9,7 @@ import { loadConfig, saveConfig, setAgentContainmentBoundary, setSyncDirOverride
 import { collectLinkStatus, discoverSkills, ensureLinkedDirectory, findStaleLinks, formatLinkStatusMatrix, linkConfiguredSkills, reconcileStaleLinks, unlinkSkill, unlinkSkillFromAgent } from '../../src/linker.js';
 import type { LinkStatus } from '../../src/linker.js';
 import { materializeSource } from '../../src/source.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('linker', () => {
   const tempDirs = useTempDirs();
@@ -24,14 +25,10 @@ describe('linker', () => {
     await mkdir(sourceDir, { recursive: true });
     await writeFile(join(sourceDir, 'skill.md'), '# demo', 'utf8');
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: agentDir },
-        links: { 'demo-skill': ['claude'] },
-        servers: {},
-        sources: {}
-      },
+        links: { 'demo-skill': ['claude'] }
+      }),
       homeDir
     );
 
@@ -51,14 +48,9 @@ describe('linker', () => {
     await mkdir(sourceDir, { recursive: true });
     await writeFile(join(sourceDir, 'SKILL.md'), '# demo', 'utf8');
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: { 'demo-skill': ['agents'] },
-        servers: {},
-        sources: {}
-      },
+      makeConfig({
+        links: { 'demo-skill': ['agents'] }
+      }),
       homeDir
     );
 
@@ -80,14 +72,10 @@ describe('linker', () => {
     await mkdir(targetDir, { recursive: true });
     await writeFile(existingFile, '# existing target', 'utf8');
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: agentDir },
-        links: { [skillName]: ['claude'] },
-        servers: {},
-        sources: {}
-      },
+        links: { [skillName]: ['claude'] }
+      }),
       homeDir
     );
 
@@ -108,16 +96,13 @@ describe('linker', () => {
     await mkdir(join(sourceRoot, 'alpha'), { recursive: true });
     await writeFile(join(sourceRoot, 'alpha', 'SKILL.md'), '# alpha', 'utf8');
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: agentDir },
         links: { alpha: ['claude'] },
-        servers: {},
         sources: {
           shared: { type: 'local', url: sourceRoot, path: '.' }
         }
-      },
+      }),
       homeDir
     );
 
@@ -156,14 +141,10 @@ describe('linker', () => {
 
     await mkdir(sourceDir, { recursive: true });
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: agentDir },
-        links: { 'demo-skill': ['claude'] },
-        servers: {},
-        sources: {}
-      },
+        links: { 'demo-skill': ['claude'] }
+      }),
       homeDir
     );
 
@@ -185,14 +166,10 @@ describe('linker', () => {
 
     await mkdir(sourceDir, { recursive: true });
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: claudeDir, cursor: cursorDir },
-        links: { 'demo-skill': ['claude', 'cursor'] },
-        servers: {},
-        sources: {}
-      },
+        links: { 'demo-skill': ['claude', 'cursor'] }
+      }),
       homeDir
     );
 
@@ -220,14 +197,10 @@ describe('linker', () => {
     await symlink(nonExistentSource, targetDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: agentDir },
-        links: { 'broken-skill': ['claude'] },
-        servers: {},
-        sources: {}
-      },
+        links: { 'broken-skill': ['claude'] }
+      }),
       homeDir
     );
 
@@ -251,14 +224,10 @@ describe('linker', () => {
     await mkdir(codexDir, { recursive: true });
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: claudeDir, codex: codexDir },
-        links: { 'managed-skill': ['claude'] },
-        servers: {},
-        sources: {}
-      },
+        links: { 'managed-skill': ['claude'] }
+      }),
       homeDir
     );
 
@@ -281,14 +250,9 @@ describe('linker', () => {
     await mkdir(claudeDir, { recursive: true });
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: { claude: claudeDir },
-        links: {},
-        servers: {},
-        sources: {}
-      },
+      makeConfig({
+        agents: { claude: claudeDir }
+      }),
       homeDir
     );
 
@@ -350,14 +314,10 @@ describe('linker', () => {
     await mkdir(join(agentDir, 'blocked-skill'), { recursive: true });
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: agentDir },
-        links: { 'blocked-skill': ['claude'], 'good-skill': ['claude'] },
-        servers: {},
-        sources: {}
-      },
+        links: { 'blocked-skill': ['claude'], 'good-skill': ['claude'] }
+      }),
       homeDir
     );
 
@@ -383,14 +343,10 @@ describe('linker', () => {
     await mkdir(join(agentDir, 'blocked-skill'), { recursive: true });
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: agentDir },
-        links: { 'blocked-skill': ['claude'] },
-        servers: {},
-        sources: {}
-      },
+        links: { 'blocked-skill': ['claude'] }
+      }),
       homeDir
     );
 
@@ -421,14 +377,11 @@ describe('linker', () => {
     );
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: agentDir },
         links: { 'registered-skill': ['claude'], 'new-skill': ['claude'] },
-        servers: {},
         sources: { runskills: { type: 'local', url: sourceRoot, path: '.' } }
-      },
+      }),
       homeDir
     );
 
@@ -492,14 +445,9 @@ describe('discoverSkills', () => {
     await writeFile(join(agentDir, 'not-a-skill', 'notes.txt'), 'scratch', 'utf8');
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: { claude: agentDir },
-        links: {},
-        servers: {},
-        sources: {}
-      },
+      makeConfig({
+        agents: { claude: agentDir }
+      }),
       homeDir
     );
 
@@ -523,14 +471,10 @@ describe('discoverSkills', () => {
     await writeFile(join(sourceRoot, 'skills', 'source-skill', 'SKILL.md'), '# source', 'utf8');
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: join(homeDir, '.claude', 'skills') },
-        links: {},
-        servers: {},
         sources: { runskills: { type: 'local', url: sourceRoot, path: '.' } }
-      },
+      }),
       homeDir
     );
 
@@ -550,14 +494,11 @@ describe('discoverSkills', () => {
     await writeFile(join(sourceRoot, 'skills', 'source-skill', 'SKILL.md'), '# source', 'utf8');
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: { claude: join(homeDir, '.claude', 'skills') },
         links: { 'source-skill': ['claude'] },
-        servers: {},
         sources: { runskills: { type: 'local', url: sourceRoot, path: '.' } }
-      },
+      }),
       homeDir
     );
 
@@ -663,14 +604,10 @@ describe('reconcileStaleLinks', () => {
     await mkdir(agentDir, { recursive: true });
     await symlink(sourceDir, targetDir);
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: agentDir },
-      links: { 'my-skill': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'my-skill': ['claude'] }
+    });
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 
@@ -695,14 +632,9 @@ describe('reconcileStaleLinks', () => {
     await symlink(sourceDir, targetDir);
 
     // Config no longer has 'removed-skill'
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: agentDir },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: agentDir }
+    });
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 
@@ -723,14 +655,9 @@ describe('reconcileStaleLinks', () => {
     await mkdir(realDir, { recursive: true });
     await writeFile(join(realDir, 'SKILL.md'), '# real skill', 'utf8');
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: agentDir },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: agentDir }
+    });
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 
@@ -753,14 +680,9 @@ describe('reconcileStaleLinks', () => {
     await mkdir(agentDir, { recursive: true });
     await symlink(externalSource, targetDir);
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: agentDir },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: agentDir }
+    });
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 
@@ -784,14 +706,10 @@ describe('reconcileStaleLinks', () => {
     await mkdir(agentDir, { recursive: true });
     await symlink(sourceDir, targetDir);
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: agentDir },
-      links: { 'valid-skill': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'valid-skill': ['claude'] }
+    });
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 
@@ -820,14 +738,10 @@ describe('reconcileStaleLinks', () => {
     await symlink(sourceDir, hermesTarget);
 
     // Config has skill but only for claude, not hermes
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: claudeDir, hermes: hermesDir },
-      links: { 'my-skill': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'my-skill': ['claude'] }
+    });
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 
@@ -857,14 +771,10 @@ describe('reconcileStaleLinks', () => {
     await symlink(claudeDir, codexDir);
     await symlink(sourceDir, claudeTarget);
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: claudeDir, codex: codexDir },
-      links: { 'aliased-skill': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'aliased-skill': ['claude'] }
+    });
     await saveConfig(config, homeDir);
 
     await expect(findStaleLinks(homeDir)).resolves.toEqual({});
@@ -896,14 +806,9 @@ describe('reconcileStaleLinks', () => {
     await symlink(sourceDir, hermesTarget);
 
     // Config has no links at all
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: claudeDir, hermes: hermesDir },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: claudeDir, hermes: hermesDir }
+    });
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 
@@ -927,14 +832,7 @@ describe('reconcileStaleLinks', () => {
     await mkdir(sharedDir, { recursive: true });
     await symlink(sourceDir, targetDir);
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig();
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 
@@ -953,14 +851,9 @@ describe('reconcileStaleLinks', () => {
 
     await mkdir(sourceDir, { recursive: true });
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: { 'shared-skill': ['agents'] },
-        servers: {},
-        sources: {}
-      },
+      makeConfig({
+        links: { 'shared-skill': ['agents'] }
+      }),
       homeDir
     );
 
@@ -989,14 +882,9 @@ describe('reconcileStaleLinks', () => {
     await mkdir(join(homeDir, '.agents', 'skills'), { recursive: true });
     await symlink(sourceDir, targetDir);
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: { 'shared-unlink': ['agents'] },
-        servers: {},
-        sources: {}
-      },
+      makeConfig({
+        links: { 'shared-unlink': ['agents'] }
+      }),
       homeDir
     );
 
@@ -1018,14 +906,9 @@ describe('reconcileStaleLinks', () => {
     await mkdir(agentDir, { recursive: true });
     await symlink(sourceDir, targetDir);
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: agentDir },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: agentDir }
+    });
 
     vi.resetModules();
     vi.doMock('node:fs/promises', async () => {
@@ -1065,14 +948,9 @@ describe('reconcileStaleLinks', () => {
     await symlink(sourceDir1, targetDir1);
     await symlink(sourceDir2, targetDir2);
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: agentDir },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: agentDir }
+    });
 
     vi.resetModules();
     vi.doMock('node:fs/promises', async () => {
@@ -1120,14 +998,9 @@ describe('reconcileStaleLinks', () => {
     await symlink(sourceDir2, targetDir2);
 
     // Both skills are stale (not in config)
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: agentDir },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: agentDir }
+    });
 
     // Only reconcile skill-a
     const result = await reconcileStaleLinks(homeDir, ['skill-a'], config);
@@ -1157,14 +1030,9 @@ describe('reconcileStaleLinks', () => {
     await symlink(sourceDir2, targetDir2);
 
     // Both skills are stale (not in config)
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: agentDir },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: agentDir }
+    });
 
     // Empty array means all skills mode
     const result = await reconcileStaleLinks(homeDir, [], config);
@@ -1192,14 +1060,10 @@ describe('reconcileStaleLinks', () => {
     await symlink(sourceDir, hermesTarget);
 
     // Config uses wildcard '*' which should expand to all agents
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: claudeDir, hermes: hermesDir },
-      links: { 'wildcard-skill': ['*'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'wildcard-skill': ['*'] }
+    });
 
     const result = await reconcileStaleLinks(homeDir, [], config);
 

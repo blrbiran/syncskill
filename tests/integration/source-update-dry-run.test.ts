@@ -102,7 +102,8 @@ describe('update skip exit semantics', () => {
     const processExit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     vi.spyOn(await import('../../src/source.js'), 'updateSource').mockResolvedValue({
       materialized_skills: ['skill-a'],
-      updated_at: '2026-05-01T00:00:00.000Z'
+      updated_at: '2026-05-01T00:00:00.000Z',
+      resolved_commit: null
     });
 
     await createProgram(homeDir).parseAsync(['node', 'syncskill', 'update', 'team'], { from: 'node' });

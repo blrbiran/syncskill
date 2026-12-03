@@ -8,6 +8,7 @@ import { useTempDirs } from '../helpers/temp-dir.js';
 import { saveConfig } from '../../src/config/config.js';
 import { pushToServers } from '../../src/core/sync_engine.js';
 import { type TransportRuntime } from '../../src/core/transport.js';
+import { makeConfig } from '../helpers/config.js';
 
 async function seedSkill(homeDir: string, name: string): Promise<void> {
   const dir = join(homeDir, '.syncskill', 'skills', name);
@@ -42,14 +43,10 @@ describe('a server only receives the skills it is included for', () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-scope-'));
     tempDirs.push(homeDir);
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
+      makeConfig({
         links: { linked: ['claude'] },
-        servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } },
-        sources: {}
-      },
+        servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } }
+      }),
       homeDir
     );
     await seedSkill(homeDir, 'linked');
@@ -69,14 +66,10 @@ describe('a server only receives the skills it is included for', () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-scope-'));
     tempDirs.push(homeDir);
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
+      makeConfig({
         links: { linked: ['claude'] },
-        servers: { alpha: { host: 'alpha.example.com', remote_agents: {}, skills: { include: ['linked'] } } },
-        sources: {}
-      },
+        servers: { alpha: { host: 'alpha.example.com', remote_agents: {}, skills: { include: ['linked'] } } }
+      }),
       homeDir
     );
     await seedSkill(homeDir, 'linked');
@@ -101,14 +94,10 @@ describe('a server only receives the skills it is included for', () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-scope-'));
     tempDirs.push(homeDir);
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
+      makeConfig({
         links: { linked: ['claude'] },
-        servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } },
-        sources: {}
-      },
+        servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } }
+      }),
       homeDir
     );
     await seedSkill(homeDir, 'linked');

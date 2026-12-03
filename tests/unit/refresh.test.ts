@@ -21,6 +21,7 @@ import {
 } from '../../src/refresh.js';
 import { rebuildRemoteManifestFromHashes } from '../../src/core/manifest.js';
 import * as transportModule from '../../src/core/transport.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('refresh orchestration', () => {
   const tempDirs = useTempDirs();
@@ -34,17 +35,12 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           beta: {},
           alpha: {}
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -62,17 +58,12 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           beta: {},
           alpha: {}
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -97,16 +88,11 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {}
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -123,16 +109,11 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           beta: {}
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -235,11 +216,7 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -247,9 +224,8 @@ describe('refresh orchestration', () => {
               claude: '/srv/skills'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -314,16 +290,11 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {}
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -378,17 +349,12 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {},
           beta: {}
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -461,11 +427,7 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -473,9 +435,8 @@ describe('refresh orchestration', () => {
               claude: '/srv/skills'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -581,11 +542,7 @@ describe('refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -593,9 +550,8 @@ describe('refresh orchestration', () => {
               claude: '/srv/skills'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 

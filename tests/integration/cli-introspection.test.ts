@@ -38,7 +38,7 @@ describe('CLI introspection', () => {
 
   it('builds structured introspection data from the program model', () => {
     const program = createProgram('/tmp/test');
-    program.opts = () => ({ json: true });
+    program.setOptionValue('json', true);
     const helpInfo = program.helpInformation();
     const data = JSON.parse(helpInfo);
 
@@ -82,7 +82,7 @@ describe('CLI introspection', () => {
     const installCommand = program.commands.find((command) => command.name() === 'install');
     expect(installCommand).toBeDefined();
 
-    installCommand!.parent!.opts = () => ({ json: true });
+    installCommand!.parent!.setOptionValue('json', true);
     const helpInfo = installCommand!.helpInformation();
     const data = JSON.parse(helpInfo);
 

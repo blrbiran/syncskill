@@ -28,6 +28,7 @@ import * as transportModule from '../../src/core/transport.js';
 import { ExitCode } from '../../src/cli/exit-codes.js';
 import { createProgram } from '../../src/index.js';
 import { getPullBackupDir } from '../../src/utils/backup.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('reconciliation CLI', () => {
   const tempDirs = useTempDirs();
@@ -374,17 +375,12 @@ describe('reconciliation CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {},
           beta: {}
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -447,11 +443,7 @@ describe('reconciliation CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -459,9 +451,8 @@ describe('reconciliation CLI', () => {
               claude: '/srv/skills'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -515,11 +506,7 @@ describe('reconciliation CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -527,9 +514,8 @@ describe('reconciliation CLI', () => {
               claude: '/srv/skills'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -587,16 +573,11 @@ describe('reconciliation CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {}
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -645,14 +626,7 @@ describe('reconciliation CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
-        sources: {}
-      },
+      makeConfig(),
       homeDir
     );
 

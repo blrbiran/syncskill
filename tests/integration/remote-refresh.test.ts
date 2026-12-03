@@ -10,6 +10,7 @@ import { loadServerManifest, saveServerManifest } from '../../src/core/manifest.
 import { loadReceiverBackupIfExists } from '../../src/core/server.js';
 import { refreshStoredManifests } from '../../src/refresh.js';
 import * as transportModule from '../../src/core/transport.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('remote refresh orchestration', () => {
   const tempDirs = useTempDirs();
@@ -23,11 +24,7 @@ describe('remote refresh orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -35,9 +32,8 @@ describe('remote refresh orchestration', () => {
               claude: '/srv/skills'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 

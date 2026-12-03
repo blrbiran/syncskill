@@ -7,6 +7,7 @@ import { saveConfig } from '../../src/config/config.js';
 import { saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
 import { pullFromServer, pushToServers } from '../../src/core/sync_engine.js';
 import type { TransportRuntime } from '../../src/core/transport.js';
+import { makeConfig } from '../helpers/config.js';
 
 /**
  * Tester #449: `push` DELETES remote skill directories (`ssh … rm -rf`), and that fact was invisible on every read-only
@@ -62,11 +63,9 @@ async function cachedRemote(home: string, names: string[]): Promise<void> {
   });
 }
 
-const config = (include: string[] | undefined) => ({
-  version: 1 as const, conflict_resolution: 'manual' as const, agents: {},
+const config = (include: string[] | undefined) => makeConfig({
   links: { keepme: ['claude'] },
   servers: { alpha: { host: 'alpha.example.com', remote_agents: {}, ...(include === undefined ? {} : { skills: { include } }) } },
-  sources: {},
 });
 
 describe('push discloses the remote deletions it would make (#449)', () => {

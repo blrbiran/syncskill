@@ -9,6 +9,7 @@ import { scanSkillsFromManifest } from '../helpers/fake-ssh.js';
 import { saveConfig } from '../../src/config/config.js';
 import { ExitCode } from '../../src/cli/exit-codes.js';
 import { createProgram } from '../../src/index.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('sync CLI', () => {
   const tempDirs = useTempDirs();
@@ -24,19 +25,15 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
+      makeConfig({
         conflict_resolution: 'keep-local',
-        agents: {},
-        links: {},
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -89,19 +86,14 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -165,19 +157,14 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -199,11 +186,7 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           beta: {
             host: 'beta.example.com',
@@ -213,9 +196,8 @@ describe('sync CLI', () => {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -303,16 +285,11 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -381,17 +358,12 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -436,17 +408,12 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -485,17 +452,12 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -532,16 +494,11 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -560,16 +517,11 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -595,16 +547,11 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -641,17 +588,12 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -696,17 +638,12 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -747,16 +684,11 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -793,14 +725,7 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
-        sources: {}
-      },
+      makeConfig(),
       homeDir
     );
 
@@ -820,17 +745,12 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -864,17 +784,12 @@ describe('sync CLI', () => {
     process.env.SYNCSKILL_STRICT = '1';
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -908,17 +823,12 @@ describe('sync CLI', () => {
     process.env.SYNCSKILL_STRICT = '1';
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -953,17 +863,12 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -1015,16 +920,11 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -1087,16 +987,11 @@ describe('sync CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 

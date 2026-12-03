@@ -22,6 +22,7 @@ import {
   formatDiagnosticReport,
   formatDiagnosticSummary
 } from '../../src/config/config-doctor.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('DiagnosticCode', () => {
   it('exports all expected diagnostic codes', () => {
@@ -436,14 +437,7 @@ describe('checkRegistryHealth', () => {
     await rm(testDir, { recursive: true, force: true });
   });
 
-  const baseConfig: SyncSkillConfig = {
-    version: 1,
-    conflict_resolution: 'manual',
-    agents: {},
-    links: {},
-    servers: {},
-    sources: {}
-  };
+  const baseConfig = makeConfig();
 
   it('returns empty array when registry file does not exist', async () => {
     const skillsDir = join(homeDir, '.syncskill', 'skills');
@@ -544,14 +538,10 @@ describe('diagnoseConfig', () => {
     await mkdir(skillDir, { recursive: true });
     await writeFile(join(skillDir, 'SKILL.md'), '# my-skill');
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: agentDir },
-      links: { 'my-skill': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'my-skill': ['claude'] }
+    });
 
     const report = await diagnoseConfig(config, skillsDir, testDir);
 
@@ -568,14 +558,9 @@ describe('diagnoseConfig', () => {
     const skillsDir = join(home, 'skills');
     await mkdir(skillsDir, { recursive: true });
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: Object.fromEntries(names.map((name) => [name, `~/${name}`])),
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: Object.fromEntries(names.map((name) => [name, `~/${name}`]))
+    });
 
     const report = await diagnoseConfig(config, skillsDir, home);
 
@@ -611,14 +596,10 @@ describe('diagnoseConfig', () => {
     await mkdir(agentDir, { recursive: true });
     await mkdir(bundleDir, { recursive: true });
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: agentDir },
-      links: { apple: ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { apple: ['claude'] }
+    });
 
     const report = await diagnoseConfig(config, skillsDir, testDir);
 
@@ -637,12 +618,9 @@ describe('diagnoseConfig', () => {
     await mkdir(join(sourceRoot, 'skills', 'llmfusion'), { recursive: true });
     await writeFile(join(sourceRoot, 'skills', 'llmfusion', 'SKILL.md'), '# llmfusion');
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: agentDir },
       links: { llmfusion: ['claude'] },
-      servers: {},
       sources: {
         llmfusion: {
           type: 'local',
@@ -650,7 +628,7 @@ describe('diagnoseConfig', () => {
           path: '.'
         }
       }
-    };
+    });
 
     const report = await diagnoseConfig(config, skillsDir, testDir);
 
@@ -663,14 +641,9 @@ describe('diagnoseConfig', () => {
     const skillsDir = join(testDir, 'skills');
     await mkdir(skillsDir, { recursive: true });
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: join(testDir, 'missing') },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: join(testDir, 'missing') }
+    });
 
     const report = await diagnoseConfig(config, skillsDir, testDir);
 
@@ -780,14 +753,10 @@ describe('diagnoseConfig', () => {
     await mkdir(agentDir, { recursive: true });
     await mkdir(skillsDir, { recursive: true });
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: agentDir },
-      links: { 'missing-skill': ['claude', 'missing-agent'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'missing-skill': ['claude', 'missing-agent'] }
+    });
 
     const report = await diagnoseConfig(config, skillsDir, testDir);
 
@@ -799,14 +768,10 @@ describe('diagnoseConfig', () => {
 
 describe('repairConfig', () => {
   it('removes invalid skill from links', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '/valid' },
-      links: { 'valid-skill': ['claude'], 'invalid-skill': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'valid-skill': ['claude'], 'invalid-skill': ['claude'] }
+    });
 
     const report: DiagnosticReport = {
       errors: [],
@@ -835,14 +800,10 @@ describe('repairConfig', () => {
   });
 
   it('removes hidden-name link entries', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '/valid' },
-      links: { 'valid-skill': ['claude'], '.curator_backups': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'valid-skill': ['claude'], '.curator_backups': ['claude'] }
+    });
 
     const report: DiagnosticReport = {
       errors: [],
@@ -871,14 +832,10 @@ describe('repairConfig', () => {
   });
 
   it('removes invalid agent from link targets', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '/valid' },
-      links: { 'my-skill': ['claude', 'invalid-agent'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'my-skill': ['claude', 'invalid-agent'] }
+    });
 
     const report: DiagnosticReport = {
       errors: [],
@@ -907,14 +864,9 @@ describe('repairConfig', () => {
   });
 
   it('removes invalid agent from agents', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: '/valid', hermes: '/invalid' },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: '/valid', hermes: '/invalid' }
+    });
 
     const report: DiagnosticReport = {
       errors: [],
@@ -943,14 +895,10 @@ describe('repairConfig', () => {
   });
 
   it('does not remove duplicate-path agent warnings during invalid-agent repair', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '/valid', codex: '/same-as-claude' },
-      links: { demo: ['codex'] },
-      servers: {},
-      sources: {}
-    };
+      links: { demo: ['codex'] }
+    });
 
     const report: DiagnosticReport = {
       errors: [],
@@ -980,17 +928,13 @@ describe('repairConfig', () => {
   });
 
   it('removes invalid source from sources', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '/valid' },
-      links: {},
-      servers: {},
       sources: {
         'valid-source': { type: 'local', path: '/valid' },
         'invalid-source': { type: 'local', path: '/invalid' }
       }
-    };
+    });
 
     const report: DiagnosticReport = {
       errors: [],
@@ -1010,9 +954,7 @@ describe('repairConfig', () => {
       removeInvalidSkillLinks: false,
       removeInvalidAgentLinks: false,
       removeInvalidAgents: false,
-      removeInvalidSources: true,
-      removeStaleRegistryEntries: false,
-      addOrphanRegistryEntries: false
+      removeInvalidSources: true
     };
 
     const repaired = repairConfig(config, report, options);
@@ -1021,14 +963,9 @@ describe('repairConfig', () => {
   });
 
   it('does not mutate original config', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: '/valid', hermes: '/invalid' },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: '/valid', hermes: '/invalid' }
+    });
 
     const report: DiagnosticReport = {
       errors: [],
@@ -1058,14 +995,10 @@ describe('repairConfig', () => {
   });
 
   it('does nothing when options are all false', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '/valid', hermes: '/invalid' },
-      links: { 'invalid-skill': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'invalid-skill': ['claude'] }
+    });
 
     const report: DiagnosticReport = {
       errors: [],

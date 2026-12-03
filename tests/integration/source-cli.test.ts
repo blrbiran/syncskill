@@ -11,6 +11,7 @@ import { useTempDirs } from '../helpers/temp-dir.js';
 import { createDefaultConfig, loadConfig, saveConfig } from '../../src/config/config.js';
 import { createProgram } from '../../src/index.js';
 import { findExistingSourceByUrl, loadSourceState } from '../../src/source.js';
+import { makeConfig } from '../helpers/config.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -250,14 +251,9 @@ describe('source CLI', () => {
     await mkdir(join(skillsDir, 'skill-a'), { recursive: true });
     await writeFile(join(skillsDir, 'skill-a', 'SKILL.md'), '# skill-a');
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: { 'skill-a': ['agents'] },
-        servers: {},
-        sources: {}
-      },
+      makeConfig({
+        links: { 'skill-a': ['agents'] }
+      }),
       homeDir
     );
 

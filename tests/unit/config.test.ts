@@ -77,6 +77,7 @@ import {
   validateConfig
 } from '../../src/config/config.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('agent path containment (#586)', () => {
   afterEach(() => setAgentContainmentBoundary(undefined));
@@ -533,14 +534,7 @@ describe('private_agents config', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
-        sources: {}
-      },
+      makeConfig(),
       homeDir
     );
 
@@ -554,15 +548,9 @@ describe('private_agents config', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
-        sources: {},
+      makeConfig({
         private_agents: ['cursor', 'my-custom-agent']
-      },
+      }),
       homeDir
     );
 

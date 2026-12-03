@@ -106,6 +106,7 @@ import {
   scanRemoteSkills,
   type TransportRuntime
 } from '../../src/core/transport.js';
+import { makeConfig } from '../helpers/config.js';
 
 /**
  * Issue 408: ssh calls carry `-o BatchMode=yes -o ConnectTimeout=N`. The command keys below name the
@@ -1108,14 +1109,7 @@ describe('transport', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
-        sources: {}
-      },
+      makeConfig(),
       homeDir
     );
 
@@ -1155,14 +1149,7 @@ describe('transport', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
-        sources: {}
-      },
+      makeConfig(),
       homeDir
     );
 
@@ -1493,14 +1480,9 @@ describe('transport', () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-transport-'));
     tempDirs.push(homeDir);
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } },
-        sources: {}
-      },
+      makeConfig({
+        servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } }
+      }),
       homeDir
     );
 

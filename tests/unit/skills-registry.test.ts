@@ -25,6 +25,7 @@ import {
   removeHttpBaselineV2,
 } from '../../src/core/skills-registry.js';
 import type { SkillsRegistryV2 } from '../../src/core/skills-registry.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('skills-registry', () => {
   let tempDir: string;
@@ -368,14 +369,7 @@ describe('rebuildSkillsRegistry', () => {
   });
 
   it('discovers manual skills from ~/.syncskill/skills/', async () => {
-    const config = {
-      version: 1 as const,
-      conflict_resolution: 'manual' as const,
-      agents: {},
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig();
 
     const registry = await rebuildSkillsRegistry(homeDir, config);
 
@@ -388,14 +382,7 @@ describe('rebuildSkillsRegistry', () => {
   it('treats top-level managed directories as manual skills even without SKILL.md', async () => {
     await mkdir(join(homeDir, '.syncskill', 'skills', 'apple'), { recursive: true });
 
-    const config = {
-      version: 1 as const,
-      conflict_resolution: 'manual' as const,
-      agents: {},
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig();
 
     const registry = await rebuildSkillsRegistry(homeDir, config);
 
@@ -410,19 +397,14 @@ describe('rebuildSkillsRegistry', () => {
     await mkdir(join(sourcePath, 'source-skill'), { recursive: true });
     await writeFile(join(sourcePath, 'source-skill', 'SKILL.md'), '# Source Skill');
 
-    const config = {
-      version: 1 as const,
-      conflict_resolution: 'manual' as const,
-      agents: {},
-      links: {},
-      servers: {},
+    const config = makeConfig({
       sources: {
         'my-source': {
           type: 'local',
           path: sourcePath
         }
       }
-    };
+    });
 
     const registry = await rebuildSkillsRegistry(homeDir, config);
 
@@ -437,12 +419,7 @@ describe('rebuildSkillsRegistry', () => {
     await mkdir(join(sourcePath, 'ignored-skill'), { recursive: true });
     await writeFile(join(sourcePath, 'ignored-skill', 'SKILL.md'), '# Ignored');
 
-    const config = {
-      version: 1 as const,
-      conflict_resolution: 'manual' as const,
-      agents: {},
-      links: {},
-      servers: {},
+    const config = makeConfig({
       sources: {
         'my-source': {
           type: 'local',
@@ -450,7 +427,7 @@ describe('rebuildSkillsRegistry', () => {
           ignore: ['ignored-skill']
         }
       }
-    };
+    });
 
     const registry = await rebuildSkillsRegistry(homeDir, config);
 
@@ -466,19 +443,14 @@ describe('rebuildSkillsRegistry', () => {
     await mkdir(join(sourcePath, 'manual-skill'), { recursive: true });
     await writeFile(join(sourcePath, 'manual-skill', 'SKILL.md'), '# Source version');
 
-    const config = {
-      version: 1 as const,
-      conflict_resolution: 'manual' as const,
-      agents: {},
-      links: {},
-      servers: {},
+    const config = makeConfig({
       sources: {
         'my-source': {
           type: 'local',
           path: sourcePath
         }
       }
-    };
+    });
 
     const registry = await rebuildSkillsRegistry(homeDir, config);
 
@@ -492,19 +464,14 @@ describe('rebuildSkillsRegistry', () => {
     await mkdir(join(sourcePath, 'not-a-skill'), { recursive: true });
     await writeFile(join(sourcePath, 'not-a-skill', 'README.md'), '# Not a skill');
 
-    const config = {
-      version: 1 as const,
-      conflict_resolution: 'manual' as const,
-      agents: {},
-      links: {},
-      servers: {},
+    const config = makeConfig({
       sources: {
         'my-source': {
           type: 'local',
           path: sourcePath
         }
       }
-    };
+    });
 
     const registry = await rebuildSkillsRegistry(homeDir, config);
 
@@ -517,12 +484,7 @@ describe('rebuildSkillsRegistry', () => {
     await mkdir(join(httpSourcePath, 'http-skill'), { recursive: true });
     await writeFile(join(httpSourcePath, 'http-skill', 'SKILL.md'), '# HTTP Skill');
 
-    const config = {
-      version: 1 as const,
-      conflict_resolution: 'manual' as const,
-      agents: {},
-      links: {},
-      servers: {},
+    const config = makeConfig({
       sources: {
         'my-http-source': {
           type: 'http',
@@ -530,7 +492,7 @@ describe('rebuildSkillsRegistry', () => {
           url: 'https://example.com/skills.zip'
         }
       }
-    };
+    });
 
     const registry = await rebuildSkillsRegistry(homeDir, config);
 

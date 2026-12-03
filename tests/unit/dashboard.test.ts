@@ -8,6 +8,7 @@ import { getSyncPaths, saveConfig } from '../../src/config/config.js';
 import { saveServerManifest, type ServerManifest } from '../../src/core/manifest.js';
 import { formatDashboardSummary, loadDashboardSummary } from '../../src/dashboard.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('dashboard summary', () => {
   const tempDirs = useTempDirs();
@@ -81,15 +82,12 @@ describe('dashboard summary', () => {
     );
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
+      makeConfig({
         agents: {
           claude: claudeDir,
           cursor: cursorDir,
           hermes: join(homeDir, '.hermes', 'skills')
         },
-        links: {},
         servers: {
           dev: { host: 'dev.example.com', remote_agents: {} },
           prod: { host: 'prod.example.com', remote_agents: {} }
@@ -99,7 +97,7 @@ describe('dashboard summary', () => {
           'local-tools': { type: 'local', url: sourceTwoDir, path: 'skills' }
         },
         private_agents: ['cursor', 'hermes']
-      },
+      }),
       homeDir
     );
 

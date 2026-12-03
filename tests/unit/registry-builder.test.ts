@@ -3,8 +3,8 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { SyncSkillConfig } from '../../src/config/config.js';
 import { rebuildRegistryV2 } from '../../src/core/registry-builder.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('registry-builder', () => {
   let tempDir: string;
@@ -25,10 +25,7 @@ describe('registry-builder', () => {
     await writeFile(join(skillPath, 'SKILL.md'), '# My Skill');
     await writeFile(join(skillPath, 'index.ts'), 'export const x = 1;');
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
+    const config = makeConfig({
       sources: {
         'my-http-source': {
           type: 'http',
@@ -36,10 +33,8 @@ describe('registry-builder', () => {
           path: sourcePath
         }
       },
-      links: {},
-      servers: {},
       private_agents: []
-    };
+    });
 
     const registry = await rebuildRegistryV2(tempDir, config);
 
@@ -55,10 +50,7 @@ describe('registry-builder', () => {
     await mkdir(skillPath, { recursive: true });
     await writeFile(join(skillPath, 'SKILL.md'), '# Local Skill');
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
+    const config = makeConfig({
       sources: {
         local: {
           type: 'local',
@@ -66,10 +58,8 @@ describe('registry-builder', () => {
           url: sourcePath
         }
       },
-      links: {},
-      servers: {},
       private_agents: []
-    };
+    });
 
     const registry = await rebuildRegistryV2(tempDir, config);
 
@@ -80,10 +70,7 @@ describe('registry-builder', () => {
     const sourcePath = join(tempDir, 'http-source');
     await mkdir(join(sourcePath, 'not-a-skill'), { recursive: true });
 
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
+    const config = makeConfig({
       sources: {
         remote: {
           type: 'http',
@@ -91,10 +78,8 @@ describe('registry-builder', () => {
           path: sourcePath
         }
       },
-      links: {},
-      servers: {},
       private_agents: []
-    };
+    });
 
     const registry = await rebuildRegistryV2(tempDir, config);
 

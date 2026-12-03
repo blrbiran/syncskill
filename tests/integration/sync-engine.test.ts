@@ -13,6 +13,7 @@ import { hashSkillDirectory, loadManifestHistory, loadServerManifest, saveServer
 import { loadReceiverBackup, saveReceiverBackup } from '../../src/core/server.js';
 import { pullFromServer, pullFromServers, pushToServers, syncServer, syncServers } from '../../src/core/sync_engine.js';
 import { type TransportRuntime } from '../../src/core/transport.js';
+import { makeConfig } from '../helpers/config.js';
 
 function createRuntime(options: {
   remoteManifest?: string;
@@ -69,11 +70,7 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           beta: {
             host: 'beta.example.com',
@@ -83,9 +80,8 @@ describe('sync engine orchestration', () => {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -107,10 +103,7 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
+      makeConfig({
         links: {
           alpha: ['codex'],
           beta: ['claude']
@@ -123,9 +116,8 @@ describe('sync engine orchestration', () => {
               claude: '/srv/claude'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -224,19 +216,15 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
+      makeConfig({
         links: { welcome: ['codex'] },
         servers: {
           alpha: {
             host: 'alpha.example.com',
             agents: { codex: '/srv/codex' }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -261,10 +249,7 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
+      makeConfig({
         links: {
           welcome: ['claude']
         },
@@ -275,9 +260,8 @@ describe('sync engine orchestration', () => {
               stale: '/srv/stale'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -339,10 +323,7 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
+      makeConfig({
         links: {
           alpha: ['claude'],
           beta: ['claude']
@@ -355,9 +336,8 @@ describe('sync engine orchestration', () => {
               include: ['alpha']
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -394,19 +374,14 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -457,14 +432,9 @@ describe('sync engine orchestration', () => {
     setSyncDirOverride(syncDir);
     try {
       await saveConfig(
-        {
-          version: 1,
-          conflict_resolution: 'manual',
-          agents: {},
-          links: {},
-          servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } },
-          sources: {}
-        },
+        makeConfig({
+          servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } }
+        }),
         homeDir
       );
       const runtime = createRuntime({
@@ -494,19 +464,14 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -561,19 +526,14 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -617,19 +577,15 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
+      makeConfig({
         conflict_resolution: 'keep-local',
-        agents: {},
-        links: {},
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -670,19 +626,15 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
+      makeConfig({
         conflict_resolution: 'keep-local',
-        agents: {},
-        links: {},
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -722,19 +674,15 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
+      makeConfig({
         conflict_resolution: 'keep-local',
-        agents: {},
-        links: {},
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -774,19 +722,15 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
+      makeConfig({
         conflict_resolution: 'keep-local',
-        agents: {},
-        links: {},
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -829,19 +773,15 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
+      makeConfig({
         conflict_resolution: 'keep-remote',
-        agents: {},
-        links: {},
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -890,19 +830,14 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -941,20 +876,15 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
         },
-        sources: {},
         pull_backup: false
-      },
+      }),
       homeDir
     );
 
@@ -991,19 +921,14 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -1041,19 +966,14 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -1098,19 +1018,14 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -1155,19 +1070,14 @@ describe('sync engine orchestration', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -1216,19 +1126,14 @@ describe('sync engine orchestration', () => {
       tempDirs.push(homeDir);
 
       await saveConfig(
-        {
-          version: 1,
-          conflict_resolution: 'manual',
-          agents: {},
-          links: {},
+        makeConfig({
           servers: {
             alpha: {
               host: 'alpha.example.com',
               remote_agents: {}
             }
-          },
-          sources: {}
-        },
+          }
+        }),
         homeDir
       );
 
@@ -1311,19 +1216,14 @@ describe('sync engine orchestration', () => {
       tempDirs.push(homeDir);
 
       await saveConfig(
-        {
-          version: 1,
-          conflict_resolution: 'manual',
-          agents: {},
-          links: {},
+        makeConfig({
           servers: {
             alpha: {
               host: 'alpha.example.com',
               remote_agents: {}
             }
-          },
-          sources: {}
-        },
+          }
+        }),
         homeDir
       );
 
@@ -1400,19 +1300,14 @@ describe('sync engine orchestration', () => {
       tempDirs.push(homeDir);
 
       await saveConfig(
-        {
-          version: 1,
-          conflict_resolution: 'manual',
-          agents: {},
-          links: {},
+        makeConfig({
           servers: {
             alpha: {
               host: 'alpha.example.com',
               remote_agents: {}
             }
-          },
-          sources: {}
-        },
+          }
+        }),
         homeDir
       );
 
@@ -1535,20 +1430,15 @@ describe('sync engine orchestration', () => {
       tempDirs.push(homeDir);
 
       await saveConfig(
-        {
-          version: 1,
-          conflict_resolution: 'manual',
-          agents: {},
-          links: {},
+        makeConfig({
           servers: {
             alpha: {
               host: 'alpha.example.com',
               remote_agents: {},
               skills: { include: ['alpha'] }
             }
-          },
-          sources: {}
-        },
+          }
+        }),
         homeDir
       );
 
@@ -1588,11 +1478,7 @@ describe('sync engine orchestration', () => {
       tempDirs.push(homeDir);
 
       await saveConfig(
-        {
-          version: 1,
-          conflict_resolution: 'manual',
-          agents: {},
-          links: {},
+        makeConfig({
           servers: {
             alpha: {
               host: 'alpha.example.com',
@@ -1600,9 +1486,8 @@ describe('sync engine orchestration', () => {
               // Ruling: tester #480. This fixture names the remote's intended skills to exercise orphan cleanup.
               skills: { include: ['welcome'] }
             }
-          },
-          sources: {}
-        },
+          }
+        }),
         homeDir
       );
 
@@ -1669,11 +1554,7 @@ describe('sync engine orchestration', () => {
       tempDirs.push(homeDir);
 
       await saveConfig(
-        {
-          version: 1,
-          conflict_resolution: 'manual',
-          agents: {},
-          links: {},
+        makeConfig({
           servers: {
             alpha: {
               host: 'alpha.example.com',
@@ -1681,9 +1562,8 @@ describe('sync engine orchestration', () => {
               // Ruling: tester #480. This fixture names the remote's intended skills to exercise orphan cleanup.
               skills: { include: ['welcome'] }
             }
-          },
-          sources: {}
-        },
+          }
+        }),
         homeDir
       );
 
@@ -1742,11 +1622,7 @@ describe('sync engine orchestration', () => {
       tempDirs.push(homeDir);
 
       await saveConfig(
-        {
-          version: 1,
-          conflict_resolution: 'manual',
-          agents: {},
-          links: {},
+        makeConfig({
           servers: {
             alpha: {
               host: 'alpha.example.com',
@@ -1754,9 +1630,8 @@ describe('sync engine orchestration', () => {
               // Ruling: tester #480. This fixture names the remote's intended skills to exercise orphan cleanup.
               skills: { include: ['welcome'] }
             }
-          },
-          sources: {}
-        },
+          }
+        }),
         homeDir
       );
 
@@ -1803,10 +1678,7 @@ describe('sync engine orchestration', () => {
   it('plans push, pull, and sync from cached state without transport (#555)', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
     tempDirs.push(homeDir);
-    await saveConfig({
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
+    await saveConfig(makeConfig({
       links: { demo: ['claude'] },
       servers: {
         lab: {
@@ -1814,9 +1686,8 @@ describe('sync engine orchestration', () => {
           remote_agents: { claude: '~/.claude/skills' },
           skills: { include: ['demo'] }
         }
-      },
-      sources: {}
-    }, homeDir);
+      }
+    }), homeDir);
     const skillDir = join(homeDir, '.syncskill', 'skills', 'demo');
     await mkdir(skillDir, { recursive: true });
     await writeFile(join(skillDir, 'SKILL.md'), '# demo changed\n', 'utf8');
@@ -1876,17 +1747,12 @@ describe('sync engine orchestration', () => {
   it('keeps multi-server pull and sync dry-runs on cached manifests before conflict resolution (#555)', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
     tempDirs.push(homeDir);
-    await saveConfig({
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
+    await saveConfig(makeConfig({
       servers: {
         alpha: { host: '192.0.2.1', remote_agents: {} },
         beta: { host: '192.0.2.2', remote_agents: {} }
-      },
-      sources: {}
-    }, homeDir);
+      }
+    }), homeDir);
     const runtime = createRuntime();
 
     const pulls = await pullFromServers(homeDir, ['alpha', 'beta'], {

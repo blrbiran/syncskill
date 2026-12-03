@@ -10,6 +10,7 @@ import { useTempDirs } from '../helpers/temp-dir.js';
 import { createDefaultConfig, getSyncPaths, loadConfig, saveConfig } from '../../src/config/config.js';
 import { hashSkillDirectory, saveServerManifest } from '../../src/core/manifest.js';
 import { createProgram } from '../../src/index.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('config CLI', () => {
   it('init, scan, and link list work together for one local skill', async () => {
@@ -158,19 +159,15 @@ describe('config CLI', () => {
     await mkdir(join(homeDir, '.syncskill', 'skills', 'unlink-test'), { recursive: true });
     await writeFile(join(homeDir, '.syncskill', 'skills', 'unlink-test', 'SKILL.md'), '# test', 'utf8');
 
-    await saveConfig({
-      version: 1,
-      conflict_resolution: 'manual',
+    await saveConfig(makeConfig({
       agents: {
         claude: join(homeDir, '.claude', 'skills'),
         cursor: join(homeDir, '.cursor', 'skills')
       },
       links: {
         'unlink-test': ['claude', 'cursor']
-      },
-      servers: {},
-      sources: {}
-    }, homeDir);
+      }
+    }), homeDir);
 
     await createProgram(homeDir).parseAsync(['node', 'syncskill', 'link', 'build'], { from: 'node' });
 
@@ -203,19 +200,15 @@ describe('config CLI', () => {
     await mkdir(join(homeDir, '.syncskill', 'skills', 'to-clear'), { recursive: true });
     await writeFile(join(homeDir, '.syncskill', 'skills', 'to-clear', 'SKILL.md'), '# test', 'utf8');
 
-    await saveConfig({
-      version: 1,
-      conflict_resolution: 'manual',
+    await saveConfig(makeConfig({
       agents: {
         claude: join(homeDir, '.claude', 'skills'),
         cursor: join(homeDir, '.cursor', 'skills')
       },
       links: {
         'to-clear': ['claude', 'cursor']
-      },
-      servers: {},
-      sources: {}
-    }, homeDir);
+      }
+    }), homeDir);
 
     await createProgram(homeDir).parseAsync(['node', 'syncskill', 'link', 'build'], { from: 'node' });
 
@@ -246,19 +239,15 @@ describe('config CLI', () => {
     await mkdir(join(homeDir, '.syncskill', 'skills', 'to-unlink'), { recursive: true });
     await writeFile(join(homeDir, '.syncskill', 'skills', 'to-unlink', 'SKILL.md'), '# test', 'utf8');
 
-    await saveConfig({
-      version: 1,
-      conflict_resolution: 'manual',
+    await saveConfig(makeConfig({
       agents: {
         claude: join(homeDir, '.claude', 'skills'),
         cursor: join(homeDir, '.cursor', 'skills')
       },
       links: {
         'to-unlink': ['claude', 'cursor']
-      },
-      servers: {},
-      sources: {}
-    }, homeDir);
+      }
+    }), homeDir);
 
     await createProgram(homeDir).parseAsync(['node', 'syncskill', 'link', 'build'], { from: 'node' });
 

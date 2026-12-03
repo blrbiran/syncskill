@@ -25,13 +25,17 @@ describe('stale checkout handling', () => {
       await mkdir(checkoutDir, { recursive: true });
 
       // Initialize as git repo with wrong remote
-      await ctx.exec('git', ['init'], { cwd: checkoutDir });
-      await ctx.exec('git', ['remote', 'add', 'origin', 'https://wrong.example.com/other.git'], { cwd: checkoutDir });
+      await ctx.exec('git', ['-C', checkoutDir, 'init']);
+      await ctx.exec('git', ['-C', checkoutDir, 'remote', 'add', 'origin', 'https://wrong.example.com/other.git']);
 
       // Add stale content
       await writeFile(join(checkoutDir, 'stale.txt'), 'This is stale content\n', 'utf8');
-      await ctx.exec('git', ['add', '.'], { cwd: checkoutDir });
-      await ctx.exec('git', ['-c', 'user.name=Stale', '-c', 'user.email=stale@test.local', 'commit', '-m', 'Stale commit'], { cwd: checkoutDir });
+      await ctx.exec('git', ['-C', checkoutDir, 'add', '.']);
+      await ctx.exec('git', ['-C', checkoutDir, '-c', 'user.name=Stale', '-c', 'user.email=stale@test.local', 'commit', '-m', 'Stale commit']);
+      // ctx.exec always runs in the home dir (a `cwd` option was silently ignored), so the checkout is addressed with -C.
+      // Without this premise the case only repeats the non-git-dir case below.
+      const staleRemote = await ctx.exec('git', ['-C', checkoutDir, 'remote', 'get-url', 'origin']);
+      expect(staleRemote.stdout.trim()).toBe('https://wrong.example.com/other.git');
 
       // Verify stale directory exists with stale content
       await ctx.assertFileExists('.syncskill/.sources/correct-repo/checkout/stale.txt');

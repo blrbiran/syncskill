@@ -10,10 +10,10 @@ import { useTempDirs } from '../helpers/temp-dir.js';
 import YAML, { stringify } from 'yaml';
 
 import { createDefaultConfig, getSyncPaths, loadConfig, saveConfig } from '../../src/config/config.js';
-import type { SyncSkillConfig } from '../../src/config/config.js';
 import { addSourceFromUrl, buildSkillsIndex, buildSkillsRegistry, classifySameRepoScenario, detectArchiveFormat, detectArchiveFormatFromFilename, detectGitDefaultBranch, detectSourceType, discoverActiveSourceSkillNames, discoverAllSkills, discoverMaterializedSkillEntries, discoverSourceSkills, DirtySourceQuitError, findExistingSourceByUrl, findOrphanSkills, handleSameRepoMerge, listSources, loadSkillOwnershipState, loadSourceState, loadSkillsIndex, loadSkillsRegistry, materializeSource, parseContentDisposition, resolveLinkedSkillSourcePath, resolveSkillPath, SameRepoScenario, saveSkillsIndex, saveSkillsRegistry, scanSkillsInDirectory, scanSkillsInSource, updateSource } from '../../src/source.js';
 import type { SkillsRegistry } from '../../src/source.js';
 import { normalizeSkillsRegistry } from '../../src/core/skills-registry.js';
+import { makeConfig } from '../helpers/config.js';
 
 const { mockSelect } = vi.hoisted(() => ({
   mockSelect: vi.fn(),
@@ -134,18 +134,13 @@ describe('source module', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
+      makeConfig({
         sources: {
           zeta: { type: 'git', url: '/tmp/zeta.git', path: 'skills', branch: 'main' },
           alpha: { type: 'local', url: '/tmp/local-skills', path: '.' },
           broken: { type: 'git' }
         }
-      },
+      }),
       homeDir
     );
 
@@ -733,16 +728,11 @@ sources:
     await git(['push', '-u', 'origin', 'main'], workRepoDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
+      makeConfig({
         sources: {
           'git-source': { type: 'git', url: bareRepoDir, path: 'source.path', branch: 'main' }
         }
-      },
+      }),
       homeDir
     );
 
@@ -796,16 +786,11 @@ sources:
     await git(['push', '-u', 'origin', 'main'], workRepoDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
+      makeConfig({
         sources: {
           'git-source': { type: 'git', url: bareRepoDir, path: 'source.path', branch: 'main' }
         }
-      },
+      }),
       homeDir
     );
 
@@ -858,16 +843,11 @@ sources:
     await git(['push', '-u', 'origin', 'main'], workRepoDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
+      makeConfig({
         sources: {
           'git-source': { type: 'git', url: bareRepoDir, path: 'source.path', branch: 'main' }
         }
-      },
+      }),
       homeDir
     );
 
@@ -904,16 +884,11 @@ sources:
     await git(['push', '-u', 'origin', 'main'], workRepoDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
+      makeConfig({
         sources: {
           'git-source': { type: 'git', url: bareRepoDir, path: 'source.path', branch: 'main' }
         }
-      },
+      }),
       homeDir
     );
 
@@ -984,16 +959,11 @@ sources:
     await git(['push', '-u', 'origin', 'main'], workRepoDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
+      makeConfig({
         sources: {
           'git-source': { type: 'git', url: bareRepoDir, path: 'source.path', branch: 'main' }
         }
-      },
+      }),
       homeDir
     );
 
@@ -1044,17 +1014,12 @@ sources:
     await git(['push', '-u', 'origin', 'main'], workRepoDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
+      makeConfig({
         sources: {
           'local-source': { type: 'local', url: sharedRoot, path: '.' },
           'git-source': { type: 'git', url: bareRepoDir, path: 'source.path', branch: 'main' }
         }
-      },
+      }),
       homeDir
     );
 
@@ -1404,8 +1369,7 @@ describe('discoverAllSkills', () => {
 
 describe('findOrphanSkills', () => {
   it('returns skills only owned by the target source', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
+    const config = makeConfig({
       agents: { claude: '~/.claude/skills' },
       links: {
         'skill-a': ['*'],
@@ -1416,9 +1380,7 @@ describe('findOrphanSkills', () => {
         'source-one': { type: 'git', url: 'https://example.com/repo.git', path: '.' },
         'source-two': { type: 'git', url: 'https://example.com/other.git', path: '.' },
       },
-      servers: {},
-      conflict_resolution: 'manual',
-    };
+    });
     const ownershipState = {
       owners: {
         'skill-a': 'source-one',
@@ -1434,16 +1396,13 @@ describe('findOrphanSkills', () => {
   });
 
   it('excludes skills that exist in local skills directory', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
+    const config = makeConfig({
       agents: { claude: '~/.claude/skills' },
       links: { 'skill-a': ['*'] },
       sources: {
         'source-one': { type: 'git', url: 'https://example.com/repo.git', path: '.' },
       },
-      servers: {},
-      conflict_resolution: 'manual',
-    };
+    });
     const ownershipState = {
       owners: { 'skill-a': 'source-one' },
     };
@@ -1455,16 +1414,12 @@ describe('findOrphanSkills', () => {
   });
 
   it('returns empty array when source owns no skills', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
+    const config = makeConfig({
       agents: { claude: '~/.claude/skills' },
-      links: {},
       sources: {
         'source-one': { type: 'git', url: 'https://example.com/repo.git', path: '.' },
       },
-      servers: {},
-      conflict_resolution: 'manual',
-    };
+    });
     const ownershipState = { owners: {} };
     const localSkills = new Set<string>();
 
@@ -2541,7 +2496,7 @@ describe('addSourceFromUrl with skills-registry', () => {
 
     const configBefore = await loadConfig(homeDir);
     configBefore.sources['org-repo'] = {
-      ...configBefore.sources['org-repo'],
+      ...(configBefore.sources['org-repo'] as Record<string, unknown>),
       ignore: ['skill-b']
     };
     await saveConfig(configBefore, homeDir);
@@ -2679,14 +2634,9 @@ describe('a local source configured with an absolute path', () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'src-tilde-'));
     tempDirs.push(homeDir);
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
+      makeConfig({
         sources: { tilde: { type: 'local', path: '~/my-skills' } }
-      },
+      }),
       homeDir
     );
 

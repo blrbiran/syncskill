@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
+import type { ConfiguredServer } from '../../src/config/config.js';
 import { deleteRemoteSkills, listRemoteSkills, receiverNeedsUpdate, takeOverRemoteSkill, type TransportRuntime } from '../../src/core/transport.js';
 
 const receiverPath = new URL('../../src/receiver/sync_receiver.mjs', import.meta.url).pathname;
@@ -38,10 +39,11 @@ function createRuntime(stdoutByCommand: Record<string, string> = {}, errorByComm
   };
 }
 
-const testServer = {
+const testServer: ConfiguredServer = {
   name: 'test-server',
   host: 'example.com',
-  user: 'testuser'
+  user: 'testuser',
+  remote_agents: {}
 };
 
 describe('receiverNeedsUpdate', () => {
@@ -81,10 +83,11 @@ describe('receiverNeedsUpdate', () => {
   });
 });
 
-const mockServer = {
+const mockServer: ConfiguredServer = {
   name: 'mock-server',
   host: 'mock.example.com',
-  user: 'mockuser'
+  user: 'mockuser',
+  remote_agents: {}
 };
 
 describe('listRemoteSkills', () => {

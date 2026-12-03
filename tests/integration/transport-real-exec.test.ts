@@ -7,6 +7,7 @@ import { useTempDirs } from '../helpers/temp-dir.js';
 import { saveConfig, type ConfiguredServer } from '../../src/config/config.js';
 import { pushToServers } from '../../src/core/sync_engine.js';
 import { createTransportRuntime, deployReceiver, listRemoteSkills } from '../../src/core/transport.js';
+import { makeConfig } from '../helpers/config.js';
 
 /**
  * Tester #456 (residual): the earlier criteria threw hand-written `ssh exited with code 255: …` text, which only the
@@ -103,10 +104,9 @@ describe('transport failures in the real execFile error shape (#456)', () => {
     async function push(rsyncScript: string, ...flags: string[]) {
       const home = await mkdtemp(join(tmpdir(), 'syncskill-transfer-'));
       tempDirs.push(home);
-      await saveConfig({
-        version: 1, conflict_resolution: 'manual', agents: {}, links: {},
-        servers: { lab: { host: 'lab.example.invalid', remote_agents: {}, skills: { include: ['alpha'] } } }, sources: {},
-      }, home);
+      await saveConfig(makeConfig({
+        servers: { lab: { host: 'lab.example.invalid', remote_agents: {}, skills: { include: ['alpha'] } } },
+      }), home);
       const skill = join(home, '.syncskill', 'skills', 'alpha');
       await mkdir(skill, { recursive: true });
       await writeFile(join(skill, 'SKILL.md'), '# alpha\n');

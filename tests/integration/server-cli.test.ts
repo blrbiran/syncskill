@@ -9,6 +9,7 @@ import { loadConfig, saveConfig } from '../../src/config/config.js';
 import { saveReceiverBackup } from '../../src/core/server.js';
 import { ExitCode } from '../../src/cli/exit-codes.js';
 import { createProgram } from '../../src/index.js';
+import { makeConfig } from '../helpers/config.js';
 
 describe('remote CLI', () => {
   const tempDirs = useTempDirs();
@@ -22,17 +23,12 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           beta: { host: 'beta.example.com', remote_agents: {} },
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -48,11 +44,7 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           beta: { host: 'beta.example.com', remote_agents: {} },
           alpha: {
@@ -61,9 +53,8 @@ describe('remote CLI', () => {
             identity_file: '/secret/path/id_syncskill',
             remote_agents: {}
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -87,11 +78,7 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -100,9 +87,8 @@ describe('remote CLI', () => {
             identity_file: '/Users/demo/.ssh/id_syncskill',
             remote_agents: { claude: '/srv/skills' }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -135,19 +121,14 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: { claude: '~/.claude/skills' }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -197,11 +178,7 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -210,9 +187,8 @@ describe('remote CLI', () => {
               codex: '~/.codex/skills'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -269,19 +245,14 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
             remote_agents: { claude: '~/.claude/skills' }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -315,14 +286,7 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: {},
-        sources: {}
-      },
+      makeConfig(),
       homeDir
     );
 
@@ -363,7 +327,7 @@ describe('remote CLI', () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-server-cli-'));
     tempDirs.push(homeDir);
     await saveConfig(
-      { version: 1, conflict_resolution: 'manual', agents: {}, links: {}, servers: {}, sources: {} },
+      makeConfig(),
       homeDir
     );
 
@@ -405,14 +369,9 @@ describe('remote CLI', () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-server-cli-'));
     tempDirs.push(homeDir);
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
-        servers: { alpha: fullServer },
-        sources: {}
-      },
+      makeConfig({
+        servers: { alpha: fullServer }
+      }),
       homeDir
     );
     return homeDir;
@@ -451,7 +410,7 @@ describe('remote CLI', () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-server-cli-'));
     tempDirs.push(homeDir);
     await saveConfig(
-      { version: 1, conflict_resolution: 'manual', agents: {}, links: {}, servers: {}, sources: {} },
+      makeConfig(),
       homeDir
     );
 
@@ -514,17 +473,12 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} },
           beta: { host: 'beta.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -542,16 +496,11 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -577,16 +526,11 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -630,16 +574,11 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -675,16 +614,11 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -702,16 +636,11 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -732,16 +661,11 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -762,16 +686,11 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -805,11 +724,7 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: {
             host: 'alpha.example.com',
@@ -818,9 +733,8 @@ describe('remote CLI', () => {
               codex: '~/.codex/skills'
             }
           }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 
@@ -858,16 +772,11 @@ describe('remote CLI', () => {
     tempDirs.push(homeDir);
 
     await saveConfig(
-      {
-        version: 1,
-        conflict_resolution: 'manual',
-        agents: {},
-        links: {},
+      makeConfig({
         servers: {
           alpha: { host: 'alpha.example.com', remote_agents: {} }
-        },
-        sources: {}
-      },
+        }
+      }),
       homeDir
     );
 

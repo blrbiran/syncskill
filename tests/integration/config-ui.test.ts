@@ -9,7 +9,7 @@ import { createDefaultConfig, loadConfig, saveConfig } from '../../src/config/co
 import type { PromptApi, SSHHostConfig } from '../../src/config/config-ui.js';
 import { runConfigUi, safeSelect, applyMatrixToLinks, editServers, applyMatrixToRemote, parseSSHConfig, editLinksMatrix } from '../../src/config/config-ui.js';
 import { ExitPromptError } from '@inquirer/core';
-import type { SyncSkillConfig } from '../../src/config/config.js';
+import { makeConfig } from '../helpers/config.js';
 
 class PromptStub implements PromptApi {
   constructor(private readonly answers: unknown[]) {}
@@ -272,14 +272,10 @@ describe('editLinksMatrix', () => {
 
 describe('applyMatrixToLinks', () => {
   it('updates config.links from matrix selection', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '~/.claude/skills', hermes: '~/.hermes/skills' },
-      links: { 'skill-a': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'skill-a': ['claude'] }
+    });
 
     applyMatrixToLinks(config, {
       cancelled: false,
@@ -291,14 +287,9 @@ describe('applyMatrixToLinks', () => {
   });
 
   it('saves wildcard when all agents selected', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: { claude: '~/.claude/skills', hermes: '~/.hermes/skills' },
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig({
+      agents: { claude: '~/.claude/skills', hermes: '~/.hermes/skills' }
+    });
 
     applyMatrixToLinks(config, {
       cancelled: false,
@@ -309,14 +300,10 @@ describe('applyMatrixToLinks', () => {
   });
 
   it('removes link when no agents selected', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '~/.claude/skills' },
-      links: { 'skill-a': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'skill-a': ['claude'] }
+    });
 
     applyMatrixToLinks(config, {
       cancelled: false,
@@ -327,14 +314,10 @@ describe('applyMatrixToLinks', () => {
   });
 
   it('does not modify config when cancelled', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '~/.claude/skills' },
-      links: { 'skill-a': ['claude'] },
-      servers: {},
-      sources: {}
-    };
+      links: { 'skill-a': ['claude'] }
+    });
 
     applyMatrixToLinks(config, {
       cancelled: true,
@@ -347,14 +330,7 @@ describe('applyMatrixToLinks', () => {
 
 describe('editServers', () => {
   it('adds a new server to config', async () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig();
 
     const prompts = new PromptStub([
       'add',
@@ -377,14 +353,7 @@ describe('editServers', () => {
   });
 
   it('adds a server with identity file', async () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
-      servers: {},
-      sources: {}
-    };
+    const config = makeConfig();
 
     const prompts = new PromptStub([
       'add',
@@ -408,16 +377,11 @@ describe('editServers', () => {
   });
 
   it('removes a server from config', async () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
+    const config = makeConfig({
       servers: {
         'old-server': { host: 'old.example.com', user: 'root', port: 22, remote_agents: {} }
-      },
-      sources: {}
-    };
+      }
+    });
 
     const prompts = new PromptStub([
       'old-server',
@@ -432,17 +396,12 @@ describe('editServers', () => {
   });
 
   it('shows hint when adding 3rd server', async () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
+    const config = makeConfig({
       servers: {
         'server1': { host: 'a.example.com', user: 'root', port: 22, remote_agents: {} },
         'server2': { host: 'b.example.com', user: 'root', port: 22, remote_agents: {} }
-      },
-      sources: {}
-    };
+      }
+    });
 
     const prompts = new PromptStub([
       'add',
@@ -465,16 +424,11 @@ describe('editServers', () => {
   });
 
   it('shows hint on exit when server count crosses from <3 to >=3', async () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
+    const config = makeConfig({
       servers: {
         'server1': { host: 'a.example.com', user: 'root', port: 22, remote_agents: {} }
-      },
-      sources: {}
-    };
+      }
+    });
 
     // Add server2 and server3, then exit
     const prompts = new PromptStub([
@@ -508,18 +462,13 @@ describe('editServers', () => {
   });
 
   it('does not show exit hint when already had >=3 servers', async () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
+    const config = makeConfig({
       servers: {
         'server1': { host: 'a.example.com', user: 'root', port: 22, remote_agents: {} },
         'server2': { host: 'b.example.com', user: 'root', port: 22, remote_agents: {} },
         'server3': { host: 'c.example.com', user: 'root', port: 22, remote_agents: {} }
-      },
-      sources: {}
-    };
+      }
+    });
 
     // Just view and exit
     const prompts = new PromptStub(['back']) as unknown as PromptApi;
@@ -540,17 +489,14 @@ describe('editServers', () => {
 
 describe('applyMatrixToRemote', () => {
   it('updates server skills.include from matrix selection', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
+    const config = makeConfig({
       agents: { claude: '~/.claude/skills' },
       links: { 'skill-a': ['*'], 'skill-b': ['*'] },
       servers: {
         server1: { host: 'a.com', remote_agents: {} },
         server2: { host: 'b.com', remote_agents: {} }
-      },
-      sources: {}
-    };
+      }
+    });
 
     applyMatrixToRemote(config, {
       cancelled: false,
@@ -562,16 +508,11 @@ describe('applyMatrixToRemote', () => {
   });
 
   it('removes skills from server when no skills selected', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
+    const config = makeConfig({
       servers: {
         server1: { host: 'a.com', remote_agents: {}, skills: { include: ['old-skill'] } }
-      },
-      sources: {}
-    };
+      }
+    });
 
     applyMatrixToRemote(config, {
       cancelled: false,
@@ -582,16 +523,11 @@ describe('applyMatrixToRemote', () => {
   });
 
   it('does not modify config when cancelled', () => {
-    const config: SyncSkillConfig = {
-      version: 1,
-      conflict_resolution: 'manual',
-      agents: {},
-      links: {},
+    const config = makeConfig({
       servers: {
         server1: { host: 'a.com', remote_agents: {}, skills: { include: ['existing'] } }
-      },
-      sources: {}
-    };
+      }
+    });
 
     applyMatrixToRemote(config, {
       cancelled: true,
