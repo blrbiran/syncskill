@@ -36,6 +36,8 @@ export interface LinkStatus {
   brokenReason?: 'dangling' | 'unmanaged';
   /** The link's target path, for the doctor's message (never printed by the matrix). */
   target?: string;
+  /** #626: where the broken link itself is, so the doctor can name the exact file to remove. */
+  linkPath?: string;
 }
 
 const STATUS_SYMBOLS: Record<LinkStatus['state'], string> = {
@@ -597,16 +599,18 @@ export async function collectLinkStatus(homeDir: string, configOverride?: SyncSk
         const lstats = await lstat(targetDir);
 
         if (lstats.isSymbolicLink()) {
+          // #626: read the target before the stat that fails on a dangling link, so the doctor can say where it points.
+          let target: string | undefined;
           try {
-            const target = await readlink(targetDir);
+            target = await readlink(targetDir);
             await stat(targetDir);
             if (await isManagedSkillLink(homeDir, skill, targetDir)) {
               results.push({ skill, agent, state: 'linked' });
             } else {
-              results.push({ skill, agent, state: 'broken', brokenReason: 'unmanaged', target });
+              results.push({ skill, agent, state: 'broken', brokenReason: 'unmanaged', target, linkPath: targetDir });
             }
           } catch {
-            results.push({ skill, agent, state: 'broken', brokenReason: 'dangling' });
+            results.push({ skill, agent, state: 'broken', brokenReason: 'dangling', ...(target === undefined ? {} : { target }), linkPath: targetDir });
           }
         } else {
           results.push({ skill, agent, state: 'copied' });

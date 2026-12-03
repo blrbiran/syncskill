@@ -60,8 +60,9 @@ describe('checkLinkTargets (#510)', () => {
     await rm(testDir, { recursive: true, force: true });
   });
 
-  it('reports a dangling link as an error and an unmanaged one as a warning', async () => {
-    await symlink(join(testDir, 'gone'), join(agentDir, 'dead'));
+  it('reports a dangling link into the store as an error and an unmanaged one as a warning', async () => {
+    const deadTarget = join(syncDir, 'skills', 'dead');
+    await symlink(deadTarget, join(agentDir, 'dead'));
     const elsewhere = join(testDir, 'elsewhere');
     await mkdir(elsewhere, { recursive: true });
     await symlink(elsewhere, join(agentDir, 'other'));
@@ -71,13 +72,41 @@ describe('checkLinkTargets (#510)', () => {
     // mutation: read only the config (drop checkLinkTargets from diagnoseConfig) -> both absent, red
     expect(items).toContainEqual(expect.objectContaining({ code: DiagnosticCode.LINK_DANGLING, severity: 'error', path: 'agents.claude/dead' }));
     expect(items).toContainEqual(expect.objectContaining({ code: DiagnosticCode.LINK_UNMANAGED, severity: 'warning', path: 'agents.claude/other' }));
+    // #626: the person must see which file and which missing target; the target used to be dropped for dangling links.
+    const dead = items.find((item) => item.path === 'agents.claude/dead')!;
+    expect(dead.message).toContain(join(agentDir, 'dead'));
+    expect(dead.message).toContain(deadTarget);
+  });
+
+  // #626 / #533 residual: a test run's leftover link (target in a deleted temp sync dir) is not syncskill's. As an error it
+  // stopped push, pull and link with exit 3 although syncskill never made it, and doctor --fix would have deleted it.
+  it('reports a dangling link syncskill did not make as a warning with the exact rm, and the config can proceed', async () => {
+    const leftover = join(testDir, 'ss-del.qeAOZm', 'skills', 'stray');
+    await writeFile(join(syncDir, 'config.json'), JSON.stringify({
+      version: 1, conflict_resolution: 'manual', agents: { claude: agentDir }, links: { stray: ['claude'] }, servers: {}, sources: {}
+    }));
+    await symlink(leftover, join(agentDir, 'stray'));
+
+    const items = await checkLinkTargets(testDir);
+    const report = await diagnoseConfig({ version: 1, conflict_resolution: 'manual', agents: { claude: agentDir }, links: { stray: ['claude'] }, servers: {}, sources: {} } as never, join(syncDir, 'skills'), testDir);
+
+    expect(items).toEqual([expect.objectContaining({
+      code: DiagnosticCode.LINK_DANGLING_UNMANAGED,
+      severity: 'warning',
+      path: 'agents.claude/stray',
+      suggestion: `rm ${join(agentDir, 'stray')}`
+    })]);
+    expect(items[0]!.message).toContain(leftover);
+    expect(items[0]!.message).toContain('syncskill did not create this link');
+    expect(report.canProceed).toBe(true);
   });
 
   it('makes the config unhealthy and recommends the link command, not only the config entry', async () => {
-    await symlink(join(testDir, 'gone'), join(agentDir, 'dead'));
+    await symlink(join(syncDir, 'skills', 'dead'), join(agentDir, 'dead'));
     const report = await diagnoseConfig({ version: 1, conflict_resolution: 'manual', agents: { claude: agentDir }, links: { dead: ['claude'], other: ['claude'] }, servers: {}, sources: {} } as never, join(testDir, '.syncskill', 'skills'), testDir);
     const dangling = report.errors.find((item) => item.code === DiagnosticCode.LINK_DANGLING)!;
     expect(report.isHealthy).toBe(false);
+    expect(report.canProceed).toBe(false);
     expect(dangling.suggestion).toContain('syncskill link clear dead');
   });
 });
@@ -1114,6 +1143,19 @@ describe('formatDiagnosticReport', () => {
     expect(output).toContain('Warning');
     expect(output).toContain('1 error');
     expect(output).toContain('1 warning');
+  });
+
+  // #626: the suggestion was built for every item and printed by none, so doctor named problems but never the fix.
+  it('prints each item\'s suggestion under it', () => {
+    const output = formatDiagnosticReport({
+      errors: [{ code: DiagnosticCode.LINK_DANGLING, severity: 'error', message: 'm1', path: 'agents.claude/a', suggestion: 'syncskill link clear a' }],
+      warnings: [{ code: DiagnosticCode.LINK_DANGLING_UNMANAGED, severity: 'warning', message: 'm2', path: 'agents.claude/b', suggestion: "rm '/x y/b'" }],
+      isHealthy: false,
+      canProceed: false
+    });
+
+    expect(output).toContain('  m1\n  Fix: syncskill link clear a');
+    expect(output).toContain("  m2\n  Fix: rm '/x y/b'");
   });
 });
 

@@ -234,7 +234,8 @@ describe('linker', () => {
     const statuses = await collectLinkStatus(homeDir);
 
     // Tester #510: doctor tells the two kinds apart; the matrix still shows both as broken.
-    expect(statuses).toEqual([{ skill: 'broken-skill', agent: 'claude', state: 'broken', brokenReason: 'dangling' }]);
+    // #626: a dangling link keeps its target and its own path, so doctor can name both and the file to remove.
+    expect(statuses).toEqual([{ skill: 'broken-skill', agent: 'claude', state: 'broken', brokenReason: 'dangling', target: nonExistentSource, linkPath: targetDir }]);
   });
 
   it('distinguishes unconfigured cells from configured-but-missing cells', async () => {

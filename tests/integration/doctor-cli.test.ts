@@ -328,7 +328,8 @@ describe('syncskill doctor', () => {
   it('keeps recovery commands usable while blocking writes for a dangling link (#533)', async () => {
     const agentDir = join(homeDir, '.claude', 'skills');
     await mkdir(agentDir, { recursive: true });
-    await symlink(join(testDir, 'missing-skill'), join(agentDir, 'demo'));
+    // #626: a dangling link into syncskill's own store is the one that blocks; a foreign one is a warning (test below).
+    await symlink(join(skillsDir, 'demo'), join(agentDir, 'demo'));
     await mkdir(join(syncDir, 'manifests'), { recursive: true });
     await writeFile(configFile, JSON.stringify({
       version: 1,
@@ -382,7 +383,57 @@ describe('syncskill doctor', () => {
     const push = await runCli(['push', 'lab']);
     expect(push.code).toBe(3);
     expect(push.stderr).toContain('doctor --fix');
-  });
+
+    // #533/#626: a refused command under --json used to print 0 bytes; it now answers the error envelope.
+    const jsonPush = await runCli(['--json', 'push', 'lab']);
+    expect(jsonPush.code).toBe(3);
+    const events = jsonPush.stdout.trim().split('\n').map((line) => JSON.parse(line) as { type: string; ok?: boolean; code?: string; message?: string });
+    expect(events.at(-1)).toMatchObject({ type: 'result', ok: false, summary: { error: 'E_CONFIG_UNHEALTHY' } });
+    expect(events.find((event) => event.type === 'error')).toMatchObject({ code: 'E_CONFIG_UNHEALTHY', message: expect.stringContaining('agents.claude/demo') });
+
+    // Read-only remote commands are not writes: they run on an unhealthy config.
+    const include = await runCli(['--json', 'remote', 'include', 'list', 'lab']);
+    expect(include.code).toBe(0);
+    expect(JSON.parse(include.stdout.trim().split('\n').at(-1)!)).toMatchObject({ type: 'result', ok: true });
+   }, 60_000);
+
+  // #626 criterion 2 / #533 residual: the tester's ~/.claude/skills held links into deleted test sync dirs
+  // (/tmp/ss-del.*). syncskill never made them, yet they stopped push/link with exit 3, and doctor showed neither the
+  // target nor how to clean up.
+  it('does not block on a dangling link syncskill did not make, and doctor names its target and the rm (#626)', async () => {
+    const agentDir = join(homeDir, '.claude', 'skills');
+    await mkdir(agentDir, { recursive: true });
+    await mkdir(join(skillsDir, 'demo'), { recursive: true });
+    await writeFile(join(skillsDir, 'demo', 'SKILL.md'), '# demo\n');
+    const leftover = join(testDir, 'ss-del.qeAOZm', 'skills', 'demo');
+    await symlink(leftover, join(agentDir, 'demo'));
+    await writeFile(configFile, JSON.stringify({
+      version: 1, conflict_resolution: 'manual', agents: { claude: agentDir }, links: { demo: ['claude'] }, servers: {}, sources: {}
+    }));
+
+    const doctor = await runDoctor();
+    expect(doctor.code).toBe(0);
+    expect(doctor.stdout).toContain(`${join(agentDir, 'demo')} points at ${leftover}, which does not exist`);
+    expect(doctor.stdout).toContain('syncskill did not create this link');
+    expect(doctor.stdout).toContain(`Fix: rm ${join(agentDir, 'demo')}`);
+
+    // profile set is a config write behind the preflight gate, and touches no link.
+    let profile: { code: number; stdout: string };
+    try {
+      const result = await execFileAsync('node', [cliPath, '--json', 'profile', 'set', 'p1', 'demo'], { env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir } });
+      profile = { code: 0, stdout: result.stdout };
+    } catch (error: unknown) {
+      const execError = error as { stdout: string; code: number };
+      profile = { code: execError.code || 1, stdout: execError.stdout || '' };
+    }
+    expect(profile.code, profile.stdout).toBe(0);
+    expect(JSON.parse(await readFile(configFile, 'utf8')).profiles).toEqual({ p1: ['demo'] });
+
+    // doctor --fix never deletes a link it did not make.
+    const fix = await runDoctor(['--fix', '--yes']);
+    expect(fix.code).toBe(0);
+    expect(await readlink(join(agentDir, 'demo'))).toBe(leftover);
+   }, 30_000);
 
   it.each([
     [['link', 'set', 'demo', 'claude']],

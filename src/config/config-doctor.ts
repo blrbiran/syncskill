@@ -1,6 +1,7 @@
 import { access, copyFile, readFile, readdir, realpath } from 'node:fs/promises';
+import { dirname, relative, resolve, isAbsolute } from 'node:path';
 
-import { inspectAgentPath, isKnownLinkTarget, type SyncSkillConfig } from './config.js';
+import { getSyncPaths, inspectAgentPath, isKnownLinkTarget, loadConfig, type SyncSkillConfig } from './config.js';
 import { rebuildRegistryV2 } from '../core/registry-builder.js';
 import { resolveLocalSkills } from '../core/local-skills.js';
 import { discoverActiveSourceSkillNames, discoverActiveSourceSkillNamesWithFailures, resolveLocalSourceRoot } from '../source.js';
@@ -151,6 +152,9 @@ export const DiagnosticCode = {
   /** Tester #510: the links on disk, not only the config. A dangling target is an error; an existing but unmanaged
    *  target is a warning (the skill may have been linked by hand). */
   LINK_DANGLING: 'LINK_DANGLING',
+  /** #626/#533: a dangling link whose target was never under syncskill's store or a source (a test run's temp dir,
+   *  another tool's link). Not this tool's to block on or to delete: a warning naming the `rm` to run. */
+  LINK_DANGLING_UNMANAGED: 'LINK_DANGLING_UNMANAGED',
   LINK_UNMANAGED: 'LINK_UNMANAGED',
   /** Tester #586: an agent path that resolves outside an active --sync-dir boundary would write outside the
    *  relocated runtime; doctor names it instead of reporting a healthy config. */
@@ -372,18 +376,41 @@ export async function checkRegistryHealth(
  * Tester #510: doctor used to read only the config, while `link list` reads the disk -- so 5 symlinks pointing at deleted
  * directories were reported healthy. The same `collectLinkStatus` the list uses is the one fact this reads; a dangling
  * target is an error (a new session sees a skill that cannot be read), an unmanaged target a warning.
+ * #626/#533: only a dangling link into syncskill's own store or a configured source is an error. One pointing anywhere
+ * else (e.g. a deleted test sync dir) syncskill never made: it used to block push, pull and link with exit 3.
  */
-export async function checkLinkTargets(homeDir: string, config: SyncSkillConfig): Promise<DiagnosticItem[]> {
+export async function checkLinkTargets(homeDir: string, config?: SyncSkillConfig): Promise<DiagnosticItem[]> {
   const { collectLinkStatus } = await import('../linker.js');
+  const resolvedConfig = config ?? await loadConfig(homeDir);
+  const ownedRoots = [
+    getSyncPaths(homeDir).skillsDir,
+    ...Object.values(resolvedConfig.sources ?? {}).flatMap((source) => resolveLocalSourceRoot(source, homeDir) ?? [])
+  ].map((root) => resolve(root));
+  const isOwned = (target: string) => ownedRoots.some((root) => {
+    const rel = relative(root, target);
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  });
   const items: DiagnosticItem[] = [];
-  for (const link of await collectLinkStatus(homeDir, config)) {
+  for (const link of await collectLinkStatus(homeDir, resolvedConfig)) {
     if (link.state !== 'broken') continue;
     const path = `agents.${link.agent}/${link.skill}`;
+    const at = link.linkPath ?? `${link.agent}/${link.skill}`;
     if (link.brokenReason === 'dangling') {
+      const resolvedTarget = link.target === undefined ? undefined : resolve(dirname(at), link.target);
+      if (resolvedTarget !== undefined && !isOwned(resolvedTarget)) {
+        items.push({
+          code: DiagnosticCode.LINK_DANGLING_UNMANAGED,
+          severity: 'warning',
+          message: `${at} points at ${link.target}, which does not exist. syncskill did not create this link (its target is outside the store ${ownedRoots[0]} and every configured source); it may be left over from a test run or another tool, and doctor --fix leaves it alone`,
+          path,
+          suggestion: `rm ${shellQuote(at)}`
+        });
+        continue;
+      }
       items.push({
         code: DiagnosticCode.LINK_DANGLING,
         severity: 'error',
-        message: `Skill link "${link.skill}" for agent "${link.agent}" points at a target that does not exist${link.target ? `: ${link.target}` : ''}`,
+        message: `${at} (skill "${link.skill}", agent "${link.agent}") points at ${link.target ?? 'a target'}, which does not exist`,
         path,
         suggestion: `Remove the dangling link: syncskill link clear ${link.skill} (or rebuild it with syncskill link build)`
       });
@@ -398,6 +425,10 @@ export async function checkLinkTargets(homeDir: string, config: SyncSkillConfig)
     }
   }
   return items;
+}
+
+function shellQuote(value: string): string {
+  return /^[\w./~@%+=:,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 async function checkIncludeVisible(config: SyncSkillConfig, homeDir: string): Promise<DiagnosticItem[]> {
@@ -559,15 +590,18 @@ export function formatDiagnosticReport(report: DiagnosticReport): string {
   lines.push('─'.repeat(40));
   lines.push('');
 
+  // #626: the suggestion (the command that fixes the item) used to be built and never printed.
   for (const error of report.errors) {
     lines.push(`✗ Error: ${error.path}`);
     lines.push(`  ${error.message}`);
+    if (error.suggestion) lines.push(`  Fix: ${error.suggestion}`);
     lines.push('');
   }
 
   for (const warning of report.warnings) {
     lines.push(`⚠ Warning: ${warning.path}`);
     lines.push(`  ${warning.message}`);
+    if (warning.suggestion) lines.push(`  Fix: ${warning.suggestion}`);
     lines.push('');
   }
 
@@ -599,9 +633,9 @@ export async function autoDiagnoseConfig(
   config: SyncSkillConfig | null,
   skillsDir: string,
   homeDir: string
-): Promise<{ healthy: boolean; canProceed: boolean }> {
+): Promise<{ healthy: boolean; canProceed: boolean; errors: DiagnosticItem[] }> {
   if (!config) {
-    return { healthy: true, canProceed: true };
+    return { healthy: true, canProceed: true, errors: [] };
   }
 
   const report = await diagnoseConfig(config, skillsDir, homeDir);
@@ -614,5 +648,5 @@ export async function autoDiagnoseConfig(
     }
   }
 
-  return { healthy: report.isHealthy, canProceed: report.canProceed };
+  return { healthy: report.isHealthy, canProceed: report.canProceed, errors: report.errors };
 }

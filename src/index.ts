@@ -205,6 +205,8 @@ const UNHEALTHY_CONFIG_READ_COMMANDS = new Set([
   'source list',
   'remote list',
   'remote show',
+  'remote check',
+  'remote include list',
   'remote agent ls',
   'remote link ls',
   'link list',
@@ -219,10 +221,21 @@ function canRunWithUnhealthyConfig(command: Command, planMode: boolean): boolean
   return UNHEALTHY_CONFIG_READ_COMMANDS.has(getCommandPath(command));
 }
 
-async function runCommandPreflight(homeDir: string): Promise<{ healthy: boolean; canProceed: boolean }> {
+async function runCommandPreflight(homeDir: string): Promise<Awaited<ReturnType<typeof autoDiagnoseConfig>>> {
   const config = await loadConfig(homeDir);
   const { skillsDir } = getSyncPaths(homeDir);
   return autoDiagnoseConfig(config, skillsDir, homeDir);
+}
+
+/** #533/#626: a refused command used to exit 3 with nothing on stdout, so `--json` callers got no envelope at all. */
+function failForUnhealthyConfig(command: string, errors: Array<{ path: string; message: string }>): never {
+  const shown = errors.slice(0, 3).map((item) => `${item.path}: ${item.message}`).join('; ');
+  const more = errors.length > 3 ? `; and ${errors.length - 3} more` : '';
+  return failWithOutputError(
+    'E_CONFIG_UNHEALTHY',
+    `\`${command}\` did not run: the config has ${errors.length} error${errors.length === 1 ? '' : 's'}: ${shown}${more}`,
+    'Run `syncskill doctor` to see each error with its fix, or `syncskill doctor --fix` to repair'
+  );
 }
 
 function failForNeedsInput(message: string, hint: string): never {
@@ -1633,8 +1646,7 @@ export function createProgram(homeDir?: string): Command {
         // them before any link is written; they keep skipping the manifest auto-refresh they always skipped.
         const diagnosis = await runCommandPreflight(resolvedHomeDir);
         if (!diagnosis.canProceed) {
-          process.exit(ExitCode.CONFIG_ERROR);
-          return;
+          return failForUnhealthyConfig(commandName, diagnosis.errors);
         }
         return;
       }
@@ -1644,8 +1656,7 @@ export function createProgram(homeDir?: string): Command {
 
       const diagnosis = await runCommandPreflight(resolvedHomeDir);
       if (!diagnosis.canProceed && !canRunWithUnhealthyConfig(actionCommand, globalFlags.plan === true)) {
-        process.exit(ExitCode.CONFIG_ERROR);
-        return;
+        return failForUnhealthyConfig(commandName, diagnosis.errors);
       }
       // inject copies a snapshot and must not rewrite stored manifests (spec 5.6); many run in parallel.
       // Tester #474: status and every --dry-run are read-only -- they refresh in memory and write nothing.
@@ -4065,6 +4076,7 @@ export function createProgram(homeDir?: string): Command {
           for (const item of manualItems) {
             console.log(`⚠ ${item.path}`);
             console.log(`  ${item.message}`);
+            if (item.suggestion) console.log(`  Fix: ${item.suggestion}`);
           }
           console.log('');
         }
@@ -4082,6 +4094,7 @@ export function createProgram(homeDir?: string): Command {
         for (const item of manualItems) {
           console.log(`⚠ ${item.path}`);
           console.log(`  ${item.message}`);
+          if (item.suggestion) console.log(`  Fix: ${item.suggestion}`);
         }
         console.log('');
       }
