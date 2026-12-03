@@ -11,6 +11,7 @@ const SCRIPT = `#!/bin/sh
 case "$*" in
   *" ls "*) printf '%s\\n' $FAKE_SSH_LISTING ;;
   *" manifest") printf '%s' "$FAKE_SSH_MANIFEST_JSON" ;;
+  *" apply-links-only"*) printf '%s' '{"links_applied":true}' ;;
   *" scan-skills") "__NODE__" -e 'process.stdout.write(require(process.argv[1]).scanSkillsFromManifest(process.env.FAKE_SSH_MANIFEST_JSON))' "__SCAN__" ;;
 esac
 exit 0

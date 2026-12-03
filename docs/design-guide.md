@@ -228,7 +228,7 @@ Phase 2: TRANSPORT (rsync)
   └─ Fallback to Node file-by-file transfer if no rsync
 
 Phase 3: RECONCILE (remote receiver)
-  ├─ SSH exec "node ~/.syncskill/sync_receiver.mjs apply"
+  ├─ SSH exec "node ~/.syncskill/sync_receiver.mjs apply-links-only"
   ├─ Create/update agent directory symlinks
   ├─ Update both manifests
   └─ Fetch final manifest for confirmation
@@ -251,7 +251,7 @@ The push operation follows these steps:
 11. **Remote cleanup**: delete the planned deletions after all content. Prompt for confirmation before deletion (unless -y/--yes with --yes-destructive).
 12. **Update manifest**: Set `remote_hash=local_hash, recorded_hash=local_hash` for pushed skills; a row whose two sides are equal re-records a stale baseline.
 13. **Push manifest**: Send updated manifest to remote.
-14. **Apply**: Execute `sync_receiver.mjs apply` to create/clean agent symlinks (entries in `skills/` that are not real directories are left alone).
+14. **Apply links**: Execute `sync_receiver.mjs apply-links-only` to reconcile agent symlinks without changing skill directories or the manifest. An older receiver that does not implement this command is refused; the controller does not fall back to legacy `apply`.
 
 Pull runs the same steps 1-5. It never writes, deletes or resolves toward the remote at a source-backed path (`pull-source-backed`); the row keeps its state.
 

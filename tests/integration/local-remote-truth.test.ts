@@ -3,9 +3,10 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { applyRemoteLinks } from '../../src/core/transport.js';
 import { hashSkillDirectory } from '../../src/core/manifest.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
-import { createLocalRemote, errorCode, readCalls, remoteWrites, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
+import { createLocalRemote, errorCode, localRuntime, readCalls, remoteWrites, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
 
 /**
  * Spec docs/superpowers/specs/2026-12-02-local-and-remote-truth-design.md §10. The remote is a local temp directory
@@ -83,6 +84,63 @@ describe('local and remote truth', { timeout: 30_000 }, () => {
     });
     return remote;
   }
+
+  it.each(['apply-links-only', 'apply-links-only --preserve-remote-skills', 'apply', 'apply-preserving-skills'])('%s only reconciles links and leaves crash backups and the manifest intact', async (invocation) => {
+    const [command, ...args] = invocation.split(' ');
+    const remote = await fixture();
+    await writeConfig(remote, { links: { keep: ['claude'] } });
+    await writeSkill(join(remote.syncDir, 'skills', 'keep'), '# keep\n');
+    const seed = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    expect(seed.status, seed.stdout + seed.stderr).toBe(0);
+    const skills = join(remote.remoteRoot, 'skills');
+    const remoteFiles = ['.demo.backup-crash', '.demo.staging-in-flight', 'unlisted', 'tombstone'];
+    for (const name of remoteFiles) await writeSkill(join(skills, name), `# ${name}\n`);
+    const manifestPath = join(remote.remoteRoot, 'manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    manifest.skills.tombstone = row(null);
+    manifest.skills.missing = row('old');
+    const before = JSON.stringify(manifest);
+    await writeFile(manifestPath, before, 'utf8');
+    const agent = join(remote.root, 'remote', 'agents', 'claude');
+    await rm(join(agent, 'keep'));
+
+    const result = await localRuntime(remote).exec('ssh', ['alpha.test', 'node', JSON.stringify(join(remote.remoteRoot, 'sync_receiver.mjs')), command, ...args]);
+
+    expect(JSON.parse(result.stdout)).toEqual(command === 'apply-links-only' ? { links_applied: true } : manifest);
+    expect(await readFile(manifestPath, 'utf8')).toBe(before);
+    expect(await readFile(join(agent, 'keep', 'SKILL.md'), 'utf8')).toBe('# keep\n');
+    for (const name of remoteFiles) expect(await readFile(join(skills, name, 'SKILL.md'), 'utf8')).toBe(`# ${name}\n`);
+    await expect(access(join(skills, 'missing'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('declines link apply without fallback if an old receiver replaces the deployed one before execution', async () => {
+    const remote = await fixture();
+    const path = join(remote.remoteRoot, 'sync_receiver.mjs');
+    const backup = join(remote.remoteRoot, 'skills', '.demo.backup-crash');
+    await writeSkill(backup, '# only copy\n');
+    // Executable model of the old receiver: unknown commands fail, legacy apply deletes unlisted directories.
+    const legacy = `import { rm } from 'node:fs/promises';
+const command = process.argv[2];
+if (command === 'apply') await rm(${JSON.stringify(backup)}, { recursive: true });
+else if (command !== 'apply-preserving-skills') throw new Error('Unsupported receiver command: ' + command);
+`;
+    let switched = false;
+    const runtime = localRuntime(remote, { before: async (_file, args) => {
+      if (!switched && ['apply-links-only', 'apply', 'apply-preserving-skills'].some((verb) => args.includes(verb))) {
+        expect(await readFile(path, 'utf8')).toContain("command === 'apply-links-only'");
+        await writeFile(path, legacy, 'utf8');
+        switched = true;
+      }
+    } });
+
+    await expect(applyRemoteLinks({ name: 'alpha', host: 'alpha.test', remote_repo: remote.remoteRoot, remote_agents: {} }, runtime))
+      .rejects.toThrow(/E_RECEIVER_UNSUPPORTED:.*apply-links-only/);
+
+    expect(switched).toBe(true);
+    expect(await readFile(join(backup, 'SKILL.md'), 'utf8')).toBe('# only copy\n');
+    expect((await readCalls(remote)).filter((line) => / apply(?:-preserving-skills|-links-only)?$/.test(line)).map((line) => line.split(' ').at(-1)))
+      .toEqual(['apply-links-only']);
+  });
 
   it('legacy remote manifest stops push', async () => {
     const remote = await legacyRemoteFixture();

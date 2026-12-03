@@ -682,9 +682,11 @@ export async function applyRemoteLinks(
   options: { preserveRemoteSkills?: boolean } = {}
 ): Promise<void> {
   await deployReceiver(server, runtime, receiverConfig);
-  // A distinct command fails safely if an old receiver is still installed.
-  const command = options.preserveRemoteSkills ? 'apply-preserving-skills' : 'apply';
-  await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), command]));
+  // Do not fall back: an older receiver swapped in after deployment can delete skills in its legacy `apply`.
+  const result = await askReceiver(server, runtime, 'apply-links-only', options.preserveRemoteSkills ? ['--preserve-remote-skills'] : []);
+  if (result?.links_applied !== true) {
+    throw new Error(`E_RECEIVER_INVALID_OUTPUT: ${server.name}'s receiver did not acknowledge link-only apply; run \`syncskill remote upgrade ${server.name}\` before retrying`);
+  }
 }
 
 /** A missing skills directory (first push to a server) is an empty list; anything else means the

@@ -25,6 +25,9 @@ function createRuntime(remoteSkills: string[], seed: WrittenManifest = { skills:
     deletes,
     written: () => written,
     async exec(file, args, options = {}) {
+      if (file === 'ssh' && args.includes('apply-links-only')) {
+        return { stdout: '{"links_applied":true}', stderr: '' };
+      }
       if (file === 'ssh' && args.at(-1) === 'manifest') return { stdout: '', stderr: '' };
       if (file === 'ssh' && args.at(-1) === 'write-manifest') {
         written = JSON.parse(options.stdin ?? '{}') as typeof written;

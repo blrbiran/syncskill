@@ -21,6 +21,10 @@ function createRuntime(remoteSkills: string[] = []): TransportRuntime & { calls:
   return {
     calls,
     async exec(file, args) {
+      if (file === 'ssh' && args.includes('apply-links-only')) {
+        calls.push({ file, args });
+        return { stdout: '{"links_applied":true}', stderr: '' };
+      }
       calls.push({ file, args });
       if (file === 'ssh' && args.at(-1) === 'manifest') {
         return { stdout: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} }), stderr: '' };

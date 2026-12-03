@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import process from 'node:process';
@@ -614,8 +614,15 @@ async function probeAccess() {
 async function applyLinks(preserveRemoteSkills) {
   const manifest = await readManifest();
   const config = await readJson(configFile, { remote_agents: {} });
-  const skillNames = Object.keys(manifest.skills).sort();
-  const managedSkillNames = skillNames.filter((skill) => manifest.skills[skill]?.remote_hash !== null);
+  const managedSkillNames = [];
+  for (const skill of Object.keys(manifest.skills).sort()) {
+    if (manifest.skills[skill]?.remote_hash === null) continue;
+    const entry = await lstat(join(skillsDir, skill)).catch((error) => {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (entry?.isDirectory()) managedSkillNames.push(skill);
+  }
   const managedSkills = new Set(managedSkillNames);
   const takeoverWarnings = [];
   const hasLinksConfig = typeof config.links === 'object' && config.links !== null && !Array.isArray(config.links);
@@ -656,7 +663,7 @@ async function applyLinks(preserveRemoteSkills) {
     for (const entry of await readdir(resolvedAgentDir, { withFileTypes: true })) {
       if (!expectedAgentSkills.has(entry.name) && entry.isSymbolicLink()
         && (!preserveRemoteSkills || managedSkills.has(entry.name))) {
-        await rm(join(resolvedAgentDir, entry.name), { recursive: true, force: true });
+        await unlink(join(resolvedAgentDir, entry.name));
       }
     }
 
@@ -668,7 +675,7 @@ async function applyLinks(preserveRemoteSkills) {
         const stats = await lstat(targetDir);
 
         if (stats.isSymbolicLink()) {
-          await rm(targetDir, { recursive: true, force: true });
+          await unlink(targetDir);
         } else {
           takeoverWarnings.push(`W_TAKEOVER_NEEDED: ${agent}/${skill} is not a syncskill-managed symlink; use \`remote takeover\` to replace`);
           continue;
@@ -681,83 +688,11 @@ async function applyLinks(preserveRemoteSkills) {
     }
   }
 
-  // An unset push scope cannot authorize cleanup of unlisted skills or manifest tombstones (#480).
-  if (!preserveRemoteSkills) {
-    const expectedSkills = new Set(skillNames);
-    for (const entry of await readdir(skillsDir, { withFileTypes: true }).catch(() => [])) {
-      // Spec 2026-12-02 I6: an entry that is not a real directory is not ours to remove (scan-skills names it unreadable).
-      if (!expectedSkills.has(entry.name) && entry.isDirectory()) {
-        await rm(join(skillsDir, entry.name), { recursive: true, force: true });
-      }
-    }
-  }
-
-  for (const skill of preserveRemoteSkills ? managedSkillNames : skillNames) {
-    await mkdir(join(skillsDir, skill), { recursive: true });
-  }
-
-  if (!preserveRemoteSkills) {
-    await Promise.all(
-      skillNames
-        .filter((skill) => !managedSkills.has(skill))
-        .map(async (skill) => {
-          const entry = await lstat(join(skillsDir, skill)).catch(() => null);
-          if (entry && !entry.isDirectory()) return;
-          await rm(join(skillsDir, skill), { recursive: true, force: true });
-        })
-    );
-  }
-
-  const existingSkillNames = (await readdir(skillsDir, { withFileTypes: true }).catch(() => []))
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
-
-  const nextSkillNames = skillNames.filter((skill) => existingSkillNames.includes(skill));
-
-  const nextManifestSkills = Object.fromEntries(
-    nextSkillNames.map((skill) => [skill, manifest.skills[skill]])
-  );
-
-  const nextManifest = {
-    ...manifest,
-    skills: nextManifestSkills
-  };
-
-  const finalizedSkillNames = Object.keys(nextManifest.skills).sort();
-
-  const finalizedManifest = {
-    ...nextManifest,
-    updated_at: new Date().toISOString(),
-    skills: Object.fromEntries(
-      await Promise.all(
-        finalizedSkillNames.map(async (skill) => {
-          const sourceDir = join(skillsDir, skill);
-          const remoteHash = await hashSkillDirectory(sourceDir);
-          const previous = nextManifest.skills[skill] ?? {};
-
-          return [
-            skill,
-            {
-              local_hash: previous.local_hash ?? null,
-              remote_hash: remoteHash,
-              recorded_hash: previous.recorded_hash ?? remoteHash,
-              direction: 'skip',
-              status: 'in-sync'
-            }
-          ];
-        })
-      )
-    )
-  };
-
-  await writeManifestAtomic(finalizedManifest);
-
   for (const warning of takeoverWarnings) {
     process.stderr.write(`${warning}\n`);
   }
 
-  process.stdout.write(`${JSON.stringify(finalizedManifest)}\n`);
+  return manifest;
 }
 
 async function main() {
@@ -787,8 +722,14 @@ async function main() {
     await scanAgents(process.argv.slice(3));
   } else if (command === 'probe-access') {
     await probeAccess();
+  } else if (command === 'apply-links-only') {
+    if (arg !== undefined && arg !== '--preserve-remote-skills') throw new Error(`Invalid apply-links-only option: ${arg}`);
+    await applyLinks(arg === '--preserve-remote-skills');
+    process.stdout.write(`${JSON.stringify({ links_applied: true })}\n`);
   } else if (command === 'apply' || command === 'apply-preserving-skills') {
-    await applyLinks(command === 'apply-preserving-skills');
+    // Old controllers keep working, but must not use apply as an implicit skill cleanup operation.
+    const manifest = await applyLinks(command === 'apply-preserving-skills');
+    process.stdout.write(`${JSON.stringify(manifest)}\n`);
   } else {
     throw new Error(`Unsupported receiver command: ${command ?? ''}`.trim());
   }

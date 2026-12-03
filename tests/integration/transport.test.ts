@@ -132,6 +132,10 @@ function createRuntime(stdoutByCommand: Record<string, string> = {}): TransportR
   return {
     calls,
     async exec(file, args, options = {}) {
+      if (file === 'ssh' && args.includes('apply-links-only')) {
+        calls.push({ file, args, stdin: typeof options.stdin === 'string' ? options.stdin : undefined });
+        return { stdout: '{"links_applied":true}', stderr: '' };
+      }
       const key = lookupKey(file, args);
       calls.push({
         file,
@@ -233,7 +237,8 @@ describe('transport', () => {
     });
   });
 
-  it('applyRemoteLinks runs receiver apply after uploading receiver config', async () => {
+  // Ruling: human approved rewriting necessary criteria (Orca session 74135111, 2026-12-03)
+  it('applyRemoteLinks calls link-only after uploading receiver config', async () => {
     const runtime = createRuntime();
 
     await applyRemoteLinks(
@@ -256,7 +261,13 @@ describe('transport', () => {
     );
 
     expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === "'cat > \"$HOME/.syncskill/receiver_config.json\"'" && call.stdin?.includes('"links"'))).toBe(true);
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'apply')).toBe(true);
+    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'apply-links-only')).toBe(true);
+  });
+
+  it('refuses a link-only reply that has no acknowledgement, even when ssh succeeds', async () => {
+    const runtime: TransportRuntime = { async exec() { return { stdout: '{}', stderr: '' }; } };
+    await expect(applyRemoteLinks({ name: 'alpha', host: 'alpha.example.invalid', remote_agents: {} }, runtime))
+      .rejects.toThrow('E_RECEIVER_INVALID_OUTPUT');
   });
 
   it('deployReceiver propagates bootstrap script errors', async () => {

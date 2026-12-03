@@ -103,7 +103,7 @@ export function remoteWrites(calls: string[]): string[] {
   return calls.filter((call) =>
     call.startsWith('rsync ') ||
     / write-manifest$/.test(call) ||
-    / apply(-preserving-skills)?$/.test(call) ||
+    / apply(?:-preserving-skills|-links-only(?: --preserve-remote-skills)?)?$/.test(call) ||
     / rm -rf /.test(call) ||
     / promote-skill /.test(call) ||
     / import-skill /.test(call)

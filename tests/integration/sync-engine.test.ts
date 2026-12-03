@@ -24,6 +24,10 @@ function createRuntime(options: {
   return {
     calls,
     async exec(file, args, execOptions = {}) {
+      if (file === 'ssh' && args.includes('apply-links-only')) {
+        calls.push({ file, args, stdin: typeof execOptions.stdin === 'string' ? execOptions.stdin : undefined });
+        return { stdout: '{"links_applied":true}', stderr: '' };
+      }
       calls.push({
         file,
         args,
@@ -244,6 +248,7 @@ describe('sync engine orchestration', () => {
     });
   });
 
+  // Ruling: human approved rewriting necessary criteria (Orca session 74135111, 2026-12-03)
   it('pushToServers uploads local-only changes, applies receiver links, and persists finalized manifest state', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
     tempDirs.push(homeDir);
@@ -296,7 +301,7 @@ describe('sync engine orchestration', () => {
 
     expect(runtime.calls.some((call) => call.file === 'rsync' && call.args.at(-1)?.includes('/.welcome.staging-') === true)).toBe(true);
     expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'write-manifest')).toBe(true);
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'apply')).toBe(true);
+    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'apply-links-only')).toBe(true);
     expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === "'cat > \"$HOME/.syncskill/receiver_config.json\"'" && call.stdin?.includes('"claude"') && call.stdin?.includes('"links"') && call.stdin?.includes('"welcome"') && !call.stdin?.includes('"stale"'))).toBe(true);
 
     const manifest = await loadServerManifest(homeDir, 'alpha');
