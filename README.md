@@ -145,6 +145,8 @@ Repeated installs from the same git or HTTP source reuse the existing source ent
 | `syncskill remote link ls/add/rm ...` | Inspect or edit remote skill links in the local receiver backup |
 | `syncskill remote takeover <server> <skill>` | Replace remote directories with syncskill-managed symlinks |
 
+To replace a configured remote, run `syncskill remote rm <name>` followed by `syncskill remote add <name> --host <host>` with the new options.
+
 When remote Node.js is installed by nvm, fnm, or volta and is missing from the non-interactive SSH `PATH`, set `node_bin` to its path on the remote host: absolute, or `~/…` for the remote home. Quote it in single quotes so your local shell does not expand `~` or `$HOME` to the local home. The same binary is checked during bootstrap and runs the receiver:
 
 ```bash
