@@ -55,8 +55,9 @@ describe('update --all --json (#521)', () => {
     vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', 'update', '--all', '-y'], { from: 'node' });
 
-    expect(lines).toHaveLength(1);
-    const event = JSON.parse(lines[0]!) as { type: string; summary: { results: Array<{ source: string; status: string; updated_at: unknown }>; warnings: string[] } };
+    const events = lines.map((line) => JSON.parse(line));
+    expect(events).toMatchObject([{ type: 'warning', code: 'W_CONFIG_ISSUES' }, { type: 'result', ok: true }]);
+    const event = events[1] as { summary: { results: Array<{ source: string; status: string; updated_at: unknown }>; warnings: string[] } };
     const state = await loadSourceState(homeDir, 'team');
     expect(state?.updated_at).toEqual(expect.any(String));
     expect(event.summary.results).toEqual([expect.objectContaining({ source: 'team', status: 'success', updated_at: state!.updated_at })]);

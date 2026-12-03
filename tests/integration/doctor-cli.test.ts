@@ -360,9 +360,8 @@ describe('syncskill doctor', () => {
 
     const jsonStatus = await runCli(['--json', 'status']);
     expect(jsonStatus.code).toBe(0);
-    const statusLines = jsonStatus.stdout.trim().split('\n');
-    expect(statusLines).toHaveLength(1);
-    expect(() => JSON.parse(statusLines[0])).not.toThrow();
+    const statusEvents = jsonStatus.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    expect(statusEvents).toMatchObject([{ type: 'warning', code: 'W_CONFIG_ISSUES' }, { type: 'result', ok: true }]);
 
     for (const args of [['scan'], ['scan', '--dry-run'], ['update']]) {
       const result = await runCli(args);
@@ -371,9 +370,8 @@ describe('syncskill doctor', () => {
 
     const jsonLinks = await runCli(['--json', 'link', 'list']);
     expect(jsonLinks.code).toBe(0);
-    const linkLines = jsonLinks.stdout.trim().split('\n');
-    expect(linkLines).toHaveLength(1);
-    expect(() => JSON.parse(linkLines[0])).not.toThrow();
+    const linkEvents = jsonLinks.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    expect(linkEvents).toMatchObject([{ type: 'warning', code: 'W_CONFIG_ISSUES' }, { type: 'result', ok: true }]);
 
     const textStatus = await runCli(['status']);
     expect(textStatus.code).toBe(0);

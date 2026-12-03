@@ -6,6 +6,7 @@ import { ExitCode, errorCodeToExitCode, type ExitCodeValue } from './exit-codes.
 export interface OutputOptions {
   json: boolean;
   noColor: boolean;
+  exit?: (code: number) => never;
 }
 
 /**
@@ -16,6 +17,8 @@ export class Output {
   private options: OutputOptions;
   private commandName: string = '';
   private events: OutputEvent[] = [];
+  private summary?: ResultEvent['summary'];
+  private finished = false;
 
   constructor(options: OutputOptions) {
     this.options = options;
@@ -99,6 +102,30 @@ export class Output {
       summary,
     };
     this.emit(event);
+  }
+
+  setResultSummary(summary: ResultEvent['summary']): void {
+    this.summary = summary;
+  }
+
+  finish(exitCode: number): void {
+    if (this.finished) return;
+    this.finished = true;
+
+    const failure = this.events.find((event): event is ErrorEvent => event.type === 'error');
+    if (this.summary === undefined && failure === undefined) return;
+
+    const details = exitCode !== ExitCode.SUCCESS && failure !== undefined ? {
+      error: failure.code,
+      message: failure.message,
+      ...(failure.hint !== undefined ? { hint: failure.hint } : {})
+    } : {};
+    this.result(exitCode === ExitCode.SUCCESS, { ...this.summary, ...details });
+  }
+
+  exit(code: number): never {
+    this.finish(code);
+    return (this.options.exit ?? process.exit)(code);
   }
 
   /**

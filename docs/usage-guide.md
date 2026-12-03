@@ -370,6 +370,8 @@ Recommended flow:
 5. Use `syncskill remote` / `syncskill config remote` to edit skill → server intent in the matrix UI when needed; this updates `config.json` and the next `push` seeds missing per-server backup links for included skills.
 6. Run `syncskill pull alpha` when you want to materialize remote skill contents locally.
 
+With `--json`, `refresh` ends with a `result` event whose `summary.data.servers` contains the refreshed status rows. A refresh can also emit `info` events with suggested remote agents.
+
 Note: `server probe` was removed in v2.
 
 If you need to validate connectivity, use your normal SSH command path first, then run `refresh`, `pull`, or `push` from syncskill.

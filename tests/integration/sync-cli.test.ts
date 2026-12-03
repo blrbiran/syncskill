@@ -906,7 +906,7 @@ describe('sync CLI', () => {
       data: {
         servers: [
           { server: 'alpha', ok: true, pushed: 1, pulled: 0, skipped: 0, conflicts: 0 },
-          { server: 'beta', ok: true, pushed: 0, pulled: 0, skipped: 1, conflicts: 1 }
+          { server: 'beta', ok: false, pushed: 0, pulled: 0, skipped: 1, conflicts: 1 }
         ],
         pushed: [{ skill: 'skill-a', server: 'alpha' }],
         skipped: [{ skill: 'skill-b', server: 'beta' }],
@@ -955,7 +955,7 @@ describe('sync CLI', () => {
     const events = consoleLog.mock.calls.map((call) => JSON.parse(call[0] as string));
     const resultEvent = events.find((event) => event.type === 'result');
     expect(resultEvent.command).toBe('pull');
-    expect(resultEvent.ok).toBe(true);
+    expect(resultEvent.ok).toBe(false);
     expect(processExit).toHaveBeenCalledWith(ExitCode.DIRTY_SKIP);
     expect(resultEvent.summary).toMatchObject({
       pushed: 0,
@@ -965,7 +965,7 @@ describe('sync CLI', () => {
       warnings: 0,
       data: {
         servers: [
-          { server: 'alpha', ok: true, pushed: 0, pulled: 1, skipped: 1, conflicts: 1 }
+          { server: 'alpha', ok: false, pushed: 0, pulled: 1, skipped: 1, conflicts: 1 }
         ],
         pulled: [{ skill: 'skill-a', server: 'alpha' }],
         deleted: [{ skill: 'skill-b', server: 'alpha' }],
@@ -1032,7 +1032,7 @@ describe('sync CLI', () => {
     const events = consoleLog.mock.calls.map((call) => JSON.parse(call[0] as string));
     const resultEvent = events.find((event) => event.type === 'result');
     expect(resultEvent.command).toBe('sync');
-    expect(resultEvent.ok).toBe(true);
+    expect(resultEvent.ok).toBe(false);
     expect(processExit).toHaveBeenCalledWith(ExitCode.DIRTY_SKIP);
     expect(resultEvent.summary).toMatchObject({
       pushed: 1,
@@ -1042,7 +1042,7 @@ describe('sync CLI', () => {
       warnings: 0,
       data: {
         servers: [
-          { server: 'alpha', ok: true, pushed: 1, pulled: 1, skipped: 2, conflicts: 1 }
+          { server: 'alpha', ok: false, pushed: 1, pulled: 1, skipped: 2, conflicts: 1 }
         ],
         pushed: [{ skill: 'skill-e', server: 'alpha' }],
         pulled: [{ skill: 'skill-a', server: 'alpha' }],

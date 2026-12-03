@@ -764,6 +764,46 @@ describe('local and remote truth: remote disk (#620)', { timeout: 30_000 }, () =
     }).toEqual({ conflicts: ['p'], pushed: [], remote: '# p edited on the server\n' });
   });
 
+  it.each(['push', 'pull', 'sync'])('%s JSONL ends with a failed result on conflict exit 6 (#631)', async (verb) => {
+    const remote = await pushed(['p']);
+    await writeFile(join(remote.remoteRoot, 'skills', 'p', 'SKILL.md'), '# remote edit\n');
+    await writeFile(join(remote.syncDir, 'skills', 'p', 'SKILL.md'), '# local edit\n');
+
+    const run = runCli(remote, ['--json', verb, 'alpha', '-y']);
+    const events = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
+
+    expect(run.status, run.stdout + run.stderr).toBe(6);
+    expect(events.filter((event) => event.type === 'result')).toEqual([events.at(-1)]);
+    expect(events.at(-1)).toMatchObject({ type: 'result', command: verb, ok: false, summary: { conflicts: 1, data: { servers: [{ server: 'alpha', ok: false }] } } });
+  });
+
+  it.each(['--remote', '--local', '--all', ''])('refresh %s emits a successful terminal result (#628)', async (flag) => {
+    const remote = await pushed(['p']);
+
+    const run = runCli(remote, ['--json', 'refresh', 'alpha', ...(flag ? [flag] : [])]);
+    const events = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
+
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'result', command: 'refresh', ok: true,
+      summary: { data: { servers: [{ server: 'alpha', skills: [{ name: 'p', status: 'in-sync' }] }] } }
+    });
+  });
+
+  it('push emits config warnings in the JSONL stdout stream (#643)', async () => {
+    const remote = await pushed(['p']);
+    await writeConfig(remote, { links: { missing: ['unknown'] } });
+
+    const run = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+    const events = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
+
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'warning', message: expect.stringContaining('Config has') }));
+    expect(run.stderr).not.toContain('Config has');
+    expect(events.at(-1)).toMatchObject({ type: 'result', ok: true });
+  });
+
   it('dry run says cache and sends no ssh', async () => {
     const remote = await pushed(['p']);
     const asOf = (JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')) as { updated_at: string }).updated_at;

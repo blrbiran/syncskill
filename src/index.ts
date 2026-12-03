@@ -17,6 +17,7 @@ interface SelectServersOptions {
   all?: boolean;
   yes?: boolean;
   noInteractive?: boolean;
+  json?: boolean;
 }
 
 async function selectTargetServers(
@@ -38,8 +39,11 @@ async function selectTargetServers(
   }
 
   if (allServers.length === 0) {
+    if (options.json) {
+      return failWithOutputError('E_CONFIG_NO_SERVERS', 'No servers configured.', 'Use `syncskill remote add` to configure a remote');
+    }
     console.error('No servers configured.');
-    process.exit(ExitCode.CONFIG_ERROR);
+    getGlobalOutput().exit(ExitCode.CONFIG_ERROR);
     return null; // unreachable, but satisfies TypeScript
   }
 
@@ -47,9 +51,12 @@ async function selectTargetServers(
     return allServers;
   }
 
+  if (options.json) {
+    return failForNoInteractive('Pass a server name, --all, or -y where supported');
+  }
   if (options.noInteractive) {
     console.error('Error: This command requires interactive input. Use --no-interactive only with non-interactive commands.');
-    process.exit(ExitCode.NEEDS_INPUT);
+    getGlobalOutput().exit(ExitCode.NEEDS_INPUT);
     return null;
   }
 
@@ -83,16 +90,11 @@ async function selectTargetServers(
 async function prepareSyncTargetServers(
   homeDir: string,
   server: string | undefined,
-  options: { all?: boolean; yes?: boolean },
-  action: 'push' | 'pull' | 'sync' | 'prune',
-  noInteractive?: boolean
+  options: SelectServersOptions,
+  action: 'push' | 'pull' | 'sync' | 'prune'
 ): Promise<string[] | null> {
   const config = await loadConfig(homeDir);
-
-  return selectTargetServers(Object.keys(config.servers), server, {
-    ...options,
-    noInteractive
-  }, action);
+  return selectTargetServers(Object.keys(config.servers), server, options, action);
 }
 
 import { applyResolution, reconcileManifest } from './core/conflict.js';
@@ -221,10 +223,11 @@ function canRunWithUnhealthyConfig(command: Command, planMode: boolean): boolean
   return UNHEALTHY_CONFIG_READ_COMMANDS.has(getCommandPath(command));
 }
 
-async function runCommandPreflight(homeDir: string): Promise<Awaited<ReturnType<typeof autoDiagnoseConfig>>> {
+async function runCommandPreflight(homeDir: string, json: boolean): Promise<Awaited<ReturnType<typeof autoDiagnoseConfig>>> {
   const config = await loadConfig(homeDir);
   const { skillsDir } = getSyncPaths(homeDir);
-  return autoDiagnoseConfig(config, skillsDir, homeDir);
+  const reportIssue = json ? (message: string) => getGlobalOutput().warning('W_CONFIG_ISSUES', message) : undefined;
+  return autoDiagnoseConfig(config, skillsDir, homeDir, reportIssue);
 }
 
 /** #533/#626: a refused command used to exit 3 with nothing on stdout, so `--json` callers got no envelope at all. */
@@ -396,7 +399,7 @@ function emitReceiverBackupNoOp(serverName: string): void {
 function emitReceiverBackupNoOpResult(program: Command, serverName: string, op: string): void {
   emitReceiverBackupNoOp(serverName);
   if (hasJsonOutputEnabled(program)) {
-    getGlobalOutput().result(true, {
+    getGlobalOutput().setResultSummary({
       server: serverName,
       op,
       noop: true,
@@ -412,7 +415,7 @@ function emitReceiverBackupMutationResult(
   formatLines: (backup: ReceiverBackupSnapshot) => string[]
 ): void {
   if (hasJsonOutputEnabled(program)) {
-    getGlobalOutput().result(true, {
+    getGlobalOutput().setResultSummary({
       data: JSON.parse(JSON.stringify(payload)) as Record<string, unknown>
     });
     return;
@@ -736,7 +739,7 @@ function summarizeRemoteState(notes: Array<Partial<RemoteStateNote> & { as_of: s
 /** #620: `--remote` was asked for and a read failed; the plan was shown from the cache, and the exit code says so. */
 function exitForRemoteFallback(notes: Array<RemoteStateNote | undefined>): void {
   const fallback = notes.find((note) => note?.fallback !== undefined)?.fallback;
-  if (fallback) process.exit(errorCodeToExitCode(fallback.code));
+  if (fallback) getGlobalOutput().exit(errorCodeToExitCode(fallback.code));
 }
 
 /** #620: `--remote` reads the remote disk for a preview; a real push/pull/sync already does, so it needs --dry-run. */
@@ -756,7 +759,7 @@ function summarizePushResults(results: PushResult[]): Record<string, unknown> {
   const failed = results.flatMap((result) => (result.failed ?? []).map((failure) => ({ ...failure, server: result.server })));
   const servers = results.map((result) => ({
     server: result.server,
-    ok: (result.failed ?? []).length === 0,
+    ok: (result.failed ?? []).length === 0 && result.conflicted_skills.length === 0,
     pushed: result.pushed_skills.length,
     pulled: 0,
     deleted: (result.deleted_skills ?? []).length,
@@ -798,7 +801,7 @@ function summarizePullResults(results: PullResult[], dryRun?: boolean): Record<s
   const warnings = results.flatMap((result) => (result.warnings ?? []).map(({ code, detail }) => ({ code, server: result.server, detail })));
   const servers = results.map((result) => ({
     server: result.server,
-    ok: true,
+    ok: result.conflicted_skills.length === 0,
     pushed: 0,
     pulled: (result.preview?.pulled ?? result.pulled_skills).length,
     skipped: result.skipped_skills.length,
@@ -858,7 +861,7 @@ function summarizeSyncResults(results: SyncResult[]): Record<string, unknown> {
   const failed = results.flatMap((result) => (result.push.failed ?? []).map((failure) => ({ ...failure, server: result.server })));
   const servers = results.map((result) => ({
     server: result.server,
-    ok: (result.push.failed ?? []).length === 0,
+    ok: (result.push.failed ?? []).length === 0 && result.pull.conflicted_skills.length === 0 && result.push.conflicted_skills.length === 0,
     pushed: result.push.pushed_skills.length,
     pulled: result.pull.pulled_skills.length,
     skipped: result.pull.skipped_skills.length + result.push.skipped_skills.length,
@@ -989,24 +992,11 @@ function hasSuccessfulSyncTarget(result: { pull: PullResult; push: PushResult })
 }
 
 function failForNoInteractive(hint?: string): never {
-  const fallbackHint = hint ?? 'Use non-interactive flags or remove --no-interactive';
-  let exitCode: number = ExitCode.NEEDS_INPUT;
-
-  try {
-    const output = getGlobalOutput();
-    exitCode = output.error(
-      'E_NEEDS_INPUT',
-      'This command requires interactive input',
-      { hint: fallbackHint }
-    );
-    output.result(false, { error: 'E_NEEDS_INPUT' });
-  } catch {
-    console.error('Error: This command requires interactive input');
-    console.error(`Hint: ${fallbackHint}`);
-  }
-
-  process.exit(exitCode);
-  return undefined as never;
+  return failWithOutputError(
+    'E_NEEDS_INPUT',
+    'This command requires interactive input',
+    hint ?? 'Use non-interactive flags or remove --no-interactive'
+  );
 }
 
 function parseInteger(value: string): number {
@@ -1034,21 +1024,8 @@ function parseOnDeletion(value: string): 'keep-local' | 'delete' | 'prompt' {
 }
 
 function failWithOutputError(code: string, message: string, hint?: string): never {
-  let exitCode = errorCodeToExitCode(code);
-
-  try {
-    const output = getGlobalOutput();
-    exitCode = output.error(code, message, hint ? { hint } : undefined);
-    output.result(false, { error: code });
-  } catch {
-    console.error(message);
-    if (hint) {
-      console.error(`Hint: ${hint}`);
-    }
-  }
-
-  process.exit(exitCode);
-  return undefined as never;
+  const output = getGlobalOutput();
+  return output.exit(output.error(code, message, hint ? { hint } : undefined));
 }
 
 function parseStructuredError(error: unknown): { code: string; message: string } | null {
@@ -1230,7 +1207,7 @@ async function executeInstallPlan(
       };
     }
 
-    output.result(true, summary);
+    output.setResultSummary(summary);
     return;
   }
 
@@ -1271,7 +1248,7 @@ async function executeInstallPlan(
     output.info(`Linked to: ${result.linkedAgents.join(', ')}`);
   }
 
-  output.result(true, {
+  output.setResultSummary({
     source: result.source,
     installedSkills: result.installedSkills,
     linkedAgents: result.linkedAgents,
@@ -1526,7 +1503,7 @@ function packageVersion(): string {
   return (createRequire(import.meta.url)('../package.json') as { version: string }).version;
 }
 
-export function createProgram(homeDir?: string): Command {
+export function createProgram(homeDir?: string, exit?: (code: number) => never): Command {
   // Tester #488: a --sync-dir override relocates the whole runtime, so the home boundary (agent directories, registry)
   // has to move with it. The override is only known after flags are parsed, so this is assigned in preAction.
   let resolvedHomeDir = homeDir ?? process.env.HOME ?? '';
@@ -1578,9 +1555,11 @@ export function createProgram(homeDir?: string): Command {
         syncDir: opts.syncDir,
         configPath: opts.config,
       });
+      thisCommand.setOptionValue('json', mergedConfig.json);
       const output = createOutput({
         json: mergedConfig.json,
         noColor: mergedConfig.noColor,
+        exit,
       });
       output.setCommand(getCommandPath(actionCommand) || actionCommand.name());
       setGlobalOutput(output);
@@ -1651,7 +1630,7 @@ export function createProgram(homeDir?: string): Command {
       if (linkTargetChange) {
         // Tester #533: link set/add are writes, so a config the diagnosis says cannot proceed refuses
         // them before any link is written; they keep skipping the manifest auto-refresh they always skipped.
-        const diagnosis = await runCommandPreflight(resolvedHomeDir);
+        const diagnosis = await runCommandPreflight(resolvedHomeDir, mergedConfig.json);
         if (!diagnosis.canProceed) {
           return failForUnhealthyConfig(commandName, diagnosis.errors);
         }
@@ -1661,7 +1640,7 @@ export function createProgram(homeDir?: string): Command {
         return;
       }
 
-      const diagnosis = await runCommandPreflight(resolvedHomeDir);
+      const diagnosis = await runCommandPreflight(resolvedHomeDir, mergedConfig.json);
       if (!diagnosis.canProceed && !canRunWithUnhealthyConfig(actionCommand, globalFlags.plan === true)) {
         return failForUnhealthyConfig(commandName, diagnosis.errors);
       }
@@ -1676,7 +1655,10 @@ export function createProgram(homeDir?: string): Command {
       await autoRefreshManifests(resolvedHomeDir, opts.refresh !== false && getCommandPath(actionCommand) !== 'inject', { readOnly });
     })
     // Tester #474: the in-memory preview lives only as long as the command that asked for it.
-    .hook('postAction', () => setManifestPreview(resolvedHomeDir, null));
+    .hook('postAction', () => {
+      setManifestPreview(resolvedHomeDir, null);
+      getGlobalOutput().finish(Number(process.exitCode ?? ExitCode.SUCCESS));
+    });
 
   program
     .command('init')
@@ -1747,7 +1729,7 @@ export function createProgram(homeDir?: string): Command {
         }
 
         if (rootOptions.json) {
-          output.result(true, {
+          output.setResultSummary({
             message: 'no target provided; use `install self` or `install <url>`',
             data: {
               hint: 'first-run users: run `syncskill init` for guided setup'
@@ -1869,7 +1851,7 @@ export function createProgram(homeDir?: string): Command {
       // Tester #521: one result event, not a bare JSON object. The config lives under `summary.config` so the envelope
       // shape matches link list / source list (#491) and a reader can tell a success from a refusal by `ok`.
       if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().result(true, { config });
+        getGlobalOutput().setResultSummary({ config });
         return;
       }
       console.log(JSON.stringify(config, null, 2));
@@ -2038,7 +2020,7 @@ export function createProgram(homeDir?: string): Command {
       };
       if (json) {
         const warnings: string[] = [];
-        getGlobalOutput().result(true, { ...(await withHumanOutputSilenced(performScan, warnings)), warnings });
+        getGlobalOutput().setResultSummary({ ...(await withHumanOutputSilenced(performScan, warnings)), warnings });
       }
       else await performScan();
     });
@@ -2132,7 +2114,7 @@ export function createProgram(homeDir?: string): Command {
       const config = await ensureLinkCommandReady();
       const statuses = await collectLinkStatus(resolvedHomeDir);
       if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().result(true, buildLinkMatrixJson(statuses));
+        getGlobalOutput().setResultSummary(buildLinkMatrixJson(statuses));
         return;
       }
       console.log(formatLinkStatusMatrix(statuses, options.verbose ?? false, config.private_agents));
@@ -2340,7 +2322,7 @@ export function createProgram(homeDir?: string): Command {
       }
 
       const cleanupSummary = await handleStaleLinksReconciliation(resolvedHomeDir, undefined, options);
-      output.result(failed.length === 0, {
+      output.setResultSummary({
         ...summarizeLinkBuild(resolvedHomeDir, config, results, cleanupSummary.removed, plan),
         ...(failed.length > 0
           ? {
@@ -2419,7 +2401,7 @@ export function createProgram(homeDir?: string): Command {
       const agents = getLinkedAgentsForSkill(config, name);
       if (options.dryRun) {
         if (hasJsonOutputEnabled(program)) {
-          getGlobalOutput().result(true, {
+          getGlobalOutput().setResultSummary({
             skill: name,
             dry_run: true,
             keep_files: Boolean(options.keepFiles),
@@ -2459,7 +2441,7 @@ export function createProgram(homeDir?: string): Command {
       delete config.links[name];
       await saveConfig(config, resolvedHomeDir);
       if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().result(true, {
+        getGlobalOutput().setResultSummary({
           skill: name,
           dry_run: false,
           keep_files: Boolean(options.keepFiles),
@@ -2499,7 +2481,7 @@ export function createProgram(homeDir?: string): Command {
       await saveConfig(config, resolvedHomeDir);
       const output = getGlobalOutput();
       output.change('modify', 'skill', name, { after: members.join(',') });
-      output.result(true, { profile: name, skills: members });
+      output.setResultSummary({ profile: name, skills: members });
     });
 
   profileCommand
@@ -2514,7 +2496,7 @@ export function createProgram(homeDir?: string): Command {
       const profiles = name === undefined ? config.profiles : { [name]: config.profiles[name]! };
       const output = getGlobalOutput();
       for (const [profile, members] of Object.entries(profiles)) output.info(`${profile}: ${members.join(', ')}`);
-      output.result(true, { profiles });
+      output.setResultSummary({ profiles });
     });
 
   profileCommand
@@ -2529,7 +2511,7 @@ export function createProgram(homeDir?: string): Command {
       await saveConfig(config, resolvedHomeDir);
       const output = getGlobalOutput();
       output.change('delete', 'skill', name);
-      output.result(true, { profile: name });
+      output.setResultSummary({ profile: name });
     });
 
   program
@@ -2562,7 +2544,7 @@ export function createProgram(homeDir?: string): Command {
       }
       const output = getGlobalOutput();
       for (const entry of injected.lock.skills) output.change('add', 'skill', entry.name, { target: join(injected.target, entry.name) });
-      output.result(true, { target: injected.target, lock: injected.lockPath, skills: injected.lock.skills });
+      output.setResultSummary({ target: injected.target, lock: injected.lockPath, skills: injected.lock.skills });
     });
 
   /**
@@ -2619,7 +2601,7 @@ export function createProgram(homeDir?: string): Command {
       }
     }
 
-    await runCommandPreflight(resolvedHomeDir);
+    await runCommandPreflight(resolvedHomeDir, hasJsonOutputEnabled(program));
     await autoRefreshManifests(resolvedHomeDir, program.opts<{ refresh?: boolean }>().refresh !== false);
   }
 
@@ -2742,7 +2724,7 @@ export function createProgram(homeDir?: string): Command {
     .action(async () => {
       const sources = await listSourcesWithDetails(resolvedHomeDir);
       if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().result(true, buildSourceListJson(sources));
+        getGlobalOutput().setResultSummary(buildSourceListJson(sources));
         return;
       }
       for (const line of formatSourceListLines(sources)) {
@@ -2780,7 +2762,7 @@ export function createProgram(homeDir?: string): Command {
               updated_at: (await loadSourceState(resolvedHomeDir, sourceName))?.updated_at ?? null
             });
           }
-          getGlobalOutput().result(!outcome.results.some((result) => result.status === 'failed'), {
+          getGlobalOutput().setResultSummary({
             dry_run: Boolean(options.dryRun),
             results,
             warnings
@@ -2793,7 +2775,7 @@ export function createProgram(homeDir?: string): Command {
           countSkips: (result) => result.status === 'skipped' ? 1 : 0,
           hasSuccessfulTarget: (result) => result.status === 'success'
         })) {
-          process.exit(ExitCode.DIRTY_SKIP);
+          getGlobalOutput().exit(ExitCode.DIRTY_SKIP);
         }
         return;
       }
@@ -2803,7 +2785,7 @@ export function createProgram(homeDir?: string): Command {
       const warnings: string[] = [];
       const result = json ? await withHumanOutputSilenced(runOne, warnings) : await runOne();
       if (json) {
-        getGlobalOutput().result(true, {
+        getGlobalOutput().setResultSummary({
           dry_run: Boolean(options.dryRun),
           source: name,
           skills: result.materialized_skills ?? [],
@@ -2813,7 +2795,7 @@ export function createProgram(homeDir?: string): Command {
       }
 
       if (!options.dryRun && result.updated_at !== updatedAt) {
-        process.exit(ExitCode.DIRTY_SKIP);
+        getGlobalOutput().exit(ExitCode.DIRTY_SKIP);
       }
     });
 
@@ -2908,7 +2890,7 @@ export function createProgram(homeDir?: string): Command {
           break;
       }
 
-      output.result(true, summarizeSourceRemoval(resolvedHomeDir, name, action, config, ownedSkills));
+      output.setResultSummary(summarizeSourceRemoval(resolvedHomeDir, name, action, config, ownedSkills));
     });
 
   const remoteCommand = program.command('remote').description('Manage and inspect remotes');
@@ -2971,7 +2953,7 @@ export function createProgram(homeDir?: string): Command {
 
       const op = existingRecord === null ? 'remote.add' : 'remote.update';
       if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().result(true, {
+        getGlobalOutput().setResultSummary({
           name,
           op,
           mode: existingRecord === null ? 'create' : 'merge',
@@ -3008,7 +2990,7 @@ export function createProgram(homeDir?: string): Command {
     .action(async () => {
       const servers = await listServers(resolvedHomeDir);
       if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().result(true, { servers });
+        getGlobalOutput().setResultSummary({ servers });
         return;
       }
       for (const line of formatServerListLines(servers)) {
@@ -3023,7 +3005,7 @@ export function createProgram(homeDir?: string): Command {
       const backup = await showServer(resolvedHomeDir, name);
 
       if (program.opts<{ json?: boolean }>().json) {
-        getGlobalOutput().result(true, {
+        getGlobalOutput().setResultSummary({
           data: JSON.parse(JSON.stringify(backup)) as Record<string, unknown>
         });
         return;
@@ -3049,8 +3031,8 @@ export function createProgram(homeDir?: string): Command {
       if (hasJsonOutputEnabled(program)) {
         const output = getGlobalOutput();
         const exitCode = failed ? output.error(failed.code ?? 'E_UNEXPECTED', `${name}: ${failed.check}: ${failed.detail}`) : 0;
-        output.result(failed === undefined, { server: name, data: { server: name, checks } });
-        if (exitCode !== 0) process.exit(exitCode);
+        output.setResultSummary({ server: name, data: { server: name, checks } });
+        if (exitCode !== 0) getGlobalOutput().exit(exitCode);
         return;
       }
 
@@ -3059,7 +3041,7 @@ export function createProgram(homeDir?: string): Command {
         for (const command of check.commands ?? []) console.log(`  ${command}`);
       }
       if (failed) {
-        process.exit(errorCodeToExitCode(failed.code ?? 'E_UNEXPECTED'));
+        getGlobalOutput().exit(errorCodeToExitCode(failed.code ?? 'E_UNEXPECTED'));
       }
     });
 
@@ -3080,7 +3062,7 @@ export function createProgram(homeDir?: string): Command {
       }
       const receiver = replaced ? 'upgraded' : 'current';
       if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().result(true, { server: name, data: { server: name, receiver } });
+        getGlobalOutput().setResultSummary({ server: name, data: { server: name, receiver } });
         return;
       }
       console.log(replaced ? `${name}: receiver upgraded to this CLI's version` : `${name}: receiver already matches this CLI; nothing changed`);
@@ -3109,7 +3091,7 @@ export function createProgram(homeDir?: string): Command {
     const output = getGlobalOutput();
     for (const warning of warnings) output.warning(warning.code, warning.message);
     if (hasJsonOutputEnabled(program)) {
-      output.result(true, { op, server: serverName, data: { server: serverName, include } });
+      output.setResultSummary({ op, server: serverName, data: { server: serverName, include } });
       return;
     }
     console.log(`servers.${serverName}.skills.include: ${include.length === 0 ? '[] (this remote carries no skills; that deletes nothing)' : include.join(', ')}`);
@@ -3122,7 +3104,7 @@ export function createProgram(homeDir?: string): Command {
     .action(async (serverName: string) => {
       const { include } = await loadIncludeTarget(serverName);
       if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().result(true, { server: serverName, data: { server: serverName, include } });
+        getGlobalOutput().setResultSummary({ server: serverName, data: { server: serverName, include } });
         return;
       }
       if (include === null) {
@@ -3170,7 +3152,7 @@ export function createProgram(homeDir?: string): Command {
       const backup = await loadReceiverBackup(resolvedHomeDir, serverName);
 
       if (program.opts<{ json?: boolean }>().json) {
-        getGlobalOutput().result(true, {
+        getGlobalOutput().setResultSummary({
           data: JSON.parse(JSON.stringify(backup.remote_agents)) as Record<string, unknown>
         });
         return;
@@ -3239,7 +3221,7 @@ export function createProgram(homeDir?: string): Command {
       const backup = await loadReceiverBackup(resolvedHomeDir, serverName);
 
       if (program.opts<{ json?: boolean }>().json) {
-        getGlobalOutput().result(true, {
+        getGlobalOutput().setResultSummary({
           data: JSON.parse(JSON.stringify(backup.links)) as Record<string, unknown>
         });
         return;
@@ -3362,7 +3344,7 @@ export function createProgram(homeDir?: string): Command {
         );
 
         if (program.opts<{ json?: boolean }>().json) {
-          getGlobalOutput().result(true, {
+          getGlobalOutput().setResultSummary({
             data: JSON.parse(JSON.stringify(result)) as Record<string, unknown>
           });
           return;
@@ -3419,6 +3401,10 @@ export function createProgram(homeDir?: string): Command {
         }
       });
 
+      if (hasJsonOutputEnabled(program)) {
+        getGlobalOutput().setResultSummary({ data: buildStatusJson(manifests) });
+        return;
+      }
       if (showStatus) {
         for (const line of formatStatusLines(manifests)) {
           console.log(line);
@@ -3450,7 +3436,7 @@ export function createProgram(homeDir?: string): Command {
       }));
 
       if (program.opts<{ json?: boolean }>().json) {
-        getGlobalOutput().result(true, {
+        getGlobalOutput().setResultSummary({
           data: {
             ...buildStatusJson(manifests, { unrefreshed }),
             ...summarizeRemoteState(notes)
@@ -3540,7 +3526,7 @@ export function createProgram(homeDir?: string): Command {
 
         if (servers.length === 0) {
           console.error('No tracked servers found. Run "syncskill refresh" first to track server manifests.');
-          process.exit(1);
+          getGlobalOutput().exit(1);
         }
 
         const updatedAt = new Date().toISOString();
@@ -3659,7 +3645,7 @@ export function createProgram(homeDir?: string): Command {
         if (options.dryRun) {
           const conflictTargets = scopedServers.length > 0 ? scopedServers.join(', ') : '(none)';
           output.info(`[dry-run] Would restore ${skill} from ${backupPath}; would mark conflict in: ${conflictTargets}`);
-          output.result(true, {
+          output.setResultSummary({
             skill,
             restored_from: backupPath,
             restored_to: targetPath,
@@ -3684,7 +3670,7 @@ export function createProgram(homeDir?: string): Command {
           output.info(`Skipped manifests without skill entry: ${manifestSummary.skipped_servers.map(({ server }) => server).join(', ')}`);
         }
         output.info(`Run \`syncskill resolve ${skill}\` to choose final direction.`);
-        output.result(true, {
+        output.setResultSummary({
           skill,
           restored_from: backupPath,
           restored_to: targetPath,
@@ -3727,10 +3713,10 @@ export function createProgram(homeDir?: string): Command {
           );
         }
         const noInteractive = isNoInteractive(program);
-        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, options, 'push', noInteractive);
+        const json = hasJsonOutputEnabled(program);
+        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive, json }, 'push');
         if (!targetServers) return;
 
-        const json = program.opts<{ json?: boolean }>().json === true;
         const results = await pushToServers(resolvedHomeDir, targetServers, {
           dryRun: options.dryRun,
           ...(options.remote === true ? { remoteRead: true } : {}),
@@ -3753,11 +3739,11 @@ export function createProgram(homeDir?: string): Command {
           }
         }
 
-        getGlobalOutput().result(true, summarizePushResults(results));
+        getGlobalOutput().setResultSummary(summarizePushResults(results));
         exitForRemoteFallback(results.map((result) => result.remote_state));
 
         // #623: the other skills were pushed; a per-skill transport failure still fails the command.
-        if (results.some((result) => (result.failed ?? []).length > 0)) process.exit(ExitCode.NETWORK_ERROR);
+        if (results.some((result) => (result.failed ?? []).length > 0)) getGlobalOutput().exit(ExitCode.NETWORK_ERROR);
 
         if (shouldExitDirtySkip(results, {
           strict: isStrictMode(),
@@ -3765,7 +3751,7 @@ export function createProgram(homeDir?: string): Command {
           countSkips: countPushSkips,
           hasSuccessfulTarget: hasSuccessfulPushTarget
         })) {
-          process.exit(ExitCode.DIRTY_SKIP);
+          getGlobalOutput().exit(ExitCode.DIRTY_SKIP);
         }
       } catch (error) {
         handleSyncCommandError(error);
@@ -3805,8 +3791,8 @@ export function createProgram(homeDir?: string): Command {
       if (refuseRemoteWithoutDryRun('pull', options)) return;
       try {
         const noInteractive = isNoInteractive(program);
-        const json = program.opts<{ json?: boolean }>().json === true;
-        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, options, 'pull', noInteractive);
+        const json = hasJsonOutputEnabled(program);
+        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive, json }, 'pull');
         if (!targetServers) return;
 
         const results = await pullFromServers(resolvedHomeDir, targetServers, {
@@ -3830,7 +3816,7 @@ export function createProgram(homeDir?: string): Command {
           }
         }
 
-        getGlobalOutput().result(true, summarizePullResults(results, options.dryRun));
+        getGlobalOutput().setResultSummary(summarizePullResults(results, options.dryRun));
         exitForRemoteFallback(results.map((result) => result.remote_state));
 
         if (shouldExitDirtySkip(results, {
@@ -3839,7 +3825,7 @@ export function createProgram(homeDir?: string): Command {
           countSkips: countPullSkips,
           hasSuccessfulTarget: hasSuccessfulPullTarget
         })) {
-          process.exit(ExitCode.DIRTY_SKIP);
+          getGlobalOutput().exit(ExitCode.DIRTY_SKIP);
         }
       } catch (error) {
         handleSyncCommandError(error);
@@ -3889,8 +3875,8 @@ export function createProgram(homeDir?: string): Command {
         }
         const noInteractive = isNoInteractive(program);
         const globalOptions = program.opts<{ refresh: boolean }>();
-        const json = program.opts<{ json?: boolean }>().json === true;
-        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, options, 'sync', noInteractive);
+        const json = hasJsonOutputEnabled(program);
+        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive, json }, 'sync');
         if (!targetServers) return;
 
         const results = await syncServers(resolvedHomeDir, targetServers, {
@@ -3943,10 +3929,10 @@ export function createProgram(homeDir?: string): Command {
           console.log('\nRun `syncskill resolve <skill>` to resolve conflicts.');
         }
 
-        getGlobalOutput().result(true, summarizeSyncResults(results));
+        getGlobalOutput().setResultSummary(summarizeSyncResults(results));
         exitForRemoteFallback(results.map((result) => result.push.remote_state ?? result.pull.remote_state));
 
-        if (results.some((result) => (result.push.failed ?? []).length > 0)) process.exit(ExitCode.NETWORK_ERROR);
+        if (results.some((result) => (result.push.failed ?? []).length > 0)) getGlobalOutput().exit(ExitCode.NETWORK_ERROR);
 
         if (shouldExitDirtySkip(results, {
           strict: isStrictMode(),
@@ -3954,7 +3940,7 @@ export function createProgram(homeDir?: string): Command {
           countSkips: countSyncSkips,
           hasSuccessfulTarget: hasSuccessfulSyncTarget
         })) {
-          process.exit(ExitCode.DIRTY_SKIP);
+          getGlobalOutput().exit(ExitCode.DIRTY_SKIP);
         }
       } catch (error) {
         handleSyncCommandError(error);
@@ -3978,7 +3964,7 @@ export function createProgram(homeDir?: string): Command {
     .action(async (server: string | undefined, options: { all?: boolean; apply?: boolean; olderThan?: number; recoverBackups?: boolean }) => {
       try {
         const noInteractive = isNoInteractive(program);
-        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, options, 'prune', noInteractive);
+        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive, json: hasJsonOutputEnabled(program) }, 'prune');
         if (!targetServers) return;
 
         const config = await loadConfig(resolvedHomeDir);
@@ -4016,14 +4002,14 @@ export function createProgram(homeDir?: string): Command {
             const code = output.error(failure.code, failure.message);
             if (index === 0) exitCode = code;
           });
-          output.result(false, { servers: serversPayload(), failed: failures });
-          process.exit(exitCode);
+          output.setResultSummary({ servers: serversPayload(), failed: failures });
+          getGlobalOutput().exit(exitCode);
         };
 
         const json = program.opts<{ json?: boolean }>().json === true;
         if (json) {
           finishFailures();
-          getGlobalOutput().result(true, { servers: serversPayload() });
+          getGlobalOutput().setResultSummary({ servers: serversPayload() });
           return;
         }
 
@@ -4053,7 +4039,7 @@ export function createProgram(homeDir?: string): Command {
           console.log(`Dry run: ${total} B reclaimable. Re-run with --apply to delete.`);
         }
         finishFailures();
-        getGlobalOutput().result(true, { applied: options.apply === true, total_bytes: total });
+        getGlobalOutput().setResultSummary({ applied: options.apply === true, total_bytes: total });
       } catch (error) {
         handleSyncCommandError(error);
       }
@@ -4074,25 +4060,25 @@ export function createProgram(homeDir?: string): Command {
       } catch (error) {
         console.error('Failed to load config:', error instanceof Error ? error.message : error);
         const parsed = parseStructuredError(error);
-        process.exit(parsed ? errorCodeToExitCode(parsed.code) : ExitCode.GENERAL_ERROR);
+        return getGlobalOutput().exit(parsed ? errorCodeToExitCode(parsed.code) : ExitCode.GENERAL_ERROR);
       }
 
       const report = await diagnoseConfig(config, skillsDir, resolvedHomeDir);
 
       if (!options.fix) {
         if (hasJsonOutputEnabled(program)) {
-          getGlobalOutput().result(report.canProceed, {
+          getGlobalOutput().setResultSummary({
             errors: report.errors,
             warnings: report.warnings,
             fixed: [],
             skipped: []
           });
-          process.exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
+          getGlobalOutput().exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
           return;
         }
 
         console.log(formatDiagnosticReport(report));
-        process.exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
+        getGlobalOutput().exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
       }
 
       if (report.isHealthy) {
@@ -4232,18 +4218,31 @@ export function createProgram(homeDir?: string): Command {
   return program;
 }
 
-/** An error no command handled still ends in the failure output (JSON envelope under --json, exit code from the
- * table), never an unhandled rejection with a Node stack and an empty stdout. */
+class CliExit extends Error {
+  constructor(readonly code: number) {
+    super();
+  }
+}
+
 export async function runCli(argv: string[], homeDir?: string): Promise<void> {
+  setGlobalOutput(createOutput({ json: false, noColor: false }));
   try {
-    await createProgram(homeDir).parseAsync(argv);
+    await createProgram(homeDir, (code) => { throw new CliExit(code); }).parseAsync(argv);
   } catch (error) {
-    const parsed = parseStructuredError(error);
-    if (parsed) {
-      failWithOutputError(parsed.code, parsed.message);
-      return;
+    let code: number;
+    if (error instanceof CliExit) {
+      code = error.code;
+    } else {
+      const parsed = parseStructuredError(error);
+      const output = getGlobalOutput();
+      code = output.error(parsed?.code ?? 'E_UNEXPECTED', parsed?.message ?? (error instanceof Error ? error.message : String(error)));
+      output.finish(code);
     }
-    failWithOutputError('E_UNEXPECTED', error instanceof Error ? error.message : String(error));
+    // Drain the CLI output without waiting for an SSH or rsync process that timed out.
+    await Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => {
+      stream.write('', () => resolve());
+    })));
+    process.exit(code);
   }
 }
 

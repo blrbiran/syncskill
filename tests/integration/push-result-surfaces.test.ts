@@ -109,7 +109,7 @@ describe('push --dry-run: human output and --json report the same plan (#477)', 
 
   /**
    * Tester #481: `--json` promises JSONL on stdout. The engine's human lines (the remote-cleanup block among them)
-   * were written straight to stdout and made the stream unparseable. One result event is one line; that is the contract.
+   * were written straight to stdout and made the stream unparseable.
    */
   it.each([
     [['--json', 'push', 'lab', '--dry-run']],
@@ -117,11 +117,9 @@ describe('push --dry-run: human output and --json report the same plan (#477)', 
     [['--json', 'push', 'lab', '--dry-run', '--no-refresh']],
     [['--json', 'pull', 'lab', '--dry-run']],
     [['--json', 'sync', 'lab', '--dry-run']],
-  ])('%j writes exactly one parseable JSON line (#481)', async (argv) => {
-    const jsonLines = await run(argv);
-    expect(jsonLines).toHaveLength(1);
-    expect(() => JSON.parse(jsonLines[0]!)).not.toThrow();
-    expect((JSON.parse(jsonLines[0]!) as { type: string }).type).toBe('result');
+  ])('%j writes parseable JSONL with one terminal result (#481)', async (argv) => {
+    const events = (await run(argv)).map((line) => JSON.parse(line));
+    expect(events).toMatchObject([{ type: 'warning', code: 'W_CONFIG_ISSUES' }, { type: 'result', ok: true }]);
   });
 
   /**

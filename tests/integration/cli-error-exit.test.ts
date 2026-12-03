@@ -52,6 +52,7 @@ describe('errors no command handled go through the failure output', () => {
   /** Every stdout line is JSON; returns the error event and asserts the closing `result ok:false`. */
   function envelope(stdout: string): { code?: string; message?: string } {
     const events = stdout.trim().split('\n').map((line) => JSON.parse(line) as { type?: string; ok?: boolean; code?: string; message?: string });
+    expect(events.filter((event) => event.type === 'result')).toEqual([events.at(-1)]);
     expect(events.at(-1)).toMatchObject({ type: 'result', ok: false });
     const error = events.find((event) => event.type === 'error');
     expect(error).toBeDefined();
@@ -69,6 +70,51 @@ describe('errors no command handled go through the failure output', () => {
     expect(result.status).toBe(3);
     expect(envelope(result.stdout)).toMatchObject({ code: 'E_CONFIG_CORRUPT' });
     noStack(result.stderr);
+  });
+
+  it('an unknown remote leaves the error message and hint in the one terminal result (#638)', async () => {
+    const env = await syncDir();
+    await withServer(env.dir);
+
+    const result = run(env, ['--sync-dir', env.dir, '--json', 'pull', 'missing']);
+    const events = result.stdout.trim().split('\n').map((line) => JSON.parse(line));
+
+    expect(result.status).toBe(2);
+    expect(events.filter((event) => event.type === 'result')).toEqual([events.at(-1)]);
+    expect(events.at(-1)).toMatchObject({
+      type: 'result', command: 'pull', ok: false,
+      summary: { error: 'E_REMOTE_NOT_FOUND', message: 'Remote not found: missing', hint: expect.stringContaining('remote list') }
+    });
+    expect(envelope(result.stdout)).toMatchObject({ code: 'E_REMOTE_NOT_FOUND' });
+  });
+
+  it('a push with no configured servers still emits the JSONL terminal diagnostic (#638)', async () => {
+    const env = await syncDir();
+    await writeFile(join(env.dir, 'config.json'), JSON.stringify({ version: 1, agents: {}, servers: {}, links: {}, sources: {} }));
+
+    const result = run(env, ['--sync-dir', env.dir, '--json', 'push']);
+
+    expect(result.status).toBe(3);
+    expect(envelope(result.stdout)).toMatchObject({ message: 'No servers configured.' });
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1)!)).toMatchObject({
+      command: 'push', summary: { message: 'No servers configured.', hint: expect.stringContaining('remote add') }
+    });
+  });
+
+  it('JSONL lists the ways to select a server when a prompt would be needed (#638)', async () => {
+    const env = await syncDir();
+    await writeFile(join(env.dir, 'config.json'), JSON.stringify({
+      version: 1, agents: {}, links: {}, sources: {},
+      servers: { one: { host: 'one.invalid' }, two: { host: 'two.invalid' } }
+    }));
+
+    const result = run(env, ['--sync-dir', env.dir, '--json', '--no-interactive', 'push']);
+
+    expect(result.status).toBe(4);
+    expect(envelope(result.stdout)).toMatchObject({ code: 'E_NEEDS_INPUT' });
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1)!)).toMatchObject({
+      command: 'push', summary: { error: 'E_NEEDS_INPUT', hint: expect.stringContaining('--all') }
+    });
   });
 
   it('a corrupt config without --json prints the message and the .bak path, no stack', async () => {
@@ -94,6 +140,22 @@ describe('errors no command handled go through the failure output', () => {
     expect(result.status).toBe(8);
     expect(envelope(result.stdout)).toMatchObject({ code: 'E_RECEIVER_UNSUPPORTED' });
     noStack(result.stderr);
+  });
+
+  it('a receiver failure keeps its diagnostic in the final JSONL result (#638)', async () => {
+    const env = await syncDir();
+    await withServer(env.dir);
+
+    const result = run(env, ['--sync-dir', env.dir, '--json', '--no-refresh', 'prune', 'lab'], {
+      FAKE_SSH_STDERR: 'Error: synthetic receiver failure', FAKE_SSH_EXIT: '1'
+    });
+
+    expect(result.status).toBe(8);
+    const error = envelope(result.stdout);
+    expect(error).toMatchObject({ code: 'E_RECEIVER_FAILED', message: expect.stringContaining('synthetic receiver failure') });
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1)!)).toMatchObject({
+      command: 'prune', ok: false, summary: { error: error.code, message: error.message }
+    });
   });
 
   // #522 residual: a receiver that prints a usage line and exits non-zero is an old receiver; it used to end as

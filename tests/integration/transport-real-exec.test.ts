@@ -123,8 +123,11 @@ describe('transport failures in the real execFile error shape (#456)', () => {
     it('exits 5 and names the transport failure in data.failed when rsync exits 12', async () => {
       const result = await push('printf "rsync: unexpected end of file\\n" >&2\nexit 12');
       expect(result.status, result.stderr).toBe(5);
-      const events = result.stdout.trim().split('\n').map((line) => JSON.parse(line) as { type: string; summary?: { data?: { failed?: unknown[] } } });
-      expect(events.find((event) => event.type === 'result')?.summary?.data?.failed).toContainEqual(expect.objectContaining({
+      const events = result.stdout.trim().split('\n').map((line) => JSON.parse(line) as { type: string; ok?: boolean; summary?: { data?: { failed?: unknown[] } } });
+      const final = events.at(-1);
+      expect(events.filter((event) => event.type === 'result')).toEqual([final]);
+      expect(final).toMatchObject({ type: 'result', ok: false });
+      expect(final?.summary?.data?.failed).toContainEqual(expect.objectContaining({
         skill: 'alpha', server: 'lab', code: 'E_REMOTE_TRANSPORT', message: expect.stringMatching(/^cannot send alpha to lab:[\s\S]*unexpected end of file/)
       }));
     });

@@ -202,7 +202,7 @@ If multiple configured agents resolve to the same underlying skills directory, `
 
 ### Global Options
 
-- `--json` - Output command results in JSON format
+- `--json` - Stream JSON Lines for command output
 - `--no-interactive` - Disable interactive prompts and TUI flows
 - `--no-refresh` - Skip automatic manifest refresh (`status` and every `--dry-run` refresh in memory only and never write the stored manifests); `status --json --no-refresh` marks the envelope and every row `unrefreshed: true`
 - `-y, --yes` - Skip confirmation prompts
@@ -210,6 +210,19 @@ If multiple configured agents resolve to the same underlying skills directory, `
 - `--dry-run` - Preview changes without executing; nothing under `~/.syncskill` is written (manifests, history, receiver backups)
 - `SYNCSKILL_STRICT=1` - Treat partial skip results as exit code 6
 - `SYNCSKILL_PULL_BACKUP=0|1` - Disable or force local pre-pull backups for `pull` / `sync`
+
+### Reading JSONL output
+
+Commands such as `refresh`, `status`, `push`, `pull`, and `sync` write one JSON object per stdout line. Parse each line independently. Warnings and errors can appear before the single final `result` event. Its `ok` is true when the command exits 0. On failure, read the error events or the details in the result's `summary`.
+
+Capture stderr separately to keep diagnostics available while parsing stdout. Save the command's exit status before running the parser.
+
+```sh
+syncskill --json push lab --dry-run >events.jsonl 2>diagnostics.log
+rc=$?
+jq -c 'select(.type == "result")' events.jsonl
+printf 'syncskill exit code %s\n' "$rc"
+```
 
 Use `refresh --remote <server>` when you want reconciliation to rescan the real remote skill tree and update `~/.syncskill/receivers/<server>.json` without pulling remote skill contents into the local repository.
 Use `pull` when you want to copy remote skill contents into the local repository.

@@ -632,7 +632,8 @@ export function formatDiagnosticSummary(report: DiagnosticReport): string {
 export async function autoDiagnoseConfig(
   config: SyncSkillConfig | null,
   skillsDir: string,
-  homeDir: string
+  homeDir: string,
+  reportIssue?: (message: string) => void
 ): Promise<{ healthy: boolean; canProceed: boolean; errors: DiagnosticItem[] }> {
   if (!config) {
     return { healthy: true, canProceed: true, errors: [] };
@@ -641,10 +642,14 @@ export async function autoDiagnoseConfig(
   const report = await diagnoseConfig(config, skillsDir, homeDir);
 
   if (!report.isHealthy) {
-    console.error(formatDiagnosticSummary(report));
-
-    if (!report.canProceed) {
-      console.error('Run `syncskill doctor --fix` to repair.');
+    const message = formatDiagnosticSummary(report);
+    if (reportIssue) {
+      reportIssue(message);
+    } else {
+      console.error(message);
+      if (!report.canProceed) {
+        console.error('Run `syncskill doctor --fix` to repair.');
+      }
     }
   }
 

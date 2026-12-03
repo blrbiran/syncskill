@@ -90,7 +90,7 @@ describe('source CLI', () => {
     expect(output).toContain('url:     https://example.com/zeta.git');
   });
 
-  it('source list --json emits one documented line without credentials (#491)', async () => {
+  it('source list --json emits JSONL without credentials (#491)', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-source-list-json-'));
     tempDirs.push(homeDir);
     const sourceRoot = join(homeDir, 'local-root');
@@ -112,16 +112,16 @@ describe('source CLI', () => {
 
     await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', 'source', 'list'], { from: 'node' });
 
-    expect(consoleLog.mock.calls).toHaveLength(1);
-    const event = JSON.parse(consoleLog.mock.calls[0][0] as string);
-    expect(event).toMatchObject({ type: 'result', command: 'source list', ok: true });
+    const events = consoleLog.mock.calls.map(([line]) => JSON.parse(line as string));
+    expect(events).toMatchObject([{ type: 'warning', code: 'W_CONFIG_ISSUES' }, { type: 'result', command: 'source list', ok: true }]);
+    const event = events[1];
     expect(event.summary.sources).toEqual([
       expect.objectContaining({ name: 'local-source', type: 'local', path: 'skills', skills: [], ignored: [] }),
       expect.objectContaining({ name: 'remote', type: 'git', path: '.' }),
       expect.objectContaining({ name: 'ssh-source', type: 'git', path: '.', url: 'ssh://git@example.com/repo.git' })
     ]);
 
-    const raw = JSON.stringify(event);
+    const raw = JSON.stringify(events);
     expect(raw).not.toContain('token');
     expect(raw).not.toContain('user:');
   });
