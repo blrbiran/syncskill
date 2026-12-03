@@ -1476,14 +1476,16 @@ function finalizeDeletedSkills(manifest: ServerManifest, skills: string[], updat
     updated_at: updatedAt,
     skills: Object.fromEntries(
       Object.entries(manifest.skills).map(([skill, state]) => {
-        if (!skills.includes(skill) || state.local_hash !== null) {
+        if (!skills.includes(skill)) {
           return [skill, state];
         }
 
+        const { remote_presence: _remotePresence, forced_conflict: _forcedConflict, ...retained } = state;
+        // Approved removal resets the shared baseline; any retained local copy is new to this remote.
         return [
           skill,
           {
-            ...state,
+            ...retained,
             remote_hash: null,
             recorded_hash: null
           }

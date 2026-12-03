@@ -614,24 +614,32 @@ async function probeAccess() {
 async function applyLinks(preserveRemoteSkills) {
   const manifest = await readManifest();
   const config = await readJson(configFile, { remote_agents: {} });
-  const managedSkillNames = [];
-  for (const skill of Object.keys(manifest.skills).sort()) {
-    if (manifest.skills[skill]?.remote_hash === null) continue;
-    const entry = await lstat(join(skillsDir, skill)).catch((error) => {
-      if (error?.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (entry?.isDirectory()) managedSkillNames.push(skill);
-  }
-  const managedSkills = new Set(managedSkillNames);
   const takeoverWarnings = [];
   const hasLinksConfig = typeof config.links === 'object' && config.links !== null && !Array.isArray(config.links);
+  const expectedSkills = new Set();
+  const materializableSkills = new Set();
+  const entries = await readdir(skillsDir, { withFileTypes: true }).catch((error) => {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    const listed = manifest.skills[entry.name]?.remote_hash != null;
+    if (entry.isDirectory()) {
+      if (!listed) continue;
+      materializableSkills.add(entry.name);
+    } else if (!listed && !(hasLinksConfig && Object.hasOwn(config.links, entry.name))) {
+      continue;
+    }
+    // An expected but unverifiable canonical item can still back a usable link. Do not unlink or materialize it.
+    expectedSkills.add(entry.name);
+  }
   const expectedSkillsByAgent = Object.fromEntries(
     Object.keys(config.remote_agents ?? {}).map((agent) => [agent, new Set()])
   );
 
   if (hasLinksConfig) {
-    for (const skill of managedSkillNames) {
+    for (const skill of expectedSkills) {
       const targets = Array.isArray(config.links[skill])
         ? config.links[skill].filter((item) => typeof item === 'string')
         : [];
@@ -656,18 +664,19 @@ async function applyLinks(preserveRemoteSkills) {
 
     const expectedAgentSkills = hasLinksConfig
       ? expectedSkillsByAgent[agent] ?? new Set()
-      : new Set(managedSkillNames);
+      : expectedSkills;
     const resolvedAgentDir = resolve(agentDir.replace(/^~(?=\/|$)/, homedir()));
     await mkdir(resolvedAgentDir, { recursive: true });
 
     for (const entry of await readdir(resolvedAgentDir, { withFileTypes: true })) {
       if (!expectedAgentSkills.has(entry.name) && entry.isSymbolicLink()
-        && (!preserveRemoteSkills || managedSkills.has(entry.name))) {
+        && (!preserveRemoteSkills || materializableSkills.has(entry.name))) {
         await unlink(join(resolvedAgentDir, entry.name));
       }
     }
 
     for (const skill of [...expectedAgentSkills].sort()) {
+      if (!materializableSkills.has(skill)) continue;
       const sourceDir = join(skillsDir, skill);
       const targetDir = join(resolvedAgentDir, skill);
 

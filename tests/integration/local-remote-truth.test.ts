@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -140,6 +140,62 @@ else if (command !== 'apply-preserving-skills') throw new Error('Unsupported rec
     expect(await readFile(join(backup, 'SKILL.md'), 'utf8')).toBe('# only copy\n');
     expect((await readCalls(remote)).filter((line) => / apply(?:-preserving-skills|-links-only)?$/.test(line)).map((line) => line.split(' ').at(-1)))
       .toEqual(['apply-links-only']);
+  });
+
+  it('an approved remote-only removal publishes absence even when the excluded skill still exists locally', async () => {
+    const remote = await fixture();
+    const skill = 'excluded';
+    await writeConfig(remote, { include: [skill] });
+    const hash = await writeSkill(join(remote.syncDir, 'skills', skill), '# keep locally\n');
+    const seed = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    expect(seed.status, seed.stdout + seed.stderr).toBe(0);
+    await writeConfig(remote, { include: ['something-else'] });
+
+    const cleanup = runCli(remote, ['--json', '--yes-destructive', 'push', 'alpha', '-y']);
+    expect(cleanup.status, cleanup.stdout + cleanup.stderr).toBe(0);
+    expect(resultData(cleanup)?.deleted).toEqual([{ skill, server: 'alpha' }]);
+    expect(await remoteSkillNames(remote)).toEqual([]);
+    expect(await readFile(join(remote.syncDir, 'skills', skill, 'SKILL.md'), 'utf8')).toBe('# keep locally\n');
+    const manifestPath = join(remote.remoteRoot, 'manifest.json');
+    const remoteRow = JSON.parse(await readFile(manifestPath, 'utf8')).skills[skill];
+
+    const other = { ...remote, syncDir: join(remote.root, 'fresh-sync-dir') };
+    await mkdir(other.syncDir);
+    await writeConfig(other, { include: ['something-else'] });
+    const read = runCli(other, ['--json', 'pull', 'alpha', '-y']);
+    expect({ row: remoteRow, status: read.status, error: errorCode(read) }).toEqual({
+      row: { local_hash: hash, remote_hash: null, recorded_hash: null, direction: 'push', status: 'new' },
+      status: 0,
+      error: undefined
+    });
+  });
+
+  it('an expected replacement symlink keeps its existing usable agent link but cannot acquire a new one', async () => {
+    const remote = await fixture();
+    const include = ['keep', 'linked', 'not-linked'];
+    const links = Object.fromEntries(include.map((skill) => [skill, ['claude']]));
+    await writeConfig(remote, { include, links });
+    for (const name of include) await writeSkill(join(remote.syncDir, 'skills', name), `# ${name}\n`);
+    const seed = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    expect(seed.status, seed.stdout + seed.stderr).toBe(0);
+
+    const skills = join(remote.remoteRoot, 'skills');
+    const agent = join(remote.root, 'remote', 'agents', 'claude');
+    const priorTarget = await readlink(join(agent, 'linked'));
+    await rm(join(agent, 'not-linked'));
+    for (const name of ['linked', 'not-linked']) {
+      const replacement = join(remote.root, `replacement-${name}`);
+      await writeSkill(replacement, `# ${name} replacement\n`);
+      await rm(join(skills, name), { recursive: true });
+      await symlink(replacement, join(skills, name));
+    }
+
+    const push = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+
+    expect(push.status, push.stdout + push.stderr).toBe(0);
+    expect(await readlink(join(agent, 'linked'))).toBe(priorTarget);
+    expect(await readFile(join(agent, 'linked', 'SKILL.md'), 'utf8')).toBe('# linked replacement\n');
+    await expect(readlink(join(agent, 'not-linked'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('legacy remote manifest stops push', async () => {
