@@ -717,8 +717,7 @@ describe('transport', () => {
       .mockResolvedValueOnce({ stdout: '', stderr: '' }) // mkdir remote root
       .mockRejectedValueOnce(new Error('file not found')) // md5sum (receiverNeedsUpdate returns true)
       .mockResolvedValueOnce({ stdout: '', stderr: '' }) // bootstrap
-      .mockResolvedValueOnce({ stdout: '', stderr: '' }) // receiver upload
-      .mockResolvedValueOnce({ stdout: '', stderr: '' }) // config upload
+      .mockResolvedValueOnce({ stdout: '', stderr: '' }) // receiver upload (no config upload: the probe keeps the remote's links)
       .mockRejectedValueOnce(new Error('manifest unreadable')); // manifest read fails
 
     await expect(

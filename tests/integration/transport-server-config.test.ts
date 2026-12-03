@@ -236,7 +236,7 @@ printf '{"discovered_agents":[],"remote_only_skills":["ran-configured-node"]}'
     expect(rsync.args.at(-1)).toContain('"$HOME/.syncskill/skills/.welcome.staging-');
   });
 
-  it('refresh creates a non-default remote root and uploads both files after SSH shell parsing', async () => {
+  it('refresh creates a non-default remote root and uploads the receiver after SSH shell parsing', async () => {
     const remoteHome = await mkdtemp(join(tmpdir(), 'syncskill-remote-shell-'));
     tempDirs.push(remoteHome);
     const root = join(remoteHome, "My Skill's Root");
@@ -249,7 +249,8 @@ printf '{"discovered_agents":[],"remote_only_skills":["ran-configured-node"]}'
     await expect(readFile(join(root, 'sync_receiver.mjs'), 'utf8')).resolves.toBe(
       await readFile(new URL('../../src/receiver/sync_receiver.mjs', import.meta.url), 'utf8')
     );
-    await expect(readFile(join(root, 'receiver_config.json'), 'utf8')).resolves.toBe('{\n  "remote_agents": {}\n}\n');
+    // receiver_config.json is push's to write (with links); a refresh that wrote `{ remote_agents }` dropped them.
+    await expect(stat(join(root, 'receiver_config.json'))).rejects.toThrow(/ENOENT/);
     expect((await stat(join(root, 'skills'))).isDirectory()).toBe(true);
     expect(runtime.calls.some((call) => call.args.slice(-4).join(' ') === `sh -s -- "${root}"`)).toBe(true);
   });
