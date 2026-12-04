@@ -381,12 +381,12 @@ export interface SkippedSkillConflict {
 }
 
 /**
- * Result of syncing a source: the persisted state plus any cross-source
- * ownership conflicts that were skipped. `skipped_conflicts` is never persisted
- * to disk — it is a transient channel for reporting.
+ * Result of syncing a source: the persisted state plus transient reporting
+ * fields that are never written to disk.
  */
 export interface SourceSyncResult extends SourceState {
   skipped_conflicts?: SkippedSkillConflict[];
+  dirty_skip?: true;
 }
 
 export interface SkillOwnershipState {
@@ -874,7 +874,8 @@ export async function updateAllSources(
 
       results.push({
         sourceName: source.name,
-        status: 'success',
+        status: newState.dirty_skip ? 'skipped' : 'success',
+        ...(newState.dirty_skip ? { reason: 'dirty — local modifications' } : {}),
         previousSkills,
         currentSkills,
         addedSkills,
@@ -1331,7 +1332,7 @@ async function syncSource(
   const previousSkills = previousState?.materialized_skills ?? [];
 
   // Dirty detection for git sources (before fetch)
-  if (source.type === 'git' && previousSkills.length > 0) {
+  if (source.type === 'git' && previousState && previousSkills.length > 0) {
     const checkoutDir = join(syncDir, '.sources', name, 'checkout');
     if (await pathExists(checkoutDir)) {
       const dirtyResult = await detectGitDirty(checkoutDir, source.path);
@@ -1353,8 +1354,8 @@ async function syncSource(
           updatedAt
         });
 
-          if (decision === 'skip') {
-          return previousState ?? { materialized_skills: previousSkills, updated_at: updatedAt, resolved_commit: null };
+        if (decision === 'skip') {
+          return { ...previousState, dirty_skip: true };
         }
         if (decision === 'quit') {
           throw new DirtySourceQuitError();
@@ -1365,7 +1366,7 @@ async function syncSource(
   }
 
   // Dirty detection for HTTP sources (before download)
-  if (source.type === 'http' && previousSkills.length > 0) {
+  if (source.type === 'http' && previousState && previousSkills.length > 0) {
     const dirtyResult = await detectHttpDirty(homeDir, name, previousSkills);
 
     if (dirtyResult.isDirty) {
@@ -1383,7 +1384,7 @@ async function syncSource(
       });
 
       if (decision === 'skip') {
-        return previousState ?? { materialized_skills: previousSkills, updated_at: updatedAt, resolved_commit: null };
+        return { ...previousState, dirty_skip: true };
       }
       if (decision === 'quit') {
         throw new DirtySourceQuitError();

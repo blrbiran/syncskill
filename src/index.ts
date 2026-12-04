@@ -1670,6 +1670,27 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       getGlobalOutput().finish(Number(process.exitCode ?? ExitCode.SUCCESS));
     });
 
+  if (exit) {
+    const jsonUsageError = (message: string, command: Command = program): boolean => {
+      const env = loadEnvConfig();
+      if (!hasJsonOutputEnabled(program) && !env.json) return false;
+
+      const output = createOutput({ json: true, noColor: env.noColor, exit });
+      output.setCommand(getCommandPath(command) || command.name());
+      return output.exit(output.error('E_USAGE', message));
+    };
+    program.configureOutput({
+      outputError: (message, write) => {
+        if (!jsonUsageError(message.trimEnd())) write(message);
+      }
+    });
+    program.on('beforeAllHelp', ({ error, command }: { error: boolean; command: Command }) => {
+      if (error && command.args.length === 0 && command.commands.length > 0) {
+        jsonUsageError(`Missing subcommand for ${getCommandPath(command) || command.name()}`, command);
+      }
+    });
+  }
+
   program
     .command('init')
     .description('Initialize the local syncskill repository')
@@ -2779,13 +2800,17 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           });
         }
 
-        if (!outcome.results.some((result) => result.status === 'failed') && shouldExitDirtySkip(outcome.results, {
+        const hasFailure = outcome.results.some((result) => result.status === 'failed');
+        if ((!hasFailure || strict) && shouldExitDirtySkip(outcome.results, {
           strict,
           dryRun: options.dryRun,
           countSkips: (result) => result.status === 'skipped' ? 1 : 0,
           hasSuccessfulTarget: (result) => result.status === 'success'
         })) {
-          getGlobalOutput().exit(ExitCode.DIRTY_SKIP);
+          return getGlobalOutput().exit(ExitCode.DIRTY_SKIP);
+        }
+        if (hasFailure && !outcome.results.some((result) => result.status === 'success')) {
+          return getGlobalOutput().exit(ExitCode.GENERAL_ERROR);
         }
         return;
       }

@@ -1,16 +1,17 @@
 import { access, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { stringify } from 'yaml';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
 
 import { createDefaultConfig, loadConfig, saveConfig } from '../../src/config/config.js';
 import { createProgram } from '../../src/index.js';
-import { findExistingSourceByUrl, loadSourceState } from '../../src/source.js';
+import { findExistingSourceByUrl, loadSourceState, materializeSource } from '../../src/source.js';
 import { makeConfig } from '../helpers/config.js';
 
 const execFileAsync = promisify(execFile);
@@ -40,6 +41,47 @@ describe('source CLI', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+  });
+
+  it('does not count a dirty Git skip as a success beside a failed source', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'syncskill-mixed-git-update-'));
+    tempDirs.push(home);
+    const repo = join(home, 'repo');
+    const skill = join('skills', 'example', 'SKILL.md');
+    await git(['init', '-b', 'main', repo]);
+    await mkdir(join(repo, 'skills', 'example'), { recursive: true });
+    await writeFile(join(repo, skill), '---\nname: example\ndescription: Fixture\n---\n# Initial\n');
+    await commitAll(repo, 'initial');
+    const source = { type: 'git', url: repo, path: 'skills', branch: 'main' } as const;
+    const state = join(home, '.syncskill');
+    await saveConfig(createDefaultConfig(home, {}), home);
+    await materializeSource(home, 'team', source, '2020-01-01T00:00:00.000Z');
+    const dirtyPath = join(state, '.sources', 'team', 'checkout', skill);
+    const dirtyContent = '# Local changes\n';
+    await writeFile(dirtyPath, dirtyContent);
+    await saveConfig({ ...createDefaultConfig(home, {}), sources: {
+      team: source,
+      work: { ...source, url: join(home, 'missing.git') },
+    } }, home);
+
+    const run = (...extra: string[]) => {
+      const child = spawnSync(process.execPath, [fileURLToPath(new URL('../../dist/index.js', import.meta.url)), '--json', 'update', '--all', '-y', ...extra], {
+        encoding: 'utf8', timeout: 10_000,
+        env: { HOME: home, PATH: process.env.PATH, SYNCSKILL_DIR: state, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' },
+      });
+      if (child.error) throw child.error;
+      const result = JSON.parse(child.stdout.trim().split('\n').at(-1)!);
+      return { status: child.status, ok: result.ok, results: result.summary.results };
+    };
+    expect(run('--dry-run')).toEqual({ status: 0, ok: true, results: [] });
+    const outcome = run();
+    expect(await readFile(dirtyPath, 'utf8')).toBe(dirtyContent);
+    expect(outcome).toEqual({
+      status: 1, ok: false, results: [
+        expect.objectContaining({ source: 'team', status: 'skipped', reason: expect.stringContaining('dirty') }),
+        expect.objectContaining({ source: 'work', status: 'failed', reason: expect.stringContaining('missing.git') }),
+      ],
+    });
   });
 
   it('source list prints configured sources in sorted order', async () => {

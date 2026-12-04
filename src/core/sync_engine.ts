@@ -1231,7 +1231,7 @@ function cleanupEnsureAllowed(
   if (requiresDestructiveApproval(options) && options.yesDestructive !== true) {
     throw createSyncEngineError(
       'E_USAGE',
-      `Push to ${serverName} would delete remote skills without a baseline: ${riskySkills.join(', ')}`
+      `Push to ${serverName} would delete remote skills without a baseline: ${riskySkills.join(', ')}. ${cleanupUsageHint()}`
     );
   }
 }
@@ -1279,7 +1279,7 @@ function cleanupShouldPrompt(options: SyncEngineOptions): boolean {
 }
 
 function cleanupUsageHint(): string {
-  return 'Re-run with --yes-destructive to allow remote cleanup';
+  return 'Re-run with -y and --yes-destructive to allow remote cleanup';
 }
 
 function isRemoteDeletionState(state: ManifestSkillState | undefined): boolean {
