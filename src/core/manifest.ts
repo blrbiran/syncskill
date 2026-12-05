@@ -289,6 +289,7 @@ export function rebuildRemoteManifestFromHashes(
   unreadable: string[],
   updatedAt: string
 ): ServerManifest {
+  const unreadableSet = new Set(unreadable);
   const skillNames = [...new Set([...Object.keys(remoteHashes), ...unreadable.filter((skill) => skill in localManifest.skills)])].sort();
 
   return reconcileManifest({
@@ -301,7 +302,7 @@ export function rebuildRemoteManifestFromHashes(
         return [skill, {
           ...previous,
           remote_hash: remoteHashes[skill] ?? previous.remote_hash,
-          ...(unreadable.includes(skill) ? { remote_presence: 'unverifiable' as const } : {})
+          ...(unreadableSet.has(skill) ? { remote_presence: 'unverifiable' as const } : {})
         }];
       })
     )

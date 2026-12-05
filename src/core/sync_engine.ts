@@ -1083,6 +1083,7 @@ async function prepareManifest(
   const preview = readOnly && remoteRead ? await previewRemoteState(server, runtime, previousManifest) : null;
   const scan = readOnly ? preview?.scan ?? null : await fetchRemoteState(server, runtime, previousManifest);
   const remoteUnreadable = scan?.unreadable ?? [];
+  const remoteUnreadableSet = scan ? new Set(remoteUnreadable) : null;
   const remoteHashes: Record<string, string> = scan ? { ...scan.remoteHashes } : cachedHashes;
   for (const skill of remoteUnreadable) {
     if (cachedHashes[skill] !== undefined) remoteHashes[skill] = cachedHashes[skill];
@@ -1112,9 +1113,9 @@ async function prepareManifest(
               }
             ])
             .map(([skill, state]) => {
-              if (!scan) return [skill, state];
+              if (!remoteUnreadableSet) return [skill, state];
               const { remote_presence: _previous, ...rest } = state as ManifestSkillState;
-              return [skill, remoteUnreadable.includes(skill as string) ? { ...rest, remote_presence: 'unverifiable' as const } : rest];
+              return [skill, remoteUnreadableSet.has(skill as string) ? { ...rest, remote_presence: 'unverifiable' as const } : rest];
             })
         )
       },
