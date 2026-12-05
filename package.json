@@ -2,6 +2,7 @@
   "name": "syncskill",
   "version": "0.1.0",
   "description": "Multi-device AI Agent Skill sync tool",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "syncskill": "dist/index.js"
