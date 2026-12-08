@@ -94,3 +94,14 @@ round trip. What remains is the fixed prelude (14 ssh calls + CLI start ≈1.1 s
 Criteria: `tests/integration/batched-push.test.ts` (5); mutants seen red in a clone: symlinked root joins the batch, no
 per-skill fallback after a batch rsync failure, batching disabled, receiver stops at the first failure, receiver keeps
 the batch root. `npm test` 1211/1211.
+
+## 7. Follow-up the same day: the receiver is checked once per command
+
+A warm push made the same 14 ssh calls as a first one: `deployReceiver` ran before the scan and again before applying
+links, each time a `mkdir` and an `md5sum` round trip (and, on a host without `md5sum` -- macOS before 15, or the test
+harness whose PATH lacks `/sbin` -- a bootstrap and a full receiver upload). A per-command memo (keyed by the runtime
+object one command creates) skips the second check; `remote upgrade` makes its own runtime and always checks. Measured with
+the same bench: ssh calls per push 14 → 10 at N=1 and N=30 (43 → 10 against the pre-batching tree at N=30). Wall-clock
+was taken under load ≈80 and is not quoted. Criterion: the batched-push test counts one `md5sum` per push; removing the
+memo turns it red. The hash command itself (`md5sum`) is unchanged -- the tests pin it and a portable fallback is a
+separate, small change for old macOS remotes.

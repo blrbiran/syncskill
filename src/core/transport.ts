@@ -613,11 +613,27 @@ export async function receiverNeedsUpdate(server: ConfiguredServer, runtime: Tra
  * `links` a push wrote (#522, #554), so only a caller about to apply links passes a config. Read-only commands never
  * call this (they write nothing on the remote). Returns whether the receiver was replaced.
  */
+/**
+ * Orca #644 (2026-12-08): one command checks (and if need be installs) a server's receiver once. A push called this twice
+ * -- before its scan and again before applying links -- paying a `mkdir` and an `md5sum` round trip each time, and on a
+ * host without `md5sum` a full re-upload each time. Keyed by the runtime object, which one command creates and drops, so
+ * a later command (or `remote upgrade`, which makes its own runtime) always checks afresh.
+ */
+const verifiedReceivers = new WeakMap<TransportRuntime, Set<string>>();
+const receiverKey = (server: ConfiguredServer): string =>
+  JSON.stringify([server.name, server.user ?? null, server.host, server.port ?? null, remoteRoot(server)]);
+
 export async function deployReceiver(
   server: ConfiguredServer,
   runtime: TransportRuntime,
   receiverConfig: ReceiverConfigPayload | null
 ): Promise<boolean> {
+  const verified = verifiedReceivers.get(runtime) ?? new Set<string>();
+  verifiedReceivers.set(runtime, verified);
+  if (verified.has(receiverKey(server))) {
+    if (receiverConfig !== null) await writeReceiverConfig(server, runtime, receiverConfig);
+    return false;
+  }
   // Issue 422: a non-default `remote_repo` may not exist yet. Create it (and `skills/`) before
   // bootstrap, otherwise bootstrap only provisions `~/.syncskill` and the receiver write dies
   // with a bare `No such file or directory`.
@@ -667,12 +683,15 @@ export async function deployReceiver(
     await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteReceiver(server))}`)]), { stdin: receiver });
   }
 
-  if (receiverConfig !== null) {
-    await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteConfigPath(server))}`)]), {
-      stdin: `${JSON.stringify(receiverConfig, null, 2)}\n`
-    });
-  }
+  verified.add(receiverKey(server));
+  if (receiverConfig !== null) await writeReceiverConfig(server, runtime, receiverConfig);
   return needsUpdate;
+}
+
+async function writeReceiverConfig(server: ConfiguredServer, runtime: TransportRuntime, receiverConfig: ReceiverConfigPayload): Promise<void> {
+  await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteConfigPath(server))}`)]), {
+    stdin: `${JSON.stringify(receiverConfig, null, 2)}\n`
+  });
 }
 
 export async function applyRemoteLinks(
