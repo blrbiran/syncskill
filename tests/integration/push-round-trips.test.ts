@@ -192,3 +192,51 @@ describe('M3: finish-push ends a push in one receiver call (Orca #644)', () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+describe('round-trip counts on the fake remote (Orca #644, spec §3 and §4.1)', () => {
+  const tempDirs = useTempDirs();
+  const kind = (call: string): string => {
+    if (call.startsWith('rsync --server')) return 'rsync-child'; // the real rsync re-executes the fake `rsync` as its own server half
+    if (call.startsWith('rsync ')) return 'rsync';
+    if (call.includes('SYNCSKILL_MD5')) return 'prepare';
+    if (/ scan-skills$/.test(call)) return 'scan-skills';
+    if (/ promote-skills /.test(call)) return 'promote-skills';
+    if (/ finish-push$/.test(call)) return 'finish-push';
+    if (/ sh -s /.test(call)) return 'bootstrap';
+    if (/cat > .*sync_receiver\.mjs/.test(call)) return 'upload-receiver';
+    return call; // anything else names itself, so an extra `ls`, `md5sum` or `write-manifest` shows in the diff
+  };
+  async function remoteWithSkill(): Promise<LocalRemote> {
+    const remote = await createLocalRemote();
+    tempDirs.push(remote.root);
+    await mkdir(join(remote.root, 'remote', 'agents', 'claude'), { recursive: true });
+    await writeFile(join(remote.syncDir, 'config.json'), `${JSON.stringify({
+      version: 1, conflict_resolution: 'manual', agents: {}, links: {}, sources: {},
+      servers: { alpha: { host: 'alpha.test', remote_repo: remote.remoteRoot, remote_agents: { claude: join(remote.root, 'remote', 'agents', 'claude') }, skills: { include: ['a', 'b'] } } }
+    }, null, 2)}\n`, 'utf8');
+    for (const name of ['a', 'b']) { // two skills: a single one takes the per-skill path, not the batch
+      await mkdir(join(remote.syncDir, 'skills', name), { recursive: true });
+      await writeFile(join(remote.syncDir, 'skills', name, 'SKILL.md'), `# ${name}\n`, 'utf8');
+    }
+    // macOS has no md5sum: the same shim local-remote-truth.test.ts uses, so a deployed receiver can read as current.
+    await writeFile(join(remote.bin, 'md5sum'), `#!${process.execPath}\nconst {createHash} = require('node:crypto');\nconst {readFileSync} = require('node:fs');\nconsole.log(createHash('md5').update(readFileSync(process.argv[2])).digest('hex'));\n`, { mode: 0o755 });
+    return remote;
+  }
+
+  it('a fresh server: prepare, bootstrap, upload, scan, rsync, promote, finish (6 ssh + 1 rsync)', async () => {
+    // mutations: keep the `ls`; keep the separate md5sum call; keep `write-manifest` (+ apply-links-only) in push -> the list gains an entry, red
+    const remote = await remoteWithSkill();
+    expect(runCli(remote, ['--json', 'push', 'alpha', '-y']).status).toBe(0);
+    expect((await readCalls(remote)).map(kind).filter((name) => name !== 'rsync-child')).toEqual(['prepare', 'bootstrap', 'upload-receiver', 'scan-skills', 'rsync', 'promote-skills', 'finish-push']);
+  });
+
+  it('a current server: prepare, scan, rsync, promote, finish (4 ssh + 1 rsync)', async () => {
+    // mutations: as above
+    const remote = await remoteWithSkill();
+    expect(runCli(remote, ['--json', 'push', 'alpha', '-y']).status).toBe(0);
+    for (const name of ['a', 'b']) await writeFile(join(remote.syncDir, 'skills', name, 'SKILL.md'), `# ${name} changed\n`, 'utf8');
+    await clearCalls(remote);
+    expect(runCli(remote, ['--json', 'push', 'alpha', '-y']).status).toBe(0);
+    expect((await readCalls(remote)).map(kind).filter((name) => name !== 'rsync-child')).toEqual(['prepare', 'scan-skills', 'rsync', 'promote-skills', 'finish-push']);
+  });
+});
