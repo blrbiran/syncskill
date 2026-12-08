@@ -1407,7 +1407,9 @@ describe('sync engine orchestration', () => {
           const command = args.at(-1) ?? '';
           if (command.startsWith("'cat > ") && command.endsWith("/receiver_config.json\"'")) {
             await writeFile(join(remoteDir, 'receiver_config.json'), options?.stdin ?? '');
-          } else if (!args.includes('md5sum') && !args.includes('-s') && !command.startsWith("'mkdir -p ") && !command.startsWith("'cat > ")) {
+          // Orca #644: the receiver check is the merged `sh -c 'mkdir -p ... md5sum ...'` call (it answers no hash, so the
+          // upload below runs, as the old failing md5sum did); there is no separate md5sum call to allow.
+          } else if (!args.includes('-s') && !command.startsWith("'mkdir -p ") && !command.startsWith("'cat > ")) {
             throw new Error(`Unexpected fake transport call: ${file} ${args.join(' ')}`);
           }
           return { stdout: '', stderr: '' };

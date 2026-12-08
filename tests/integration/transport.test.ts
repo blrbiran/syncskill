@@ -700,8 +700,9 @@ describe('transport', () => {
     runtime.exec = vi
       .fn<TransportRuntime['exec']>()
       .mockResolvedValueOnce({ stdout: '', stderr: '' }) // ssh true (transport)
-      .mockResolvedValueOnce({ stdout: '', stderr: '' }) // mkdir remote root
-      .mockRejectedValueOnce(new Error('file not found')) // md5sum (receiverNeedsUpdate returns true)
+      // Orca #644: this was `mkdir` then `md5sum` rejecting ("file not found" => receiver needs update). The prepare call
+      // is one `sh -c` whose md5sum failure is swallowed, so the same fact is: it answers with no hash => needs update.
+      .mockResolvedValueOnce({ stdout: 'SYNCSKILL_MD5 ', stderr: '' }) // prepare: root made, no receiver hash
       .mockRejectedValueOnce(new Error('receiver bootstrap failed')); // bootstrap fails
 
     await expect(
@@ -726,8 +727,8 @@ describe('transport', () => {
     runtime.exec = vi
       .fn<TransportRuntime['exec']>()
       .mockResolvedValueOnce({ stdout: '', stderr: '' }) // ssh true (transport)
-      .mockResolvedValueOnce({ stdout: '', stderr: '' }) // mkdir remote root
-      .mockRejectedValueOnce(new Error('file not found')) // md5sum (receiverNeedsUpdate returns true)
+      // Orca #644: was `mkdir` + a rejecting `md5sum`; now one prepare call that answers with no hash (see above).
+      .mockResolvedValueOnce({ stdout: 'SYNCSKILL_MD5 ', stderr: '' }) // prepare: root made, no receiver hash
       .mockResolvedValueOnce({ stdout: '', stderr: '' }) // bootstrap
       .mockResolvedValueOnce({ stdout: '', stderr: '' }) // receiver upload (no config upload: the probe keeps the remote's links)
       .mockRejectedValueOnce(new Error('manifest unreadable')); // manifest read fails

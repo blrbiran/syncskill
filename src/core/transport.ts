@@ -589,14 +589,27 @@ export async function probeServerAccess(
   }
 }
 
+/**
+ * Orca #644 (spec 2026-12-08-push-round-trips-design.md M1): the receiver's md5 from a remote's stdout. The merged prepare
+ * call prints `SYNCSKILL_MD5 <hash>  <path>` so a profile line before it cannot pass for the hash; the plain `md5sum`
+ * call (previews, `remote check`) names the file on its line. No 32-hex word means "unknown", and callers treat that as
+ * "needs update".
+ */
+export function parseReceiverMd5(stdout: string): string | null {
+  const sentinel = /^SYNCSKILL_MD5 ([0-9a-f]{32})(?:\s|$)/m.exec(stdout);
+  if (sentinel) return sentinel[1]!;
+  if (/^SYNCSKILL_MD5\b/m.test(stdout)) return null;
+  const plain = /^([0-9a-f]{32})\s.*sync_receiver\.mjs\s*$/m.exec(stdout);
+  return plain ? plain[1]! : null;
+}
+
 export async function receiverNeedsUpdate(server: ConfiguredServer, runtime: TransportRuntime, options: { throwOnTransport?: boolean } = {}): Promise<boolean> {
   const receiverContent = await readFile(new URL('../receiver/sync_receiver.mjs', import.meta.url), 'utf8');
   const localHash = createHash('md5').update(receiverContent).digest('hex');
 
   try {
     const result = await runtime.exec('ssh', buildSshArgs(server, ['md5sum', quoteRemotePath(remoteReceiver(server))]));
-    const remoteHash = result.stdout.split(/\s+/)[0];
-    return localHash !== remoteHash;
+    return localHash !== parseReceiverMd5(result.stdout);
   } catch (error) {
     // #620: a read-only preview must not report "receiver outdated" for a host it could not reach.
     if (options.throwOnTransport === true && isTransportFailure(error)) {
@@ -638,8 +651,13 @@ export async function deployReceiver(
   // bootstrap, otherwise bootstrap only provisions `~/.syncskill` and the receiver write dies
   // with a bare `No such file or directory`.
   const root = remoteRoot(server);
+  const localHash = createHash('md5').update(await readFile(new URL('../receiver/sync_receiver.mjs', import.meta.url), 'utf8')).digest('hex');
+  // Orca #644 (spec M1): the mkdir and the receiver's md5sum are one call. `sh -c`, not `-lc`: the old md5sum ran with
+  // no login profile, and a login shell changes PATH and may print into stdout.
+  const prepare = `mkdir -p ${quoteRemotePath(root)} ${quoteRemotePath(remoteSkillsDir(server))} && { printf 'SYNCSKILL_MD5 '; md5sum ${quoteRemotePath(remoteReceiver(server))} 2>/dev/null || true; }`;
+  let prepared: string;
   try {
-    await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`mkdir -p ${quoteRemotePath(root)} ${quoteRemotePath(remoteSkillsDir(server))}`)]));
+    prepared = (await runtime.exec('ssh', buildSshArgs(server, ['sh', '-c', shellQuote(prepare)]))).stdout;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // A transport failure is not a writability fact. Exit 255 is ssh's own failure (unreachable
@@ -653,7 +671,7 @@ export async function deployReceiver(
     );
   }
 
-  const needsUpdate = await receiverNeedsUpdate(server, runtime);
+  const needsUpdate = parseReceiverMd5(prepared) !== localHash;
 
   if (needsUpdate) {
     const bootstrap = await readFile(new URL('../receiver/bootstrap_remote.sh', import.meta.url), 'utf8');
