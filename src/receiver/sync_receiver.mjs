@@ -315,13 +315,48 @@ async function promoteSkill(name, stagingPath) {
   }
 }
 
+// Orca #644 (batched skill transfer, spec 2026-12-08): one rsync carries every skill of a push into one batch root, a
+// direct child of skills/ named `..batch.staging-<id>` -- a name no skill's own staging tree can take (a skill name never
+// starts with a dot), so `promote-skill` can never be pointed at it and `scan-skills` (which skips dot entries) never lists
+// it. Each `<batch>/<name>` is promoted with the same swap as `promote-skill`; one skill's failure is reported, not thrown,
+// so the others still go (#623). The batch root is removed whatever happened (#426: nothing left behind).
+const BATCH_STAGING = /^\.\.batch\.staging-[A-Za-z0-9_-]+$/;
+async function promoteSkills(batchPath) {
+  const batchDir = resolve(batchPath);
+  const skillsRoot = resolve(skillsDir);
+  if (dirname(batchDir) !== skillsRoot || !BATCH_STAGING.test(basename(batchDir))) {
+    throw new Error(`Invalid batch staging directory: ${batchPath}`);
+  }
+  const promoted = [];
+  const failed = [];
+  try {
+    const names = JSON.parse(await readStdin());
+    if (!Array.isArray(names)) throw new Error('promote-skills expects a JSON array of skill names on stdin');
+    for (const name of names) {
+      try {
+        if (typeof name !== 'string' || !/^[A-Za-z0-9_-]+$/.test(name)) throw new Error(`Invalid skill name: ${String(name)}`);
+        const prepared = join(batchDir, name);
+        const info = await lstat(prepared);
+        if (!info.isDirectory()) throw new Error(`Staged skill is not a directory: ${name}`);
+        await swapSkillDirectory(name, prepared);
+        promoted.push(name);
+      } catch (error) {
+        failed.push({ skill: String(name), message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  } finally {
+    await rm(batchDir, { recursive: true, force: true }).catch(() => {});
+  }
+  process.stdout.write(`${JSON.stringify({ promoted, failed })}\n`);
+}
+
 // Issue #426: the push path may have written a staging tree that never reached promote. Only a
 // direct child of skills/ named like a staging tree is removable; live skills and backup siblings
 // never match.
 async function removeStaging(stagingPath) {
   const stagingDir = resolve(stagingPath);
   const skillsRoot = resolve(skillsDir);
-  if (dirname(stagingDir) !== skillsRoot || !/^\.[A-Za-z0-9_-]+\.staging-/.test(basename(stagingDir))) {
+  if (dirname(stagingDir) !== skillsRoot || !(/^\.[A-Za-z0-9_-]+\.staging-/.test(basename(stagingDir)) || BATCH_STAGING.test(basename(stagingDir)))) {
     throw new Error(`Refusing to remove a non-staging path: ${stagingPath}`);
   }
   await rm(stagingDir, { recursive: true, force: true });
@@ -434,7 +469,8 @@ async function pruneStaging(args) {
 
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    const match = /^\.([A-Za-z0-9_-]+)\.staging-/.exec(entry.name);
+    // A batch root (`..batch.staging-*`) is a leftover like any other; it names no single skill.
+    const match = /^\.([A-Za-z0-9_-]+)\.staging-/.exec(entry.name) ?? (BATCH_STAGING.test(entry.name) ? [entry.name, '(batch)'] : null);
     if (!match) continue;
     const fullPath = join(skillsDir, entry.name);
     const stats = await lstat(fullPath);
@@ -717,6 +753,8 @@ async function main() {
     await importSkill(arg);
   } else if (command === 'promote-skill' && typeof arg === 'string' && typeof arg2 === 'string') {
     await promoteSkill(arg, arg2);
+  } else if (command === 'promote-skills' && typeof arg === 'string') {
+    await promoteSkills(arg);
   } else if (command === 'remove-staging' && typeof arg === 'string') {
     await removeStaging(arg);
   } else if (command === 'prune-staging') {

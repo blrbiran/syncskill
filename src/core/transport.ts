@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync } from 'node:fs';
-import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { lstat, mkdir, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { type ConfiguredServer } from '../config/config.js';
 import { createEmptyManifest, isLegacyManifestVersion, legacyVersionTag, rebuildRemoteManifestFromHashes, serializeManifest, type ServerManifest } from './manifest.js';
@@ -255,7 +255,7 @@ function shellQuote(word: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 }
 
-function buildRsyncArgs(server: ConfiguredServer, source: string, destination: string, options: RsyncOptions = {}): string[] {
+function buildRsyncArgs(server: ConfiguredServer, source: string | readonly string[], destination: string, options: RsyncOptions = {}): string[] {
   const sshParts = [
     'ssh',
     ...(typeof server.port === 'number' ? ['-p', String(server.port)] : []),
@@ -268,7 +268,7 @@ function buildRsyncArgs(server: ConfiguredServer, source: string, destination: s
     ...(options.delete ? ['--delete'] : []),
     '-e',
     sshParts.map(shellQuote).join(' '),
-    source,
+    ...(typeof source === 'string' ? [source] : source),
     destination
   ];
 }
@@ -1059,6 +1059,110 @@ export async function pushSkillDirectory(
     // where the receiver never saw the promote. Best-effort, so the original error still propagates.
     await discardRemoteStaging(server, staging, runtime);
     throw error;
+  }
+}
+
+export interface SkillTransfer {
+  skill: string;
+  sourceDir: string;
+}
+
+export interface SkillTransferResult {
+  pushed: string[];
+  /** A source that stopped being a directory before its per-skill turn (#623: skipped by name, not a failure). */
+  vanished: string[];
+  failed: Array<{ skill: string; error: unknown }>;
+}
+
+/**
+ * Orca #644 (spec docs/superpowers/specs/2026-12-08-batched-skill-transfer-design.md): every skill whose local directory
+ * is named after it travels in ONE rsync into a batch root and is promoted by ONE receiver call, instead of an rsync and
+ * a promote (a remote Node start) per skill. Anything the batch cannot settle -- an rsync failure, an older receiver, a
+ * lost promote answer -- falls back to `pushSkillDirectory` per skill, so a failure stays the failing skill's (#623) and
+ * no staging tree is left (#426). Results are in transfer order.
+ */
+export async function pushSkillDirectories(
+  server: ConfiguredServer,
+  transfers: readonly SkillTransfer[],
+  runtime: TransportRuntime
+): Promise<SkillTransferResult> {
+  const outcome = new Map<string, { ok: true } | { ok: false; error: unknown } | { ok: 'vanished' }>();
+  const one = async ({ skill, sourceDir }: SkillTransfer): Promise<void> => {
+    if (!(await stat(sourceDir).then((entry) => entry.isDirectory(), () => false))) {
+      outcome.set(skill, { ok: 'vanished' });
+      return;
+    }
+    try {
+      await pushSkillDirectory(server, sourceDir, skill, runtime);
+      outcome.set(skill, { ok: true });
+    } catch (error) {
+      outcome.set(skill, { ok: false, error });
+    }
+  };
+  // Only a real directory named after its skill joins the batch: today's per-skill rsync sends `<dir>/`, which follows a
+  // symlinked root, while a batch source (no trailing slash) would send the link itself (independent review C1).
+  const batch: SkillTransfer[] = [];
+  for (const transfer of transfers) {
+    const dir = transfer.sourceDir.replace(/\/+$/, '');
+    const real = await lstat(dir).then((entry) => entry.isDirectory(), () => false);
+    if (real && SAFE_SKILL_NAME.test(transfer.skill) && basename(dir) === transfer.skill) batch.push(transfer);
+  }
+  const single = transfers.filter((transfer) => !batch.includes(transfer));
+  if (batch.length < 2) single.unshift(...batch.splice(0));
+  if (batch.length > 0) {
+    const root = `${remoteSkillsDir(server)}/..batch.staging-${randomUUID()}`;
+    let promotedAnswer: { promoted: string[]; failed: Array<{ skill: string; message: string }> } | 'lost' | null = null;
+    try {
+      await runtime.exec('rsync', buildRsyncArgs(server, batch.map(({ sourceDir }) => sourceDir.replace(/\/+$/, '')), `${buildSshTarget(server)}:${quoteRemotePath(`${root}/`)}`, { delete: true }), {});
+      try {
+        const answer = await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'promote-skills', quoteRemotePath(root)]), {
+          stdin: JSON.stringify(batch.map(({ skill }) => skill))
+        });
+        promotedAnswer = parsePromoteAnswer(answer.stdout) ?? 'lost';
+      } catch {
+        // An older receiver ("Unsupported receiver command") or a lost answer. The batch root is NOT removed from here: a
+        // receiver still running could be renaming out of it, and an rm racing that rename is how a half tree goes live
+        // (#425). A live receiver removes it in its own `finally`; a dead one leaves it to `prune` (24 h, #426). Every skill
+        // then goes the per-skill way; one the receiver did promote is sent again, identical bytes.
+        promotedAnswer = 'lost';
+      }
+    } catch {
+      // rsync failed for the batch (or is missing): the per-skill path isolates the failing skill or falls back itself.
+    }
+    if (promotedAnswer === null || promotedAnswer === 'lost') {
+      if (promotedAnswer === null) await discardRemoteStaging(server, root, runtime);
+      single.push(...batch);
+    } else {
+      for (const skill of promotedAnswer.promoted) outcome.set(skill, { ok: true });
+      for (const { skill, message } of promotedAnswer.failed) {
+        outcome.set(skill, { ok: false, error: new Error(`E_REMOTE_TRANSPORT: cannot promote ${skill} on ${server.name}: ${message}`) });
+      }
+      for (const transfer of batch) if (!outcome.has(transfer.skill)) single.push(transfer);
+    }
+  }
+  for (const transfer of single) await one(transfer);
+  const pushed: string[] = [];
+  const vanished: string[] = [];
+  const failed: SkillTransferResult['failed'] = [];
+  for (const { skill } of transfers) {
+    const result = outcome.get(skill);
+    if (result?.ok === true) pushed.push(skill);
+    else if (result?.ok === 'vanished') vanished.push(skill);
+    else if (result !== undefined) failed.push({ skill, error: result.error });
+  }
+  return { pushed, vanished, failed };
+}
+
+function parsePromoteAnswer(stdout: string): { promoted: string[]; failed: Array<{ skill: string; message: string }> } | null {
+  try {
+    const parsed = JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as { promoted?: unknown; failed?: unknown };
+    if (!Array.isArray(parsed.promoted) || !Array.isArray(parsed.failed)) return null;
+    if (!parsed.promoted.every((skill) => typeof skill === 'string')) return null;
+    const failed = parsed.failed.filter((row): row is { skill: string; message: string } =>
+      typeof row === 'object' && row !== null && typeof (row as { skill?: unknown }).skill === 'string' && typeof (row as { message?: unknown }).message === 'string');
+    return failed.length === parsed.failed.length ? { promoted: parsed.promoted as string[], failed } : null;
+  } catch {
+    return null;
   }
 }
 

@@ -24,35 +24,37 @@ shift
 exec sh -c "$*"
 `;
 
-const FAKE_RSYNC = `#!/bin/sh
-printf 'rsync %s\\n' "$*" >> "$LRT_LOG"
+const FAKE_RSYNC = String.raw`#!/bin/sh
+printf 'rsync %s\n' "$*" >> "$LRT_LOG"
+# Orca #644: several sources then one destination (a batched push), or one source (per skill). Fault injection matches a
+# source by its basename, with or without a trailing slash, so a batch carrying the named skill fails like a single push.
 flags=""
-while [ $# -gt 2 ]; do
+while [ $# -gt 0 ]; do
   case "$1" in
     -e) shift 2 ;;
-    *) flags="$flags $1"; shift ;;
+    -*) flags="$flags $1"; shift ;;
+    *) break ;;
   esac
 done
 unhost() {
   case "$1" in
     /*) printf '%s' "$1" ;;
-    *:*) eval "printf '%s' \${1#*:}" ;;
+    *:*) eval "printf '%s' $(printf '%s' "$1" | sed 's/^[^:]*://')" ;;
     *) printf '%s' "$1" ;;
   esac
 }
-src=$(unhost "$1")
-dst=$(unhost "$2")
-if [ -n "$LRT_RSYNC_VANISH_AFTER" ]; then
-  case "$src" in
-    */"$LRT_RSYNC_VANISH_AFTER"/) rm -rf "$LRT_RSYNC_VANISH" ;;
-  esac
-fi
-if [ -n "$LRT_RSYNC_FAIL" ]; then
-  case "$src" in
-    */"$LRT_RSYNC_FAIL"/) echo "rsync: injected failure for $LRT_RSYNC_FAIL" >&2; exit 23 ;;
-  esac
-fi
-exec /usr/bin/rsync $flags "$src" "$dst"
+count=$#
+while [ "$count" -gt 0 ]; do
+  arg=$(unhost "$1"); shift
+  if [ "$count" -gt 1 ]; then
+    name=$(basename "$arg")
+    if [ -n "$LRT_RSYNC_VANISH_AFTER" ] && [ "$name" = "$LRT_RSYNC_VANISH_AFTER" ]; then rm -rf "$LRT_RSYNC_VANISH"; fi
+    if [ -n "$LRT_RSYNC_FAIL" ] && [ "$name" = "$LRT_RSYNC_FAIL" ]; then echo "rsync: injected failure for $LRT_RSYNC_FAIL" >&2; exit 23; fi
+  fi
+  set -- "$@" "$arg"
+  count=$((count - 1))
+done
+exec /usr/bin/rsync $flags "$@"
 `;
 
 export interface LocalRemote {
@@ -105,7 +107,7 @@ export function remoteWrites(calls: string[]): string[] {
     / write-manifest$/.test(call) ||
     / apply(?:-preserving-skills|-links-only(?: --preserve-remote-skills)?)?$/.test(call) ||
     / rm -rf /.test(call) ||
-    / promote-skill /.test(call) ||
+    / promote-skills? /.test(call) ||
     / import-skill /.test(call)
   );
 }

@@ -32,7 +32,7 @@ import {
   listRemoteSkills,
   pullSkillDirectory,
   pushManifest,
-  pushSkillDirectory,
+  pushSkillDirectories,
   receiverNeedsUpdate,
   withTimeout,
   type ReceiverConfigPayload,
@@ -724,23 +724,24 @@ async function pushToServer(
 
     // #623: a directory that vanished since the plan is skipped by name, and one skill's transport failure is recorded
     // while the rest are still sent; rsync is never pointed at a missing source.
-    const pushedSkills: string[] = [];
-    const failed: PushFailure[] = [];
+    const transfers: Array<{ skill: string; sourceDir: string }> = [];
     for (const skill of pushPlan.content) {
       const sourcePath = updated.resolved.skills.get(skill)?.path ?? join(getSkillsDir(homeDir), skill);
       if (!(await stat(sourcePath).then((entry) => entry.isDirectory(), () => false))) {
         includeWarnings.push({ code: 'local-skill-vanished', detail: skill });
         continue;
       }
-      try {
-        await pushSkillDirectory(server, sourcePath, skill, runtime);
-        pushedSkills.push(skill);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        const code = /^(E_[A-Z_]+):\s*/.exec(message);
-        failed.push({ skill, code: code?.[1] ?? 'E_REMOTE_TRANSPORT', message: code ? message.slice(code[0].length) : message });
-      }
+      transfers.push({ skill, sourceDir: sourcePath });
     }
+    // Orca #644: one batched transfer for the push (spec 2026-12-08); a failure is still recorded per skill (#623).
+    const transferred = await pushSkillDirectories(server, transfers, runtime);
+    const pushedSkills = transferred.pushed;
+    for (const skill of transferred.vanished) includeWarnings.push({ code: 'local-skill-vanished', detail: skill });
+    const failed: PushFailure[] = transferred.failed.map(({ skill, error }) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = /^(E_[A-Z_]+):\s*/.exec(message);
+      return { skill, code: code?.[1] ?? 'E_REMOTE_TRANSPORT', message: code ? message.slice(code[0].length) : message };
+    });
 
     // Remote skills not in local config (issue 404), and local deletions to carry. Tester #449: an explicitly empty
     // include authorises no deletion -- it says the server carries no skills, not that whatever is on it should go.
