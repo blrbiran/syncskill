@@ -599,7 +599,8 @@ export function parseReceiverMd5(stdout: string): string | null {
   const sentinel = /^SYNCSKILL_MD5 ([0-9a-f]{32})(?:\s|$)/m.exec(stdout);
   if (sentinel) return sentinel[1]!;
   if (/^SYNCSKILL_MD5\b/m.test(stdout)) return null;
-  const plain = /^([0-9a-f]{32})\s.*sync_receiver\.mjs\s*$/m.exec(stdout);
+  // A bare hash line is also read: a `md5sum` that prints only the digest (local-remote-truth.test.ts's shim) answered so before.
+  const plain = /^([0-9a-f]{32})(?:\s.*sync_receiver\.mjs)?\s*$/m.exec(stdout);
   return plain ? plain[1]! : null;
 }
 

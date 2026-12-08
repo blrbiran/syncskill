@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { useTempDirs } from '../helpers/temp-dir.js';
+import { clearCalls, createLocalRemote, readCalls, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
 import { deployReceiver, type TransportRuntime } from '../../src/core/transport.js';
 
 /**
@@ -73,5 +76,50 @@ describe('M1: one prepare call (Orca #644)', () => {
     await expect(deployReceiver(server, denied.runtime, null)).rejects.toThrow(/E_REMOTE_ROOT: cannot create ~\/\.syncskill on alpha/);
     const down = runtimeWith(() => Object.assign(new Error('ssh exited with code 255: Connection refused'), { code: 255 }));
     await expect(deployReceiver(server, down.runtime, null)).rejects.toThrow(/E_REMOTE_TRANSPORT: cannot reach alpha/);
+  });
+});
+
+describe('M2: the cleanup view is this command\'s own scan (Orca #644)', () => {
+  const tempDirs = useTempDirs();
+  async function pushed(names: string[], include: string[]): Promise<LocalRemote> {
+    const remote = await createLocalRemote();
+    tempDirs.push(remote.root);
+    await mkdir(join(remote.root, 'remote', 'agents', 'claude'), { recursive: true });
+    await writeFile(join(remote.syncDir, 'config.json'), `${JSON.stringify({
+      version: 1, conflict_resolution: 'manual', agents: {}, links: {}, sources: {},
+      servers: { alpha: { host: 'alpha.test', remote_repo: remote.remoteRoot, remote_agents: { claude: join(remote.root, 'remote', 'agents', 'claude') }, skills: { include } } }
+    }, null, 2)}\n`, 'utf8');
+    for (const name of names) {
+      await mkdir(join(remote.syncDir, 'skills', name), { recursive: true });
+      await writeFile(join(remote.syncDir, 'skills', name, 'SKILL.md'), `# ${name}\n`, 'utf8');
+    }
+    return remote;
+  }
+  const lsCalls = (calls: string[]) => calls.filter((call) => call.startsWith('ssh ') && / ls /.test(call));
+
+  it('a push whose remote holds orphans a and b deletes exactly [a, b], with no ls call', async () => {
+    // mutation: keep the `ls` listing (listRemoteSkills) for the cleanup view -> the ls-count assertion is red
+    const remote = await pushed(['keep'], ['keep']);
+    for (const name of ['a', 'b']) {
+      await mkdir(join(remote.remoteRoot, 'skills', name), { recursive: true });
+      await writeFile(join(remote.remoteRoot, 'skills', name, 'SKILL.md'), `# ${name}\n`, 'utf8');
+    }
+    const run = runCli(remote, ['--json', 'push', 'alpha', '-y', '--yes-destructive']);
+    expect({ status: run.status, deleted: ((resultData(run)?.deleted ?? []) as Array<{ skill: string }>).map((entry) => entry.skill).sort(), ls: lsCalls(await readCalls(remote)).length, left: (await readdir(join(remote.remoteRoot, 'skills'))).sort() })
+      .toEqual({ status: 0, deleted: ['a', 'b'], ls: 0, left: ['keep'] });
+  });
+
+  it('--no-refresh: a skip skill whose remote entry is a regular file is not force-pushed, and nothing runs ls', async () => {
+    // mutation: build the safety-net set from remote_hashes only (drop `∪ unreadable`) -> the file entry reads as missing, the safety net forces it to a new push (status 'new') and prints its line
+    const remote = await pushed(['a', 'b'], ['a', 'b']); // b stays a real directory, so the scan is not empty
+    expect(runCli(remote, ['--json', 'push', 'alpha', '-y']).status).toBe(0);
+    await rm(join(remote.remoteRoot, 'skills', 'a'), { recursive: true });
+    await writeFile(join(remote.remoteRoot, 'skills', 'a'), 'not a directory\n', 'utf8');
+    await clearCalls(remote);
+    const run = runCli(remote, ['--json', '--no-refresh', 'push', 'alpha', '-y']);
+    const calls = await readCalls(remote);
+    const recorded = (JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')) as { skills: Record<string, { direction: string; status: string }> }).skills.a!;
+    expect({ forced: recorded.status === 'new', rsync: calls.filter((call) => call.startsWith('rsync ')).length, ls: lsCalls(calls).length, scans: calls.filter((call) => / scan-skills$/.test(call)).length, stillAFile: (await lstat(join(remote.remoteRoot, 'skills', 'a'))).isFile(), status: run.status, detail: run.status === 0 ? '' : run.stdout.slice(-300) })
+      .toEqual({ forced: false, rsync: 0, ls: 0, scans: 1, stillAFile: true, status: 0, detail: '' });
   });
 });

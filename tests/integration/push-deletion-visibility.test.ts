@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
 import { saveConfig } from '../../src/config/config.js';
-import { saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
+import { hashSkillDirectory, saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
 import { pullFromServer, pushToServers } from '../../src/core/sync_engine.js';
 import type { TransportRuntime } from '../../src/core/transport.js';
 import { makeConfig } from '../helpers/config.js';
@@ -34,11 +34,16 @@ function createRuntime(remoteSkills: string[], seed: WrittenManifest = { skills:
         return { stdout: '', stderr: '' };
       }
       if (file === 'ssh' && args.at(-1) === 'scan-skills') {
-        const remote_hashes = Object.fromEntries(remoteSkills.map((skill) => [skill, written.skills?.[skill]?.remote_hash]).filter((entry) => typeof entry[1] === 'string'));
+        // Orca #644: the cleanup view is this scan (no `ls` call any more), so every directory the remote holds is in it;
+        // one the controller never wrote holds what this machine has under that name, or some content of its own.
+        const remote_hashes = Object.fromEntries(await Promise.all(remoteSkills.map(async (skill) => {
+          const recorded = written.skills?.[skill]?.remote_hash;
+          if (typeof recorded === 'string') return [skill, recorded];
+          const local = lastLocalHome === undefined ? undefined : await hashSkillDirectory(join(lastLocalHome, '.syncskill', 'skills', skill)).catch(() => undefined);
+          return [skill, local ?? `remote-${skill}`];
+        })));
         return { stdout: JSON.stringify({ manifest_version: 1, manifest: written, remote_hashes, unreadable: [] }), stderr: '' };
       }
-      // listRemoteSkills runs `ssh … ls <remote skills dir>`; its last argument names that directory.
-      if (file === 'ssh' && args.includes('ls')) return { stdout: remoteSkills.join('\n'), stderr: '' };
       // deleteRemoteSkills sends `rm -rf <path>...` as separate argv words.
       if (file === 'ssh' && args.includes('rm') && args.includes('-rf')) {
         deletes.push(args.join(' '));
@@ -51,7 +56,9 @@ function createRuntime(remoteSkills: string[], seed: WrittenManifest = { skills:
 }
 
 /** A local skill on disk, so the manifest knows it and it is not itself an orphan. */
+let lastLocalHome: string | undefined; // the mock remote's scan hashes an unrecorded directory like this machine's copy
 async function localSkill(home: string, name: string): Promise<void> {
+  lastLocalHome = home;
   const dir = join(home, '.syncskill', 'skills', name);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'SKILL.md'), `# ${name}\n`, 'utf8');
@@ -103,11 +110,13 @@ describe('push discloses the remote deletions it would make (#449)', () => {
 
   // Tester #456: `listRemoteSkills` caught every error and returned `[]`, so an unreachable remote looked exactly
   // like an empty one and both surfaces below reported "nothing to delete" with exit 0.
+  // Orca #644: the cleanup's listing is now the command's own `scan-skills` (no `ls` call), so "the listing fails" is
+  // "the scan fails"; what these criteria pin -- no silent empty remote, nothing written -- is unchanged.
   const failingListingRuntime = (message: string) => {
     const runtime = createRuntime([]);
     const exec = runtime.exec.bind(runtime);
     runtime.exec = async (file, args, options) => {
-      if (file === 'ssh' && args.includes('ls')) throw new Error(message);
+      if (file === 'ssh' && args.at(-1) === 'scan-skills') throw new Error(message);
       return exec(file, args, options);
     };
     return runtime;

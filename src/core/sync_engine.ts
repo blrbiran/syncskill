@@ -29,7 +29,6 @@ import {
   deleteRemoteSkills,
   deployReceiver,
   scanRemoteSkills,
-  listRemoteSkills,
   pullSkillDirectory,
   pushManifest,
   pushSkillDirectories,
@@ -638,7 +637,8 @@ async function pushToServer(
     // Safety net: verify remote skills exist when --no-refresh is used
     let remoteSkillListForCleanup: string[] | null = null;
     if (options.noRefresh && !options.dryRun) {
-      const remoteSkillList = await listRemoteSkills(server, runtime);
+      // Orca #644 (spec M2): the listing is this command's scan, which a non-dry push always takes (--no-refresh included).
+      const remoteSkillList = updated.remoteListing;
       remoteSkillListForCleanup = remoteSkillList;
       const remoteSkillSet = new Set(remoteSkillList);
 
@@ -719,7 +719,7 @@ async function pushToServer(
 
     // Cleanup's view of the remote, read before any upload (tester #456 follow-up): a listing that fails aborts the
     // push with nothing written, as CHANGELOG says, instead of after the skills were already sent.
-    const remoteSkillsForCleanup = remoteSkillListForCleanup ?? await listRemoteSkills(server, runtime);
+    const remoteSkillsForCleanup = remoteSkillListForCleanup ?? updated.remoteListing;
     const pushPlan = makePlan(remoteSkillsForCleanup);
 
     // #623: a directory that vanished since the plan is skipped by name, and one skill's transport failure is recorded
@@ -1071,6 +1071,8 @@ async function prepareManifest(
   remoteUnknown: boolean;
   resolved: ResolvedLocalSkills;
   remoteUnreadable: string[];
+  /** Orca #644 (spec 2026-12-08-push-round-trips-design.md M2): the names `ls` of the skills dir would list, from this command's scan. */
+  remoteListing: string[];
   remoteState?: RemoteStateNote;
 }> {
   const updatedAt = now ?? new Date().toISOString();
@@ -1132,6 +1134,8 @@ async function prepareManifest(
     remoteUnknown,
     resolved,
     remoteUnreadable,
+    // The receiver's scan walks the names `ls` lists (a directory is hashed, anything else is unreadable).
+    remoteListing: scan ? [...new Set([...Object.keys(scan.remoteHashes), ...scan.unreadable])].sort() : [],
     ...(readOnly
       ? {
           remoteState: preview?.scan

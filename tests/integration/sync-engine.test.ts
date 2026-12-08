@@ -58,6 +58,24 @@ function createRuntime(options: {
   };
 }
 
+/**
+ * Orca #644 (spec 2026-12-08-push-round-trips-design.md M2): push's cleanup view is the command's own `scan-skills`, not an
+ * `ls`. These fixtures used to override the `ls` answer; they now adjust the scan's `remote_hashes` the same way
+ * (`add`: directories the remote also holds, `remove`: directories it does not).
+ */
+function adjustRemoteScan(runtime: TransportRuntime, change: { add?: string[]; remove?: string[]; hashes?: Record<string, string> }): void {
+  const original = runtime.exec.bind(runtime);
+  runtime.exec = async (file, args, options) => {
+    const result = await original(file, args, options);
+    if (file !== 'ssh' || args.at(-1) !== 'scan-skills') return result;
+    const scan = JSON.parse(result.stdout) as { remote_hashes: Record<string, string> };
+    for (const name of change.add ?? []) scan.remote_hashes[name] ??= `remote-${name}`;
+    for (const name of change.remove ?? []) delete scan.remote_hashes[name];
+    Object.assign(scan.remote_hashes, change.hashes ?? {});
+    return { ...result, stdout: JSON.stringify(scan) };
+  };
+}
+
 /** A local skill that later remotes keep, so their scans are not empty. */
 async function addBystander(homeDir: string): Promise<string> {
   const dir = join(homeDir, '.syncskill', 'skills', 'bystander');
@@ -1461,13 +1479,8 @@ describe('sync engine orchestration', () => {
         })
       });
 
-      const originalExec = runtime.exec.bind(runtime);
-      runtime.exec = async (file, args, options) => {
-        if (file === 'ssh' && args.includes('ls')) {
-          return { stdout: 'alpha\norphan-skill\n', stderr: '' };
-        }
-        return originalExec(file, args, options);
-      };
+      // The remote also holds `orphan-skill` (Orca #644: was an `ls` override listing alpha and orphan-skill).
+      adjustRemoteScan(runtime, { add: ['orphan-skill'] });
 
       const [result] = await pushToServers(homeDir, ['alpha'], {
         runtime,
@@ -1513,14 +1526,8 @@ describe('sync engine orchestration', () => {
         })
       });
 
-      // Override ls to return both welcome and old-skill (orphan)
-      const originalExec = runtime.exec.bind(runtime);
-      runtime.exec = async (file, args, options) => {
-        if (file === 'ssh' && args.includes('ls')) {
-          return { stdout: 'welcome\nold-skill\n', stderr: '' };
-        }
-        return originalExec(file, args, options);
-      };
+      // The remote also holds the orphan `old-skill` (Orca #644: was an `ls` override listing welcome and old-skill).
+      adjustRemoteScan(runtime, { add: ['old-skill'] });
 
       const consoleSpy = vi.spyOn(console, 'log');
 
@@ -1588,14 +1595,8 @@ describe('sync engine orchestration', () => {
         })
       });
 
-      // Override ls to return welcome plus orphan skill
-      const originalExec = runtime.exec.bind(runtime);
-      runtime.exec = async (file, args, options) => {
-        if (file === 'ssh' && args.includes('ls')) {
-          return { stdout: 'welcome\norphan-skill\n', stderr: '' };
-        }
-        return originalExec(file, args, options);
-      };
+      // The remote also holds the orphan skill (Orca #644: was an `ls` override listing welcome and orphan-skill).
+      adjustRemoteScan(runtime, { add: ['orphan-skill'] });
 
       const consoleSpy = vi.spyOn(console, 'log');
 

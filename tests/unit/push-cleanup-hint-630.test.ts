@@ -24,9 +24,9 @@ function runtimeFor(remoteSkills: string[]): TransportRuntime & { deletes: strin
       if (file === 'ssh' && args.at(-1) === 'manifest') return { stdout: '', stderr: '' };
       if (file === 'ssh' && args.at(-1) === 'write-manifest') return { stdout: '', stderr: '' };
       if (file === 'ssh' && args.at(-1) === 'scan-skills') {
-        return { stdout: JSON.stringify({ manifest_version: 1, manifest: { skills: {} }, remote_hashes: {}, unreadable: [] }), stderr: '' };
+        // Orca #644: the cleanup's listing is this scan (no `ls` call any more), so the remote's directories are in it.
+        return { stdout: JSON.stringify({ manifest_version: 1, manifest: { skills: {} }, remote_hashes: Object.fromEntries(remoteSkills.map((skill) => [skill, `remote-${skill}`])), unreadable: [] }), stderr: '' };
       }
-      if (file === 'ssh' && args.includes('ls')) return { stdout: remoteSkills.join('\n'), stderr: '' };
       if (file === 'ssh' && args.includes('rm') && args.includes('-rf')) {
         deletes.push(args.join(' '));
         return { stdout: '', stderr: '' };

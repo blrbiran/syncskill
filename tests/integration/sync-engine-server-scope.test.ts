@@ -29,8 +29,9 @@ function createRuntime(remoteSkills: string[] = []): TransportRuntime & { calls:
       if (file === 'ssh' && args.at(-1) === 'manifest') {
         return { stdout: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} }), stderr: '' };
       }
-      if (file === 'ssh' && args.includes('ls')) {
-        return { stdout: remoteSkills.map((skill) => `${skill}\n`).join(''), stderr: '' };
+      // Orca #644: the cleanup's listing is the command's `scan-skills` (no `ls` call any more); this remote holds `remoteSkills`.
+      if (file === 'ssh' && args.at(-1) === 'scan-skills') {
+        return { stdout: JSON.stringify({ manifest_version: 1, manifest: { skills: {} }, remote_hashes: Object.fromEntries(remoteSkills.map((skill) => [skill, `remote-${skill}`])), unreadable: [] }), stderr: '' };
       }
       return { stdout: '', stderr: '' };
     }
@@ -79,7 +80,10 @@ describe('a server only receives the skills it is included for', () => {
     await seedSkill(homeDir, 'linked');
     await seedSkill(homeDir, 'unlinked');
 
-    const runtime = createRuntime(['linked', 'unlinked', 'orphan']);
+    // Orca #644: the listing is now a real scan, where a `linked` directory the remote already holds would be a conflict
+    // (no baseline) and not a push. It was listed here only so the cleanup must not delete it; `linked` is still pushed
+    // (not deleted) with the remote not holding it, and the `rm` assertions below are unchanged.
+    const runtime = createRuntime(['unlinked', 'orphan']);
     const [result] = await pushToServers(homeDir, ['alpha'], {
       runtime,
       now: '2026-05-01T00:30:00.000Z',
