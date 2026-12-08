@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
 import { useTempDirs } from '../helpers/temp-dir.js';
-import { clearCalls, createLocalRemote, readCalls, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
-import { deployReceiver, type TransportRuntime } from '../../src/core/transport.js';
+import { clearCalls, createLocalRemote, localRuntime, readCalls, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
+import { createEmptyManifest } from '../../src/core/manifest.js';
+import { applyRemoteLinks, deployReceiver, finishPush, pushManifest, type ReceiverConfigPayload, type TransportRuntime } from '../../src/core/transport.js';
 
 /**
  * Orca #644, spec docs/superpowers/specs/2026-12-08-push-round-trips-design.md: a push to a current server is five round
@@ -121,5 +122,73 @@ describe('M2: the cleanup view is this command\'s own scan (Orca #644)', () => {
     const recorded = (JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')) as { skills: Record<string, { direction: string; status: string }> }).skills.a!;
     expect({ forced: recorded.status === 'new', rsync: calls.filter((call) => call.startsWith('rsync ')).length, ls: lsCalls(calls).length, scans: calls.filter((call) => / scan-skills$/.test(call)).length, stillAFile: (await lstat(join(remote.remoteRoot, 'skills', 'a'))).isFile(), status: run.status, detail: run.status === 0 ? '' : run.stdout.slice(-300) })
       .toEqual({ forced: false, rsync: 0, ls: 0, scans: 1, stillAFile: true, status: 0, detail: '' });
+  });
+});
+
+describe('M3: finish-push ends a push in one receiver call (Orca #644)', () => {
+  const tempDirs = useTempDirs();
+  const now = '2026-12-08T00:00:00.000Z';
+  async function world() {
+    const remote = await createLocalRemote();
+    tempDirs.push(remote.root);
+    const agentDir = join(remote.root, 'remote', 'agents', 'claude');
+    const srv = { name: 'alpha', host: 'alpha.test', remote_repo: remote.remoteRoot, remote_agents: { claude: agentDir } };
+    await mkdir(join(remote.remoteRoot, 'skills', 'welcome'), { recursive: true });
+    await writeFile(join(remote.remoteRoot, 'skills', 'welcome', 'SKILL.md'), '# welcome\n', 'utf8');
+    const manifest = createEmptyManifest('alpha', now);
+    manifest.skills.welcome = { local_hash: 'h', remote_hash: 'h', recorded_hash: 'h', direction: 'skip', status: 'in-sync', local_presence: 'present' };
+    const config: ReceiverConfigPayload = { remote_agents: { claude: agentDir }, links: { welcome: ['claude'] } };
+    const runtime = localRuntime(remote);
+    await deployReceiver(srv, runtime, null);
+    await clearCalls(remote);
+    return { remote, srv, manifest, config, runtime, agentDir };
+  }
+  const snapshot = async (remote: LocalRemote, agentDir: string) => ({
+    manifest: await readFile(join(remote.remoteRoot, 'manifest.json'), 'utf8'),
+    config: await readFile(join(remote.remoteRoot, 'receiver_config.json'), 'utf8'),
+    link: await readlink(join(agentDir, 'welcome'))
+  });
+
+  it('leaves the same manifest bytes, receiver_config.json bytes and agent links as write-manifest + cat > + apply-links-only', async () => {
+    // mutation: send the manifest as a plain JSON.stringify(manifest) instead of serializeManifest -> local_presence reaches manifest.json, red
+    const before = await world();
+    await pushManifest(before.srv, before.manifest, before.runtime);
+    await applyRemoteLinks(before.srv, before.runtime, before.config, { preserveRemoteSkills: false });
+    const expected = await snapshot(before.remote, before.agentDir);
+
+    const after = await world();
+    await finishPush(after.srv, after.runtime, after.manifest, after.config, { preserveRemoteSkills: false });
+    const actual = await snapshot(after.remote, after.agentDir);
+
+    // The two worlds have different temp roots, so compare with the root names normalised.
+    const norm = (value: Awaited<ReturnType<typeof snapshot>>, remote: LocalRemote) => JSON.parse(JSON.stringify(value).split(remote.root).join('<root>'));
+    expect(norm(actual, after.remote)).toEqual(norm(expected, before.remote));
+    expect(actual.manifest).not.toContain('local_presence');
+    expect(actual.manifest.endsWith('\n')).toBe(true);
+    const calls = await readCalls(after.remote);
+    expect(calls.filter((call) => / finish-push$/.test(call))).toHaveLength(1);
+    expect(calls.some((call) => / write-manifest$/.test(call) || / apply-links-only/.test(call) || /cat > /.test(call))).toBe(false);
+  });
+
+  it('a finish whose link step throws fails with the receiver\'s message and issues nothing after it', async () => {
+    // mutation: swallow the receiver's failure in finishPush (treat any answer as applied) -> the push reports success, red
+    const w = await world();
+    await writeFile(join(w.remote.root, 'a-file'), 'x', 'utf8');
+    const broken = { ...w.config, remote_agents: { claude: join(w.remote.root, 'a-file', 'agents') } };
+    await expect(finishPush(w.srv, w.runtime, w.manifest, broken)).rejects.toThrow(/E_RECEIVER_FAILED: alpha's receiver failed `finish-push`: .*(ENOTDIR|EEXIST|not a directory)/);
+    const calls = await readCalls(w.remote);
+    expect(calls.at(-1)).toMatch(/ finish-push$/);
+    // today's order is kept: the manifest was written before the link step failed
+    expect(await readFile(join(w.remote.remoteRoot, 'manifest.json'), 'utf8')).toContain('"welcome"');
+  });
+
+  it('a receiver that refuses finish-push fails E_RECEIVER_UNSUPPORTED and no write-manifest or apply-links-only follows', async () => {
+    // mutation: fall back to write-manifest + apply-links-only when finish-push is unsupported -> the follow-up calls appear, red
+    const w = await world();
+    await writeFile(join(w.remote.remoteRoot, 'sync_receiver.mjs'), '#!/usr/bin/env node\nthrow new Error(`Unsupported receiver command: ${process.argv[2]}`);\n', 'utf8');
+    await expect(finishPush(w.srv, w.runtime, w.manifest, w.config)).rejects.toThrow(/E_RECEIVER_UNSUPPORTED.*finish-push.*remote upgrade/s);
+    const calls = await readCalls(w.remote);
+    expect(calls.filter((call) => / write-manifest$/.test(call) || / apply-links-only/.test(call))).toEqual([]);
+    expect(calls).toHaveLength(1);
   });
 });

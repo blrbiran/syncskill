@@ -58,7 +58,7 @@ describe('batched skill transfer (Orca #644)', { timeout: 30_000 }, () => {
       ssh: calls.filter((call) => call.startsWith('ssh ')).length,
       remote: await remoteEntries(remote),
       body: await readFile(join(remote.remoteRoot, 'skills', 'b', 'SKILL.md'), 'utf8')
-    }).toEqual({ status: 0, pushed: ['a', 'b', 'c'], rsync: 1, batchPromotes: 1, singlePromotes: 0, receiverChecks: 1, ssh: 9, remote: ['a', 'b', 'c'], body: '# b\n' });
+    }).toEqual({ status: 0, pushed: ['a', 'b', 'c'], rsync: 1, batchPromotes: 1, singlePromotes: 0, receiverChecks: 1, ssh: 6, remote: ['a', 'b', 'c'], body: '# b\n' });
   });
 
   it('a source whose root is a symlink goes the per-skill way and lands as files, not a link (review C1)', async () => {

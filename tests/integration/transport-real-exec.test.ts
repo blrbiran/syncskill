@@ -20,7 +20,7 @@ const FAKE_SSH = `#!/bin/sh
 case "$*" in
   *" remove-staging "*) exit 255 ;;
   *" sh -s "*|*"cat > "*|*" write-manifest") cat >/dev/null; exit 0 ;;
-  *" apply-links-only"*) printf '%s' '{"links_applied":true}'; exit 0 ;;
+  *" apply-links-only"*|*" finish-push") cat >/dev/null; printf '%s' '{"links_applied":true}'; exit 0 ;;
   *" ls "*) mode="$FAKE_SSH_LS" ;;
   *mkdir*) mode="$FAKE_SSH_MKDIR" ;;
   *" manifest") mode="$FAKE_SSH_MANIFEST" ;;

@@ -25,6 +25,11 @@ function createRuntime(remoteSkills: string[], seed: WrittenManifest = { skills:
     deletes,
     written: () => written,
     async exec(file, args, options = {}) {
+      if (file === 'ssh' && args.at(-1) === 'finish-push') {
+        // Orca #644: the manifest a push leaves on the remote now arrives as the finish call's serialized text.
+        written = JSON.parse((JSON.parse(options.stdin ?? '{}') as { manifest: string }).manifest) as typeof written;
+        return { stdout: '{"links_applied":true}', stderr: '' };
+      }
       if (file === 'ssh' && args.includes('apply-links-only')) {
         return { stdout: '{"links_applied":true}', stderr: '' };
       }

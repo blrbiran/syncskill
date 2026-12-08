@@ -132,7 +132,7 @@ function createRuntime(stdoutByCommand: Record<string, string> = {}): TransportR
   return {
     calls,
     async exec(file, args, options = {}) {
-      if (file === 'ssh' && args.includes('apply-links-only')) {
+      if (file === 'ssh' && (args.includes('apply-links-only') || args.at(-1) === 'finish-push')) {
         calls.push({ file, args, stdin: typeof options.stdin === 'string' ? options.stdin : undefined });
         return { stdout: '{"links_applied":true}', stderr: '' };
       }

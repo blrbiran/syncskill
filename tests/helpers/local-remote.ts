@@ -105,6 +105,8 @@ export function remoteWrites(calls: string[]): string[] {
   return calls.filter((call) =>
     call.startsWith('rsync ') ||
     / write-manifest$/.test(call) ||
+    / finish-push$/.test(call) || // Orca #644: the manifest, config and link writes of a push are this one call
+
     / apply(?:-preserving-skills|-links-only(?: --preserve-remote-skills)?)?$/.test(call) ||
     / rm -rf /.test(call) ||
     / promote-skills? /.test(call) ||

@@ -12,7 +12,7 @@ import { saveServerManifest, type ManifestSkillState } from '../../src/core/mani
 import { createProgram } from '../../src/index.js';
 
 // Tester #484: what a real push/pull/sync sends to the remote over ssh (transport.ts); a preview sends none of it.
-const WRITE_VERBS = ['rm -rf', 'mkdir -p', 'cat >', 'rsync', 'apply', 'write-manifest'];
+const WRITE_VERBS = ['rm -rf', 'mkdir -p', 'cat >', 'rsync', 'apply', 'write-manifest', 'finish-push'];
 
 // Issue 411: scripts written for the mature CLI pass --config and program-level --dry-run / -y, and
 // push used to take --on-local-deletion. Each must either work losslessly or refuse with a next step

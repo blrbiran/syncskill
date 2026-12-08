@@ -20,7 +20,7 @@ function runtimeFor(remoteSkills: string[]): TransportRuntime & { deletes: strin
   return {
     deletes,
     async exec(file, args) {
-      if (file === 'ssh' && args.includes('apply-links-only')) return { stdout: '{"links_applied":true}', stderr: '' };
+      if (file === 'ssh' && (args.includes('apply-links-only') || args.at(-1) === 'finish-push')) return { stdout: '{"links_applied":true}', stderr: '' };
       if (file === 'ssh' && args.at(-1) === 'manifest') return { stdout: '', stderr: '' };
       if (file === 'ssh' && args.at(-1) === 'write-manifest') return { stdout: '', stderr: '' };
       if (file === 'ssh' && args.at(-1) === 'scan-skills') {

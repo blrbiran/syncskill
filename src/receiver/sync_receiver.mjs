@@ -740,6 +740,21 @@ async function applyLinks(preserveRemoteSkills) {
   return manifest;
 }
 
+// Orca #644 (spec 2026-12-08-push-round-trips-design.md M3): the three writes that end a push in one call, in the order
+// the controller used to make them: manifest, receiver_config.json, links. The manifest arrives as the controller's own
+// serialized text, so the fields it strips are stripped here too. The config is written in place (not renamed) like the
+// `cat >` it replaces, and a throw stops the rest.
+async function finishPush() {
+  const payload = JSON.parse(await readStdin());
+  if (typeof payload?.manifest !== 'string' || typeof payload.receiver_config !== 'string' || typeof payload.preserve_remote_skills !== 'boolean') {
+    throw new Error('Invalid finish-push payload');
+  }
+  await writeManifestAtomic(JSON.parse(payload.manifest));
+  await writeFile(configFile, payload.receiver_config, 'utf8');
+  await applyLinks(payload.preserve_remote_skills);
+  process.stdout.write(`${JSON.stringify({ links_applied: true })}\n`);
+}
+
 async function main() {
   if (!enforceNodeVersion(process.versions.node)) return;
 
@@ -773,6 +788,8 @@ async function main() {
     if (arg !== undefined && arg !== '--preserve-remote-skills') throw new Error(`Invalid apply-links-only option: ${arg}`);
     await applyLinks(arg === '--preserve-remote-skills');
     process.stdout.write(`${JSON.stringify({ links_applied: true })}\n`);
+  } else if (command === 'finish-push') {
+    await finishPush();
   } else if (command === 'apply' || command === 'apply-preserving-skills') {
     // Old controllers keep working, but must not use apply as an implicit skill cleanup operation.
     const manifest = await applyLinks(command === 'apply-preserving-skills');

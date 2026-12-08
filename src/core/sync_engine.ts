@@ -22,7 +22,6 @@ import {
 } from './manifest.js';
 import { confirm, select } from '@inquirer/prompts';
 import {
-  applyRemoteLinks,
   assertRemoteManifestCurrent,
   assertScanNotEmpty,
   createTransportRuntime,
@@ -30,7 +29,7 @@ import {
   deployReceiver,
   scanRemoteSkills,
   pullSkillDirectory,
-  pushManifest,
+  finishPush,
   pushSkillDirectories,
   receiverNeedsUpdate,
   withTimeout,
@@ -788,8 +787,8 @@ async function pushToServer(
     }
 
     const finalizedManifest = rerecordInSync(finalizeDeletedSkills(finalizePushedSkills(manifest, pushedSkills, updated.updatedAt), deletedSkills, updated.updatedAt));
-    await pushManifest(server, finalizedManifest, runtime);
-    await applyRemoteLinks(server, runtime, receiverConfig, { preserveRemoteSkills });
+    // Orca #644 (spec M3): manifest, receiver config and links are one receiver call.
+    await finishPush(server, runtime, finalizedManifest, receiverConfig, { preserveRemoteSkills });
     await persistManifestState(homeDir, updated.previousManifest, finalizedManifest, updated.updatedAt);
 
     return {

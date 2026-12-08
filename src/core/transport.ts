@@ -727,6 +727,30 @@ export async function applyRemoteLinks(
   }
 }
 
+/**
+ * Orca #644 (spec 2026-12-08-push-round-trips-design.md M3): the end of a push -- manifest, receiver_config.json, links --
+ * in one receiver call instead of `write-manifest`, a `cat >` and `apply-links-only`. The manifest travels as
+ * `serializeManifest`'s text (so transient fields are stripped as before) and the config as the text `cat` used to write.
+ * No fallback and no `deployReceiver` here: the receiver was verified earlier in this command, and one swapped in since
+ * answers `Unsupported receiver command` (E_RECEIVER_UNSUPPORTED), as `applyRemoteLinks` does for `apply-links-only`.
+ */
+export async function finishPush(
+  server: ConfiguredServer,
+  runtime: TransportRuntime,
+  manifest: ServerManifest,
+  receiverConfig: ReceiverConfigPayload,
+  options: { preserveRemoteSkills?: boolean } = {}
+): Promise<void> {
+  const result = await askReceiver(server, runtime, 'finish-push', [], JSON.stringify({
+    manifest: serializeManifest(manifest),
+    receiver_config: `${JSON.stringify(receiverConfig, null, 2)}\n`,
+    preserve_remote_skills: options.preserveRemoteSkills === true
+  }));
+  if (result?.links_applied !== true) {
+    throw new Error(`E_RECEIVER_INVALID_OUTPUT: ${server.name}'s receiver did not acknowledge finish-push; run \`syncskill remote upgrade ${server.name}\` before retrying`);
+  }
+}
+
 /** A missing skills directory (first push to a server) is an empty list; anything else means the
  * remote could not be read, and callers must not treat "could not read" as "nothing is there".
  * Tester #456: only `ls`'s own report about the skills directory counts (BSD `ls: <dir>: No such …`,
@@ -972,12 +996,13 @@ async function askReceiver(
   server: ConfiguredServer,
   runtime: TransportRuntime,
   receiverCommand: string,
-  extraArgs: string[] = []
+  extraArgs: string[] = [],
+  stdin?: string
 ): Promise<Record<string, unknown>> {
   const remoteArgs = [remoteNode(server), quoteRemotePath(remoteReceiver(server)), receiverCommand, ...extraArgs];
   let stdout: string;
   try {
-    ({ stdout } = await runtime.exec('ssh', buildSshArgs(server, remoteArgs)));
+    ({ stdout } = await runtime.exec('ssh', buildSshArgs(server, remoteArgs), stdin === undefined ? {} : { stdin }));
   } catch (error) {
     const stderr = String((error as { stderr?: unknown }).stderr ?? '').trim();
     const text = `${stderr} ${error instanceof Error ? error.message : String(error)}`;

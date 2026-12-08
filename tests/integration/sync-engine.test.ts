@@ -24,7 +24,7 @@ function createRuntime(options: {
   return {
     calls,
     async exec(file, args, execOptions = {}) {
-      if (file === 'ssh' && args.includes('apply-links-only')) {
+      if (file === 'ssh' && (args.includes('apply-links-only') || args.at(-1) === 'finish-push')) {
         calls.push({ file, args, stdin: typeof execOptions.stdin === 'string' ? execOptions.stdin : undefined });
         return { stdout: '{"links_applied":true}', stderr: '' };
       }
@@ -74,6 +74,17 @@ function adjustRemoteScan(runtime: TransportRuntime, change: { add?: string[]; r
     Object.assign(scan.remote_hashes, change.hashes ?? {});
     return { ...result, stdout: JSON.stringify(scan) };
   };
+}
+
+/**
+ * Orca #644 (spec M3): a push ends with ONE `finish-push` call whose stdin carries what `write-manifest` (the manifest text)
+ * and `cat > receiver_config.json` (the config text) used to carry, plus the link flag that `apply-links-only` took as an arg.
+ */
+function finishPushCalls(runtime: { calls: Array<{ file: string; args: string[]; stdin?: string }> }): Array<{ manifest: string; config: Record<string, unknown>; preserve: boolean }> {
+  return runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1) === 'finish-push').map((call) => {
+    const payload = JSON.parse(call.stdin ?? 'null') as { manifest: string; receiver_config: string; preserve_remote_skills: boolean };
+    return { manifest: payload.manifest, config: JSON.parse(payload.receiver_config) as Record<string, unknown>, preserve: payload.preserve_remote_skills };
+  });
 }
 
 /** A local skill that later remotes keep, so their scans are not empty. */
@@ -158,8 +169,8 @@ describe('sync engine orchestration', () => {
       now: '2026-05-01T01:00:00.000Z'
     });
 
-    const receiverConfigCall = runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
-    expect(JSON.parse(receiverConfigCall?.stdin ?? 'null')).toEqual({
+    // Orca #644: the config a push leaves is the finish-push call's `receiver_config` (it was a `cat >` call's stdin).
+    expect(finishPushCalls(runtime).at(-1)?.config).toEqual({
       remote_agents: {
         codex: '/srv/codex',
         claude: '/srv/claude'
@@ -195,8 +206,8 @@ describe('sync engine orchestration', () => {
 
     await pushToServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T01:00:00.000Z' });
 
-    const configCall = runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
-    expect(JSON.parse(configCall?.stdin ?? 'null')).toEqual({ remote_agents: remoteAgents, links: { demo: [] } });
+    // Orca #644: the config a push leaves is the finish-push call's `receiver_config` (it was a `cat >` call's stdin).
+    expect(finishPushCalls(runtime).at(-1)?.config).toEqual({ remote_agents: remoteAgents, links: { demo: [] } });
     await expect(loadReceiverBackup(homeDir, 'alpha')).resolves.toMatchObject({ links: { demo: [] } });
   });
 
@@ -216,8 +227,8 @@ describe('sync engine orchestration', () => {
 
     await pushToServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T01:00:00.000Z' });
 
-    const configCall = runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
-    expect(JSON.parse(configCall?.stdin ?? 'null')).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'] } });
+    // Orca #644: the config a push leaves is the finish-push call's `receiver_config` (it was a `cat >` call's stdin).
+    expect(finishPushCalls(runtime).at(-1)?.config).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'] } });
     await expect(loadReceiverBackup(homeDir, 'alpha')).resolves.toMatchObject({ default_unlisted_links: 'all', links: { demo: [] } });
 
     const later = join(homeDir, '.syncskill', 'skills', 'later');
@@ -227,10 +238,9 @@ describe('sync engine orchestration', () => {
     (config.servers.alpha as { skills: { include: string[] } }).skills.include.push('later');
     await saveConfig(config, homeDir);
     // Spec 2026-12-02 §5.3: push reads the remote disk; after the first push it holds what that push wrote.
-    const next = createRuntime({ remoteManifest: runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1) === 'write-manifest').at(-1)?.stdin });
+    const next = createRuntime({ remoteManifest: finishPushCalls(runtime).at(-1)?.manifest });
     await pushToServers(homeDir, ['alpha'], { runtime: next, now: '2026-05-01T02:00:00.000Z' });
-    const nextConfig = next.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
-    expect(JSON.parse(nextConfig?.stdin ?? 'null')).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'], later: ['*'] } });
+    expect(finishPushCalls(next).at(-1)?.config).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'], later: ['*'] } });
   });
 
   it('pushes using the migrated server agents path map', async () => {
@@ -259,8 +269,8 @@ describe('sync engine orchestration', () => {
 
     await pushToServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T01:00:00.000Z' });
 
-    const receiverConfigCall = runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1)?.includes('receiver_config.json')).at(-1);
-    expect(JSON.parse(receiverConfigCall?.stdin ?? 'null')).toEqual({
+    // Orca #644: the config a push leaves is the finish-push call's `receiver_config` (it was a `cat >` call's stdin).
+    expect(finishPushCalls(runtime).at(-1)?.config).toEqual({
       remote_agents: { codex: '/srv/codex' },
       links: { welcome: ['codex'] }
     });
@@ -318,9 +328,11 @@ describe('sync engine orchestration', () => {
     });
 
     expect(runtime.calls.some((call) => call.file === 'rsync' && call.args.at(-1)?.includes('/.welcome.staging-') === true)).toBe(true);
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'write-manifest')).toBe(true);
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'apply-links-only')).toBe(true);
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === "'cat > \"$HOME/.syncskill/receiver_config.json\"'" && call.stdin?.includes('"claude"') && call.stdin?.includes('"links"') && call.stdin?.includes('"welcome"') && !call.stdin?.includes('"stale"'))).toBe(true);
+    // Orca #644: was write-manifest, apply-links-only and a `cat >` of the config; all three are the one finish-push call.
+    expect(finishPushCalls(runtime)).toHaveLength(1);
+    expect(runtime.calls.some((call) => call.file === 'ssh' && ['write-manifest', 'apply-links-only'].includes(call.args.at(-1) ?? ''))).toBe(false);
+    expect(JSON.parse(finishPushCalls(runtime)[0]!.manifest).skills).toHaveProperty('welcome');
+    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'finish-push' && call.stdin?.includes('\\"claude\\"') && call.stdin?.includes('\\"links\\"') && call.stdin?.includes('\\"welcome\\"') && !call.stdin?.includes('\\"stale\\"'))).toBe(true);
 
     const manifest = await loadServerManifest(homeDir, 'alpha');
     expect(manifest.skills.welcome.direction).toBe('skip');
@@ -386,10 +398,10 @@ describe('sync engine orchestration', () => {
       now: '2026-05-01T01:30:00.000Z'
     });
 
-    const receiverConfigWrites = runtime.calls.filter((call) => call.file === 'ssh' && call.args.at(-1) === "'cat > \"$HOME/.syncskill/receiver_config.json\"'");
-    const finalReceiverConfigWrite = receiverConfigWrites.at(-1);
-    expect(finalReceiverConfigWrite?.stdin).toContain('"alpha"');
-    expect(finalReceiverConfigWrite?.stdin).not.toContain('"beta"');
+    // Orca #644: the config text of each push is the finish-push call's `receiver_config` (it was a `cat >` call's stdin).
+    const finalReceiverConfigWrite = JSON.stringify(finishPushCalls(runtime).at(-1)?.config);
+    expect(finalReceiverConfigWrite).toContain('"alpha"');
+    expect(finalReceiverConfigWrite).not.toContain('"beta"');
   });
 
   it('pullFromServer imports remote-only skills and finalizes local state', async () => {
@@ -526,11 +538,12 @@ describe('sync engine orchestration', () => {
       conflicted_skills: []
     });
     expect(runtime.calls.some((call) => call.file === 'rsync')).toBe(false);
+    // Orca #644: the manifest write of a push is the `finish-push` call (it was `write-manifest`).
     expect(runtime.calls).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           file: 'ssh',
-          args: expect.arrayContaining(['alpha.example.com', 'node', '"$HOME/.syncskill/sync_receiver.mjs"', 'write-manifest'])
+          args: expect.arrayContaining(['alpha.example.com', 'node', '"$HOME/.syncskill/sync_receiver.mjs"', 'finish-push'])
         })
       ])
     );
