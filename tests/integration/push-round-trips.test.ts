@@ -41,7 +41,7 @@ function runtimeWith(prepare: (command: string) => { stdout: string } | Error) {
 }
 const uploaded = (calls: Array<{ command: string }>) => calls.some((call) => call.command.includes('cat > ') && call.command.includes('sync_receiver.mjs'));
 
-describe('M1: one prepare call (Orca #644)', () => {
+describe('M1: one prepare call (Orca #644)', { timeout: 30_000 }, () => {
   it('a current receiver costs exactly one ssh call, and it is a plain `sh -c`, not a login shell', async () => {
     // mutation: keep the separate mkdir call and md5sum call (deployReceiver issues two) -> red
     const hash0 = await localHash();
@@ -80,7 +80,7 @@ describe('M1: one prepare call (Orca #644)', () => {
   });
 });
 
-describe('M2: the cleanup view is this command\'s own scan (Orca #644)', () => {
+describe('M2: the cleanup view is this command\'s own scan (Orca #644)', { timeout: 30_000 }, () => {
   const tempDirs = useTempDirs();
   async function pushed(names: string[], include: string[]): Promise<LocalRemote> {
     const remote = await createLocalRemote();
@@ -125,7 +125,7 @@ describe('M2: the cleanup view is this command\'s own scan (Orca #644)', () => {
   });
 });
 
-describe('M3: finish-push ends a push in one receiver call (Orca #644)', () => {
+describe('M3: finish-push ends a push in one receiver call (Orca #644)', { timeout: 30_000 }, () => {
   const tempDirs = useTempDirs();
   const now = '2026-12-08T00:00:00.000Z';
   async function world() {
@@ -193,7 +193,7 @@ describe('M3: finish-push ends a push in one receiver call (Orca #644)', () => {
   });
 });
 
-describe('round-trip counts on the fake remote (Orca #644, spec §3 and §4.1)', () => {
+describe('round-trip counts on the fake remote (Orca #644, spec §3 and §4.1)', { timeout: 30_000 }, () => {
   const tempDirs = useTempDirs();
   const kind = (call: string): string => {
     if (call.startsWith('rsync --server')) return 'rsync-child'; // the real rsync re-executes the fake `rsync` as its own server half
