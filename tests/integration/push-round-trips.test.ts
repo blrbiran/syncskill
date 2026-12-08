@@ -111,7 +111,7 @@ describe('M2: the cleanup view is this command\'s own scan (Orca #644)', () => {
   });
 
   it('--no-refresh: a skip skill whose remote entry is a regular file is not force-pushed, and nothing runs ls', async () => {
-    // mutation: build the safety-net set from remote_hashes only (drop `∪ unreadable`) -> the file entry reads as missing, the safety net forces it to a new push (status 'new') and prints its line
+    // mutation: bring back a --no-refresh safety net that force-pushes a skip skill absent from remote_hashes -> the file entry is forced to a new push (status 'new'), red
     const remote = await pushed(['a', 'b'], ['a', 'b']); // b stays a real directory, so the scan is not empty
     expect(runCli(remote, ['--json', 'push', 'alpha', '-y']).status).toBe(0);
     await rm(join(remote.remoteRoot, 'skills', 'a'), { recursive: true });

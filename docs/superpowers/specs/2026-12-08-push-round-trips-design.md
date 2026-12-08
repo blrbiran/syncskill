@@ -115,3 +115,18 @@ mock runtime), 6 (exit 97 dropped), 7 (counts per log prefix), 8 (`remoteWrites`
 10 (error codes stated), 11 (manifest as serialized text), 12 (config written in place), 13 (compatibility sentence;
 no config through `deployReceiver`), 14 (mock tests rewritten by intent). The sections above are the revised text; this
 draft was not published before the revision.
+
+## 7. Correction during implementation (2026-12-08, same session) — the `--no-refresh` safety net retires
+
+The implementer found one existing criterion that cannot hold under M2: `sync-engine.test.ts` "forces push for skip skills
+missing remotely when noRefresh=true". Its fixture answers `ls` empty while `scan-skills` holds the skill. In push,
+`--no-refresh` did nothing but feed that safety net (`sync_engine.ts`, the only `noRefresh` read in push), and the plan's
+manifest is built from the same scan, so a skip skill is by construction present in the scan. With the listing taken
+from the scan the net can fire only if the listing drops `unreadable` — i.e. never, on any remote. Before M2 it could
+fire only on a remote change between the scan and the `ls` (a race of milliseconds). The net and its two criteria are
+removed (dead code; the second criterion asserted the net's absence when `noRefresh` is false). `--no-refresh` keeps its
+meaning for the other commands. Consequence for §4.3: the union with `unreadable` exists to match what `ls` listed and has
+no observable effect on deletions (push-plan filters unverifiable names) — review finding 2's first option; the M2
+`--no-refresh` criterion now guards that no force-push and no `ls` happen, its mutant being a reinstated net that reads
+`remote_hashes` only. Also: `parseReceiverMd5` accepts a bare 32-hex line, because an existing fixture's md5sum shim
+prints only the digest (the sentinel path is unchanged).

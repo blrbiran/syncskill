@@ -633,36 +633,9 @@ async function pushToServer(
       }
     }
 
-    // Safety net: verify remote skills exist when --no-refresh is used
-    let remoteSkillListForCleanup: string[] | null = null;
-    if (options.noRefresh && !options.dryRun) {
-      // Orca #644 (spec M2): the listing is this command's scan, which a non-dry push always takes (--no-refresh included).
-      const remoteSkillList = updated.remoteListing;
-      remoteSkillListForCleanup = remoteSkillList;
-      const remoteSkillSet = new Set(remoteSkillList);
-
-      // Find skills marked as skip but missing remotely
-      const skipSkills = listSkillsByDirection(manifest, 'skip').filter(included);
-      const missingRemotely = skipSkills.filter(skill =>
-        manifest.skills[skill]?.local_hash !== null && !remoteSkillSet.has(skill)
-      );
-
-      if (missingRemotely.length > 0) {
-        if (options.json !== true) console.log(`  Safety net: ${missingRemotely.length} skill(s) missing remotely, forcing push`);
-        // Force these to push by treating them as new local-only skills
-        for (const skill of missingRemotely) {
-          if (manifest.skills[skill]) {
-            // Set remote_hash and recorded_hash to null to force push direction on reconciliation
-            // This makes reconcileManifest see it as a new local-only skill (push, status: new)
-            manifest.skills[skill].remote_hash = null;
-            manifest.skills[skill].recorded_hash = null;
-          }
-        }
-        // The plan below re-reads the manifest, so reconcileManifest now sees these as local-only pushes.
-        manifest = reconcileManifest(manifest);
-      }
-    }
-
+    // Orca #644 (push round-trips spec §7): the `--no-refresh` "safety net" that force-pushed a skip skill missing from
+    // an `ls` is gone. The plan and the listing are now the same scan, so no skip skill can be missing from it; before,
+    // only a remote change between the scan and the `ls` (a race) could reach it.
     // Spec 2026-12-02 §5.4: one plan for the dry run and the real run. Content is only what is present here; deletions
     // are the orphans (a missing-local skill is one), and none at all while a source cannot be read.
     const keepForPull = (skill: string) => direction(skill) === 'pull';
@@ -696,7 +669,7 @@ async function pushToServer(
       ]);
       // Tester #477: the plan is the result. The human lines below and the --json summary are both rendered from it, so
       // they cannot disagree: planned pushes (content), and ONE deletion set.
-      const pushPlan = makePlan(remoteSkillListForCleanup ?? cachedRemoteSkills);
+      const pushPlan = makePlan(cachedRemoteSkills);
       const plan: PushResult = {
         server: serverName,
         pushed_skills: pushPlan.content,
@@ -718,7 +691,7 @@ async function pushToServer(
 
     // Cleanup's view of the remote, read before any upload (tester #456 follow-up): a listing that fails aborts the
     // push with nothing written, as CHANGELOG says, instead of after the skills were already sent.
-    const remoteSkillsForCleanup = remoteSkillListForCleanup ?? updated.remoteListing;
+    const remoteSkillsForCleanup = updated.remoteListing;
     const pushPlan = makePlan(remoteSkillsForCleanup);
 
     // #623: a directory that vanished since the plan is skipped by name, and one skill's transport failure is recorded
