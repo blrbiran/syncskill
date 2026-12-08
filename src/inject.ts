@@ -4,7 +4,7 @@ import { hashSkillDirectory } from './core/manifest.js';
 import { resolveConfiguredSkillSourceDir } from './linker.js';
 import { listSources, loadSkillOwnershipState, loadSourceState } from './source.js';
 
-export const LOCK_FILE_NAME = 'syncskill-lock.json';
+const LOCK_FILE_NAME = 'syncskill-lock.json';
 
 export class InjectError extends Error {
   constructor(readonly code: 'E_SKILL_NOT_FOUND' | 'E_TARGET_OCCUPIED' | 'E_USAGE_SKILL_NAME' | 'E_USAGE_INJECT_SELECTION', message: string) {
@@ -12,7 +12,7 @@ export class InjectError extends Error {
   }
 }
 
-export interface LockSource { name: string; type: string; url: string; branch?: string }
+interface LockSource { name: string; type: string; url: string; branch?: string }
 export interface LockSkill { name: string; source: LockSource | null; resolved_commit: string | null; content_md5: string }
 export interface SkillLock { schema: 'syncskill-lock-v1'; created_at: string; profile: string | null; skills: LockSkill[] }
 

@@ -11,7 +11,7 @@ import { scanSkillsFromManifest } from '../helpers/fake-ssh.js';
 import { loadConfig, saveConfig, setSyncDirOverride } from '../../src/config/config.js';
 import { hashSkillDirectory, loadManifestHistory, loadServerManifest, saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
 import { loadReceiverBackup, saveReceiverBackup } from '../../src/core/server.js';
-import { pullFromServer, pullFromServers, pushToServers, syncServer, syncServers } from '../../src/core/sync_engine.js';
+import { pullFromServer, pullFromServers, pushToServers, syncServers } from '../../src/core/sync_engine.js';
 import { type TransportRuntime } from '../../src/core/transport.js';
 import { makeConfig } from '../helpers/config.js';
 
@@ -1579,7 +1579,7 @@ describe('sync engine orchestration', () => {
     expect(pullRuntime.calls).toHaveLength(0);
 
     const syncRuntime = createRuntime();
-    const sync = await syncServer(homeDir, 'lab', { runtime: syncRuntime, dryRun: true });
+    const [sync] = await syncServers(homeDir, ['lab'], { runtime: syncRuntime, dryRun: true });
     expect(sync.push.manifest.skills.demo?.remote_hash).toBe('baseline');
     expect(syncRuntime.calls).toHaveLength(0);
 

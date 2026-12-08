@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { cp, lstat, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { checkbox, select, confirm } from '@inquirer/prompts';
@@ -111,9 +111,9 @@ import {
 } from './config/config-doctor.js';
 import { injectSkills, InjectError, isSafeSkillName, normalizeSkillList } from './inject.js';
 import { buildExternalInstallPlan, executeExternalInstallPlan, installSyncskillSkill } from './install.js';
-import { PROFILE_NAME_PATTERN, assertConfigPathKnown, expandMaterializedTargetAgents, expandTargetAgents, getConfigPaths, getConfiguredServer, getSyncPaths, loadConfig, parseConfigValue, resolveAgentPath, saveConfig, setAgentContainmentBoundary, setConfigValue, setSyncDirOverride, type SyncSkillConfig } from './config/config.js';
+import { PROFILE_NAME_PATTERN, assertConfigPathKnown, expandMaterializedTargetAgents, getConfigPaths, getConfiguredServer, getSyncPaths, loadConfig, parseConfigValue, resolveAgentPath, saveConfig, setAgentContainmentBoundary, setConfigValue, setSyncDirOverride, type SyncSkillConfig } from './config/config.js';
 import { createPromptApi, runConfigUi } from './config/config-ui.js';
-import { buildLinkMatrixJson, collectLinkStatus, discoverSkills, resolveConfiguredSkillSourceDir, findStaleLinks, findUnmanagedSkills, formatLinkStatusMatrix, linkConfiguredSkills, listLocalSkills, reconcileStaleLinks, unlinkSkill, unlinkSkillFromAgent, type StaleLinksBySkill } from './linker.js';
+import { buildLinkMatrixJson, collectLinkStatus, discoverSkills, resolveConfiguredSkillSourceDir, findStaleLinks, findUnmanagedSkills, formatLinkStatusMatrix, linkConfiguredSkills, reconcileStaleLinks, unlinkSkill, unlinkSkillFromAgent, type StaleLinksBySkill } from './linker.js';
 import { listLocalSkillNames, loadServerManifest, readStoredManifestUpdatedAt, saveServerManifest, setManifestPreview } from './core/manifest.js';
 import {
   expandReceiverLinkAgents,
@@ -143,7 +143,6 @@ import {
   refreshStoredManifests
 } from './refresh.js';
 import {
-  addSourceFromUrl,
   buildSourceListJson,
   findOrphanSkills,
   formatSourceListLines,
@@ -152,15 +151,13 @@ import {
   loadSourceState,
   RemovalAction,
   removeSource,
-  scanSkillsInSource,
-  SourceType,
   updateAllSources,
   updateSource,
   buildSkillsRegistry,
 } from './source.js';
 import { rebuildRegistryV2 } from './core/registry-builder.js';
 import { saveSkillsRegistryV2 } from './core/skills-registry.js';
-import { formatPushWarning, formatRemoteStateNote, previewServerManifest, pullFromServer, pullFromServers, pushToServers, syncServers, type PullResult, type PushResult, type RemoteStateNote, type SyncResult } from './core/sync_engine.js';
+import { formatPushWarning, formatRemoteStateNote, previewServerManifest, pullFromServers, pushToServers, syncServers, type PullResult, type PushResult, type RemoteStateNote, type SyncResult } from './core/sync_engine.js';
 import { formatDashboardSummary, loadDashboardSummary } from './dashboard.js';
 
 function getCommandPath(command: Command): string {
@@ -2093,13 +2090,6 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
     validateTargetAgents(config, targets);
     return [...new Set(targets)].sort();
-  }
-
-  async function saveSkillTargets(skill: string, targets: string[]): Promise<SyncSkillConfig> {
-    const config = await ensureLinkCommandReady();
-    config.links[skill] = normalizeSkillTargets(config, targets);
-    await saveConfig(config, resolvedHomeDir);
-    return config;
   }
 
   async function applySkillLinks(skill: string, options: { dryRun?: boolean; yes?: boolean }): Promise<void> {

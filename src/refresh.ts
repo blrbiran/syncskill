@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, relative, isAbsolute } from 'node:path';
+import { relative, isAbsolute } from 'node:path';
 
 import { getConfiguredServer, loadConfig, getSyncPaths, type ConfiguredServer } from './config/config.js';
 import type { SyncSkillConfig } from './config/types.js';

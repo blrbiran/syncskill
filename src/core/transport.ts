@@ -955,17 +955,6 @@ export async function takeOverRemoteSkill(
   }
 }
 
-export async function fetchRemoteManifest(server: ConfiguredServer, runtime: TransportRuntime): Promise<ServerManifest> {
-  const result = await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'manifest']));
-  const parsed = JSON.parse(result.stdout || '{}') as Partial<ServerManifest>;
-
-  return {
-    ...createEmptyManifest(server.name),
-    ...parsed,
-    server: server.name
-  };
-}
-
 export async function pushManifest(server: ConfiguredServer, manifest: ServerManifest, runtime: TransportRuntime): Promise<void> {
   await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'write-manifest']), {
     stdin: serializeManifest(manifest)

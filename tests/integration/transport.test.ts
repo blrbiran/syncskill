@@ -94,7 +94,6 @@ function createReceiverManifest(updatedAt: string) {
 import {
   applyRemoteLinks,
   deployReceiver,
-  fetchRemoteManifest,
   probeServerAccess,
   pruneRemoteStaging,
   pullSkillDirectory,
@@ -288,24 +287,6 @@ describe('transport', () => {
     };
 
     await expect(deployReceiver(server, runtime, null)).rejects.toThrow('cannot write');
-  });
-
-  it('fetchRemoteManifest reads manifest JSON through the receiver command', async () => {
-    const manifestJson = JSON.stringify(createEmptyManifest('alpha', '2026-05-01T00:00:00.000Z'));
-    const runtime = createRuntime({
-      'ssh alpha.example.com node "$HOME/.syncskill/sync_receiver.mjs" manifest': manifestJson
-    });
-
-    await expect(
-      fetchRemoteManifest(
-        {
-          name: 'alpha',
-          host: 'alpha.example.com',
-          remote_agents: {}
-        },
-        runtime
-      )
-    ).resolves.toEqual(createEmptyManifest('alpha', '2026-05-01T00:00:00.000Z'));
   });
 
   it('pushManifest writes manifest JSON through stdin', async () => {

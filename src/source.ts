@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink } from 'node:fs/promises';
 import process from 'node:process';
 import { createWriteStream } from 'node:fs';
 import { homedir } from 'node:os';
@@ -14,9 +14,7 @@ import { ensureDefaultLinkTargets } from './core/private-agents.js';
 import {
   SkillsRegistry,
   SkillRegistryEntry,
-  loadSkillsRegistry,
   loadSkillsRegistryV2,
-  saveSkillsRegistry,
   saveSkillsRegistryV2,
   getHttpBaselineV2,
   setHttpBaselineV2,
@@ -95,47 +93,6 @@ export enum RemovalAction {
   RemoveConfigKeepFiles = 'remove-config-keep-files',
   /** Remove source config, links, and all skill files */
   RemoveAll = 'remove-all',
-}
-
-export enum SameRepoScenario {
-  /** Scenario 1: New skill path is within existing multi-skill directory */
-  NewWithinExisting = 'new-within-existing',
-  /** Scenario 2: New multi-skill directory contains existing single skill */
-  NewContainsExisting = 'new-contains-existing',
-  /** Scenario 3: Same parent directory, different single skills */
-  SameParentSiblings = 'same-parent-siblings',
-  /** Scenario 4: Different parent directories entirely */
-  DifferentParents = 'different-parents',
-}
-
-export function classifySameRepoScenario(
-  existingSubdir: string,
-  newSubdir: string,
-  existingHasSkillMd: boolean,
-  newHasSkillMd: boolean
-): SameRepoScenario {
-  const existingNorm = existingSubdir.replace(/\/$/, '');
-  const newNorm = newSubdir.replace(/\/$/, '');
-
-  // Check if new is within existing (scenario 1)
-  if (!existingHasSkillMd && newHasSkillMd && newNorm.startsWith(existingNorm + '/')) {
-    return SameRepoScenario.NewWithinExisting;
-  }
-
-  // Check if new contains existing (scenario 2)
-  if (existingHasSkillMd && !newHasSkillMd && existingNorm.startsWith(newNorm + '/')) {
-    return SameRepoScenario.NewContainsExisting;
-  }
-
-  // Check if same parent directory (scenario 3)
-  const existingParent = dirname(existingNorm);
-  const newParent = dirname(newNorm);
-  if (existingParent === newParent && existingHasSkillMd && newHasSkillMd) {
-    return SameRepoScenario.SameParentSiblings;
-  }
-
-  // Different parents (scenario 4)
-  return SameRepoScenario.DifferentParents;
 }
 
 export type SourceType = 'local' | 'git' | 'http';
@@ -611,14 +568,6 @@ export function isSourceUpdatable(source: SourceEntry): boolean {
   }
   // Git and HTTP sources need a URL
   return Boolean(source.url);
-}
-
-/**
- * Get list of updatable sources
- */
-export async function getUpdatableSources(homeDir = homedir()): Promise<SourceEntry[]> {
-  const sources = await listSources(homeDir);
-  return sources.filter(isSourceUpdatable);
 }
 
 type HttpConfirmResult = 'yes' | 'no' | 'all' | 'quit';
@@ -1711,11 +1660,6 @@ export async function buildSkillsRegistry(homeDir = homedir()): Promise<SkillsRe
   return registry;
 }
 
-// Backward compatibility aliases
-export const buildSkillsIndex = buildSkillsRegistry;
-export const loadSkillsIndex = loadSkillsRegistry;
-export const saveSkillsIndex = saveSkillsRegistry;
-
 async function saveSkillOwnershipState(homeDir: string, state: SkillOwnershipState): Promise<void> {
   const stateFile = getSkillOwnershipStateFile(homeDir);
   await mkdir(dirname(stateFile), { recursive: true });
@@ -1957,28 +1901,6 @@ async function listSkillDirectories(root: string): Promise<string[]> {
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort((left, right) => left.localeCompare(right));
-}
-
-async function listSkillDirectoriesWithSkillMd(root: string): Promise<string[]> {
-  try {
-    const entries = await readdir(root, { withFileTypes: true });
-    const skills: string[] = [];
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const skillMdPath = join(root, entry.name, 'SKILL.md');
-      if (await pathExists(skillMdPath)) {
-        skills.push(entry.name);
-      }
-    }
-
-    return skills.sort();
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return [];
-    }
-    throw error;
-  }
 }
 
 async function removeStaleSkills(
@@ -2266,49 +2188,6 @@ export async function detectGitDefaultBranch(url: string): Promise<string> {
 
 // pathExists is now exported from utils.ts and re-exported here for backwards compatibility
 export { pathExists } from './utils/utils.js';
-
-export async function discoverSourceSkills(
-  sourceRoot: string,
-  fallbackName?: string
-): Promise<string[]> {
-  // Priority 1: Check for skills/ subdirectory (multi-skill mode)
-  const skillsSubdir = join(sourceRoot, 'skills');
-  if (await pathExists(skillsSubdir)) {
-    const entries = await readdir(skillsSubdir, { withFileTypes: true });
-    const skills: string[] = [];
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const skillMdPath = join(skillsSubdir, entry.name, 'SKILL.md');
-      if (await pathExists(skillMdPath)) {
-        skills.push(entry.name);
-      }
-    }
-
-    return skills.sort();
-  }
-
-  // Priority 2: Check for SKILL.md in root (single-skill mode)
-  const rootSkillMd = join(sourceRoot, 'SKILL.md');
-  if (await pathExists(rootSkillMd) && fallbackName) {
-    return [fallbackName];
-  }
-
-  return [];
-}
-
-export function resolveSkillPath(
-  sourceRoot: string,
-  skillName: string,
-  skillSubdir?: string
-): string {
-  if (skillSubdir) {
-    return join(sourceRoot, skillSubdir, skillName);
-  }
-
-  // Default: skills/ subdirectory
-  return join(sourceRoot, 'skills', skillName);
-}
 
 export interface GitHubUrlParsed {
   org: string;
@@ -2682,21 +2561,6 @@ export interface ExistingSourceMatch {
   source: SourceEntry;
 }
 
-export interface SameRepoMergeOptions {
-  existingName: string;
-  existingSubdir: string;
-  newSubdir: string;
-  scenario: SameRepoScenario;
-  expandToParent?: boolean;
-}
-
-export interface SameRepoMergeResult {
-  action: 'restored-from-ignore' | 'already-covered' | 'expanded-to-multi' | 'added-sibling' | 'created-new-entry';
-  skillName?: string;
-  newSkills?: string[];
-  newSourceName?: string;
-}
-
 export async function findExistingSourceByUrl(
   homeDir = homedir(),
   url: string
@@ -2713,163 +2577,4 @@ export async function findExistingSourceByUrl(
   }
 
   return null;
-}
-
-export async function handleSameRepoMerge(
-  homeDir = homedir(),
-  options: SameRepoMergeOptions
-): Promise<SameRepoMergeResult> {
-  const config = await loadConfig(homeDir);
-  const { existingName, existingSubdir, newSubdir, scenario } = options;
-  const sourceRaw = config.sources[existingName] as Record<string, unknown>;
-
-  if (!sourceRaw) {
-    throw new Error(`Source not found: ${existingName}`);
-  }
-
-  if (scenario === SameRepoScenario.NewWithinExisting) {
-    // Scenario 1: Check if skill is in ignore list
-    const skillName = newSubdir.split('/').pop()!;
-    const ignoreList = (sourceRaw.ignore as string[] | undefined) ?? [];
-
-    if (ignoreList.includes(skillName)) {
-      // Remove from ignore, add to links
-      sourceRaw.ignore = ignoreList.filter(s => s !== skillName);
-      if ((sourceRaw.ignore as string[]).length === 0) {
-        delete sourceRaw.ignore;
-      }
-      config.links[skillName] = ['*'];
-      await saveConfig(config, homeDir);
-      return { action: 'restored-from-ignore', skillName };
-    }
-
-    // Skill already covered by multi-skill source
-    return { action: 'already-covered', skillName };
-  }
-
-  if (scenario === SameRepoScenario.NewContainsExisting) {
-    // Scenario 2: Expand to multi-skill directory
-    const { syncDir } = getSyncPaths(homeDir);
-    const sourceDir = join(syncDir, '.sources', existingName, 'checkout');
-    const multiSkillPath = join(sourceDir, newSubdir);
-
-    // Discover all skills in the new multi-skill directory
-    // The multiSkillPath is already a skills directory, so scan its subdirectories directly
-    const allSkills = await listSkillDirectoriesWithSkillMd(multiSkillPath);
-    const existingSkillName = existingSubdir.split('/').pop()!;
-    const newSkills = allSkills.filter(s => s !== existingSkillName);
-
-    // Update source to point to multi-skill directory
-    sourceRaw.path = newSubdir;
-
-    // Add new skills to links and update ownership (non-conflicting ones)
-    const ownershipState = await loadSkillOwnershipState(homeDir);
-    const conflicting: string[] = [];
-    for (const skill of newSkills) {
-      if (ownershipState.owners[skill] && ownershipState.owners[skill] !== existingName) {
-        conflicting.push(skill);
-      } else {
-        config.links[skill] = ['*'];
-        ownershipState.owners[skill] = existingName;  // Track ownership
-      }
-    }
-
-    // Add conflicting skills to ignore (deduplicated)
-    if (conflicting.length > 0) {
-      const existingIgnore = (sourceRaw.ignore as string[] | undefined) ?? [];
-      sourceRaw.ignore = [...new Set([...existingIgnore, ...conflicting])];
-    }
-
-    await saveConfig(config, homeDir);
-    await saveSkillOwnershipState(homeDir, ownershipState);
-    return { action: 'expanded-to-multi', newSkills };
-  }
-
-  if (scenario === SameRepoScenario.SameParentSiblings) {
-    const newSkillName = newSubdir.split('/').pop()!;
-
-    if (options.expandToParent) {
-      // Expand to shared parent directory
-      const parentDir = dirname(existingSubdir);
-      sourceRaw.path = parentDir.endsWith('/') ? parentDir : parentDir + '/';
-
-      const { syncDir } = getSyncPaths(homeDir);
-      const sourceDir = join(syncDir, '.sources', existingName, 'checkout');
-      const allSkills = await listSkillDirectoriesWithSkillMd(join(sourceDir, parentDir));
-
-      const ownershipState = await loadSkillOwnershipState(homeDir);
-      const conflicting: string[] = [];
-      for (const skill of allSkills) {
-        if (config.links[skill]) continue;
-        if (ownershipState.owners[skill] && ownershipState.owners[skill] !== existingName) {
-          conflicting.push(skill);
-        } else {
-          config.links[skill] = ['*'];
-          ownershipState.owners[skill] = existingName;
-        }
-      }
-
-      if (conflicting.length > 0) {
-        const existingIgnore = (sourceRaw.ignore as string[] | undefined) ?? [];
-        sourceRaw.ignore = [...new Set([...existingIgnore, ...conflicting])];
-      }
-
-      await saveConfig(config, homeDir);
-      await saveSkillOwnershipState(homeDir, ownershipState);
-      return { action: 'expanded-to-multi', newSkills: allSkills };
-    }
-
-    // Just add the new sibling skill, update path to parent, ignore others
-    const parentDir = dirname(existingSubdir);
-    const existingSkillName = existingSubdir.split('/').pop()!;
-    sourceRaw.path = parentDir.endsWith('/') ? parentDir : parentDir + '/';
-
-    const { syncDir } = getSyncPaths(homeDir);
-    const sourceDir = join(syncDir, '.sources', existingName, 'checkout');
-    const allSkills = await listSkillDirectoriesWithSkillMd(join(sourceDir, parentDir));
-    const ignoredSkills = allSkills.filter(s => s !== existingSkillName && s !== newSkillName);
-
-    if (ignoredSkills.length > 0) {
-      const existingIgnore = (sourceRaw.ignore as string[] | undefined) ?? [];
-      sourceRaw.ignore = [...new Set([...existingIgnore, ...ignoredSkills])];
-    }
-
-    config.links[newSkillName] = ['*'];
-    const ownershipState = await loadSkillOwnershipState(homeDir);
-    ownershipState.owners[newSkillName] = existingName;
-
-    await saveConfig(config, homeDir);
-    await saveSkillOwnershipState(homeDir, ownershipState);
-    return { action: 'added-sibling', skillName: newSkillName };
-  }
-
-  if (scenario === SameRepoScenario.DifferentParents) {
-    const existingSource = normalizeSourceEntry(existingName, sourceRaw)[0]!;
-
-    let suffix = 2;
-    let newName = `${existingName}.${suffix}`;
-    while (config.sources[newName]) {
-      suffix++;
-      newName = `${existingName}.${suffix}`;
-    }
-
-    config.sources[newName] = {
-      type: existingSource.type,
-      url: existingSource.url,
-      path: newSubdir,
-      ...(existingSource.branch ? { branch: existingSource.branch } : {}),
-    };
-
-    const newSkillName = newSubdir.split('/').pop()!;
-    config.links[newSkillName] = ['*'];
-
-    const ownershipState = await loadSkillOwnershipState(homeDir);
-    ownershipState.owners[newSkillName] = newName;
-
-    await saveConfig(config, homeDir);
-    await saveSkillOwnershipState(homeDir, ownershipState);
-    return { action: 'created-new-entry', newSourceName: newName, skillName: newSkillName };
-  }
-
-  throw new Error(`Unhandled scenario: ${scenario}`);
 }

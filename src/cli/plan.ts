@@ -52,14 +52,6 @@ export function addUnresolved(plan: Plan, item: UnresolvedItem): Plan {
   return { ...plan, unresolved: [...plan.unresolved, normalizeUnresolved(item)] };
 }
 
-export function addWarning(plan: Plan, warning: string): Plan {
-  return { ...plan, warnings: [...plan.warnings, warning] };
-}
-
-export function hasUnresolved(plan: Plan): boolean {
-  return plan.unresolved.length > 0;
-}
-
 export function serializePlan(plan: Plan): string {
   return JSON.stringify(plan, null, 2);
 }

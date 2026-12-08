@@ -31,7 +31,3 @@ export async function loadResolutions(path: string): Promise<Resolutions> {
 export function resolveItem(resolutions: Resolutions, kind: string): ResolutionValue | undefined {
   return resolutions[kind];
 }
-
-export function hasResolution(resolutions: Resolutions, kind: string): boolean {
-  return kind in resolutions;
-}

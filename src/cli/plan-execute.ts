@@ -16,9 +16,9 @@ async function readTextInput(path: string): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export type PlanBuilder = () => Promise<Plan>;
-export type PlanExecutor = (plan: Plan, resolutions: Resolutions) => Promise<void>;
-export type ResolutionCollector = (plan: Plan) => Promise<Resolutions>;
+type PlanBuilder = () => Promise<Plan>;
+type PlanExecutor = (plan: Plan, resolutions: Resolutions) => Promise<void>;
+type ResolutionCollector = (plan: Plan) => Promise<Resolutions>;
 
 export interface PlanExecuteOptions {
   plan?: boolean;

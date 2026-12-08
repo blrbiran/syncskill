@@ -1,7 +1,7 @@
 import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-import { expandMaterializedTargetAgents, expandTargetAgents, getSyncPaths, inspectAgentPath, KNOWN_AGENT_DIRS, loadConfig, resolveAgentPath, saveConfig, type SyncSkillConfig } from './config/config.js';
+import { expandMaterializedTargetAgents, getSyncPaths, inspectAgentPath, KNOWN_AGENT_DIRS, loadConfig, resolveAgentPath, saveConfig, type SyncSkillConfig } from './config/config.js';
 import { ensureDefaultLinkTargets } from './core/private-agents.js';
 import { rebuildRegistryV2 } from './core/registry-builder.js';
 import { saveSkillsRegistryV2 } from './core/skills-registry.js';
@@ -638,7 +638,7 @@ export interface UnmanagedSkill {
   agent: string;
 }
 
-export interface StaleLink {
+interface StaleLink {
   skill: string;
   agent: string;
   path: string;

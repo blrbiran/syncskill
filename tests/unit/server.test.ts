@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildReceiverConfigPayload,
-  formatProbeLines,
   formatServerListLines,
   formatServerShowLines,
   loadReceiverBackupIfExists,
@@ -42,20 +41,6 @@ describe('server helpers', () => {
       'remote_agent\tclaude\t/home/deploy/.claude/skills',
       'link\tarchived\t',
       'link\twelcome\tclaude'
-    ]);
-  });
-
-  it('formats probe results as tab-separated status rows', () => {
-    expect(
-      formatProbeLines([
-        { check: 'transport', ok: true, detail: 'ssh ok' },
-        { check: 'receiver', ok: true, detail: 'receiver ok' },
-        { check: 'remote_agent:claude', ok: false, detail: 'missing: /srv/skills' }
-      ])
-    ).toEqual([
-      'transport\tok\tssh ok',
-      'receiver\tok\treceiver ok',
-      'remote_agent:claude\tfail\tmissing: /srv/skills'
     ]);
   });
 

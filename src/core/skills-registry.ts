@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, readdir, access } from 'node:fs/promises';
+import { mkdir, readFile, readdir, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getSyncPaths } from '../config/config.js';
 import type { SyncSkillConfig } from '../config/config.js';

@@ -33,7 +33,6 @@ import {
   pushSkillDirectories,
   receiverNeedsUpdate,
   withTimeout,
-  type ReceiverConfigPayload,
   type TransportRuntime
 } from './transport.js';
 import { buildReceiverConfigPayload, createEmptyReceiverBackup, loadReceiverBackupIfExists, mergeConfiguredLinksIntoReceiverBackup, saveReceiverBackup } from './server.js';
@@ -87,33 +86,6 @@ async function withServerTimeout<T>(
     return work();
   }
   return withTimeout(work(), seconds * 1000, `sync with ${serverName}`);
-}
-
-async function collectLocalFileList(dir: string): Promise<string[]> {
-  const files: string[] = [];
-
-  async function walk(currentDir: string, prefix: string = ''): Promise<void> {
-    let entries;
-    try {
-      entries = await readdir(currentDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const fullPath = join(currentDir, entry.name);
-
-      if (entry.isDirectory()) {
-        await walk(fullPath, relativePath);
-      } else if (entry.isFile()) {
-        files.push(relativePath);
-      }
-    }
-  }
-
-  await walk(dir);
-  return files.sort();
 }
 
 export interface PushResult {
@@ -1024,11 +996,6 @@ export async function syncServers(homeDir: string, servers?: string[], options: 
   });
 }
 
-export async function syncServer(homeDir: string, serverName: string, options: SyncEngineOptions = {}): Promise<SyncResult> {
-  const [result] = await syncServers(homeDir, [serverName], options);
-  return result;
-}
-
 async function prepareManifest(
   homeDir: string,
   server: ConfiguredServer,
@@ -1445,11 +1412,6 @@ export function directionOf(config: SyncSkillConfig, serverName: string): (skill
     const value = raw[skill];
     return value === 'pull' || value === 'push' ? value : fallback;
   };
-}
-
-function pushSetOf(config: SyncSkillConfig, serverName: string): Set<string> | null {
-  const state = includeStateOf(config, serverName);
-  return state.kind === 'list' ? state.skills : state.kind === 'unset' ? null : new Set();
 }
 
 function getSkillsDir(homeDir: string): string {

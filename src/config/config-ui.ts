@@ -9,12 +9,12 @@ import type { ConflictResolution, SyncSkillConfig } from './config.js';
 import { loadConfig, saveConfig } from './config.js';
 
 /** Threshold for showing auto-refresh warning */
-export const SLOW_REFRESH_SERVER_THRESHOLD = 3;
+const SLOW_REFRESH_SERVER_THRESHOLD = 3;
 import { listLocalSkills } from '../linker.js';
 import { listSelectableAgentNames } from '../core/private-agents.js';
 import { createMatrixEditor, type MatrixEditorResult } from './matrix-editor.js';
 import { probeServer } from '../core/server.js';
-import { discoverActiveSourceSkillNames, formatSourceListLines, listSources, removeSource, RemovalAction, updateAllSources, updateSource } from '../source.js';
+import { discoverActiveSourceSkillNames, listSources, removeSource, RemovalAction, updateAllSources, updateSource } from '../source.js';
 
 export interface PromptApi {
   select<T>(options: { message: string; choices: Array<{ name: string; value: T }> }): Promise<T>;
@@ -52,7 +52,7 @@ export async function safeSelect<T>(
   }
 }
 
-export async function editAgents(config: SyncSkillConfig, prompts: PromptApi): Promise<void> {
+async function editAgents(config: SyncSkillConfig, prompts: PromptApi): Promise<void> {
   while (true) {
     const action = await prompts.select({
       message: 'Edit agents',
@@ -90,7 +90,7 @@ export async function editAgents(config: SyncSkillConfig, prompts: PromptApi): P
   }
 }
 
-export async function editLinks(config: SyncSkillConfig, prompts: PromptApi): Promise<void> {
+async function editLinks(config: SyncSkillConfig, prompts: PromptApi): Promise<void> {
   while (true) {
     const action = await prompts.select({
       message: 'Edit links',
@@ -184,7 +184,7 @@ export async function editLinksMatrix(config: SyncSkillConfig, homeDir: string):
   });
 }
 
-export async function editConflictResolution(config: SyncSkillConfig, prompts: PromptApi): Promise<void> {
+async function editConflictResolution(config: SyncSkillConfig, prompts: PromptApi): Promise<void> {
   config.conflict_resolution = await prompts.select<ConflictResolution>({
     message: 'Conflict resolution',
     choices: [
@@ -489,7 +489,7 @@ export function applyMatrixToRemote(config: SyncSkillConfig, result: MatrixEdito
   }
 }
 
-export async function editRemoteMatrix(config: SyncSkillConfig, homeDir: string): Promise<MatrixEditorResult> {
+async function editRemoteMatrix(config: SyncSkillConfig, homeDir: string): Promise<MatrixEditorResult> {
   const localSkills = await listLocalSkills(homeDir);
   const sourceSkills = await discoverActiveSourceSkillNames(homeDir, config.sources);
   const skills = [...new Set([...localSkills, ...sourceSkills])].sort();
@@ -517,7 +517,7 @@ export async function editRemoteMatrix(config: SyncSkillConfig, homeDir: string)
   });
 }
 
-export async function editRemote(config: SyncSkillConfig, homeDir: string): Promise<void> {
+async function editRemote(config: SyncSkillConfig, homeDir: string): Promise<void> {
   const servers = Object.keys(config.servers);
 
   if (servers.length === 0) {

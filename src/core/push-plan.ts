@@ -77,7 +77,7 @@ export function planPush(input: PlanPushInput): PushPlan {
 }
 
 /** Tester #449: the remote skills a push would remove -- ONE computation for the dry run and the real cleanup. */
-export function orphansForCleanup(remoteSkills: string[], manifest: ServerManifest, included: (skill: string) => boolean, includeState: IncludeState, warnings: PushWarning[] = [], keep: (skill: string) => boolean = () => false): string[] {
+function orphansForCleanup(remoteSkills: string[], manifest: ServerManifest, included: (skill: string) => boolean, includeState: IncludeState, warnings: PushWarning[] = [], keep: (skill: string) => boolean = () => false): string[] {
   // Tester #480: `unset` means "no subset was ever named", so it authorises nothing remotely -- it must not read as
   // "delete everything", which was the legacy behaviour and destroyed a remote that never had a local counterpart.
   if (includeState.kind === 'empty' || includeState.kind === 'unset') return [];

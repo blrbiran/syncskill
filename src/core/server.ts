@@ -46,10 +46,6 @@ export function formatRemoteLinkLines(backup: ReceiverBackup): string[] {
     .map(([skill, agents]) => `link\t${skill}\t${[...agents].sort().join(',')}`);
 }
 
-export function formatProbeLines(results: ProbeLine[]): string[] {
-  return results.map((result) => `${result.check}\t${result.ok ? 'ok' : 'fail'}\t${result.detail}`);
-}
-
 export function createEmptyReceiverBackup(server: string): ReceiverBackup {
   return {
     version: 1,
@@ -77,7 +73,7 @@ export function snapshotReceiverBackupState(
   return JSON.parse(JSON.stringify({ [section]: backup[section] })) as Record<ReceiverBackupSection, Record<string, string> | Record<string, string[]>>;
 }
 
-export function touchReceiverBackup(backup: ReceiverBackup, updatedAt: string): ReceiverBackup {
+function touchReceiverBackup(backup: ReceiverBackup, updatedAt: string): ReceiverBackup {
   backup.updated_at = updatedAt;
   return backup;
 }

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFile, lstat, open, readFile, rename, unlink } from 'node:fs/promises';
+import { copyFile, lstat, open, rename, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -49,35 +49,6 @@ export async function writeJsonAtomic(path: string, text: string, beforeRename?:
     await rename(temporary, path);
   } catch (error) {
     await unlink(temporary).catch(() => {});
-    throw error;
-  }
-}
-
-/**
- * Read and parse a JSON file, returning a default value if the file doesn't exist.
- */
-export async function readJsonOrDefault<T>(path: string, defaultValue: T): Promise<T> {
-  try {
-    const content = await readFile(path, 'utf8');
-    return JSON.parse(content) as T;
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return defaultValue;
-    }
-    throw error;
-  }
-}
-
-/**
- * Read a file's content, returning a default value if the file doesn't exist.
- */
-export async function readFileOrDefault(path: string, defaultValue: string): Promise<string> {
-  try {
-    return await readFile(path, 'utf8');
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return defaultValue;
-    }
     throw error;
   }
 }
