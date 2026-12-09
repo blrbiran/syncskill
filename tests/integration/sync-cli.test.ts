@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +9,7 @@ import { saveConfig } from '../../src/config/config.js';
 import { ExitCode } from '../../src/cli/exit-codes.js';
 import { createProgram } from '../../src/index.js';
 import { makeConfig } from '../helpers/config.js';
+import { makeHome, saveServersConfig, skillState, writeLocalSkill } from '../helpers/sync-fixtures.js';
 
 describe('sync CLI', () => {
   const tempDirs = useTempDirs();
@@ -21,25 +21,11 @@ describe('sync CLI', () => {
   });
 
   async function runKeepLocalConflictPush(options: string[]) {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        conflict_resolution: 'keep-local',
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha'], { conflict_resolution: 'keep-local' });
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# local version\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# local version\n');
 
     const calls: Array<{ file: string; args: string[]; stdin?: string }> = [];
     const runtime = {
@@ -54,13 +40,7 @@ describe('sync CLI', () => {
             server: 'alpha',
             updated_at: '2026-05-01T00:00:00.000Z',
             skills: {
-              welcome: {
-                local_hash: null,
-                remote_hash: 'remote-version',
-                recorded_hash: 'base-version',
-                direction: 'skip',
-                status: 'in-sync'
-              }
+              welcome: skillState(null, 'remote-version', 'base-version', 'skip', 'in-sync')
             }
           });
           return { stdout: args.at(-1) === 'manifest' ? manifest : scanSkillsFromManifest(manifest), stderr: '' };
@@ -83,24 +63,11 @@ describe('sync CLI', () => {
   }
 
   it('push <server> prints one tab-separated line per pushed skill', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# welcome\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# welcome\n');
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const pushToServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pushToServers').mockImplementation(async () => [
@@ -154,20 +121,9 @@ describe('sync CLI', () => {
   });
 
   it('push rejects an invalid conflict policy', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const processExit = vi.spyOn(process, 'exit').mockImplementation((() => {
       throw new Error('process.exit called');
@@ -183,24 +139,9 @@ describe('sync CLI', () => {
   });
 
   it('sync --all preserves configured server order for execution', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          beta: {
-            host: 'beta.example.com',
-            remote_agents: {}
-          },
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['beta', 'alpha']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const syncServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'syncServers').mockImplementation(async () => [
@@ -282,17 +223,9 @@ describe('sync CLI', () => {
   });
 
   it('sync forwards on-remote-deletion to engine and prints delete rows', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const syncServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'syncServers').mockImplementation(async () => [
@@ -355,18 +288,9 @@ describe('sync CLI', () => {
   });
 
   it('pull with -y flag forwards non-interactive cross-server defaults to engine', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const pullFromServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pullFromServers').mockImplementation(async () => [
@@ -405,18 +329,9 @@ describe('sync CLI', () => {
   });
 
   it('pull forwards cross-server and per-server conflict flags to engine', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     const pullFromServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pullFromServers').mockImplementation(async () => []);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -449,18 +364,9 @@ describe('sync CLI', () => {
   });
 
   it('pull with specific server pulls from that server only', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const pullFromServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pullFromServers').mockImplementation(async () => [
@@ -491,17 +397,9 @@ describe('sync CLI', () => {
   });
 
   it('pull with unknown server exits with usage error', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const processExit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     const pullFromServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pullFromServers').mockImplementation(async () => []);
@@ -514,17 +412,9 @@ describe('sync CLI', () => {
   });
 
   it('pull --all pulls from all servers', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const pullFromServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pullFromServers').mockImplementation(async () => []);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -544,17 +434,9 @@ describe('sync CLI', () => {
   });
 
   it('pull with single server auto-selects that server without prompting', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const pullFromServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pullFromServers').mockImplementation(async () => [
@@ -585,18 +467,9 @@ describe('sync CLI', () => {
   });
 
   it('push -y skips prompts and pushes to all servers', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const pushToServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pushToServers').mockImplementation(async () => [
@@ -635,18 +508,9 @@ describe('sync CLI', () => {
   });
 
   it('push --dry-run shows what would be pushed without actually pushing', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const pushToServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pushToServers').mockImplementation(async () => [
@@ -681,17 +545,9 @@ describe('sync CLI', () => {
   });
 
   it('push with single server configured does not prompt', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const pushToServersSpy = vi.spyOn(await import('../../src/core/sync_engine.js'), 'pushToServers').mockImplementation(async () => [
@@ -722,8 +578,7 @@ describe('sync CLI', () => {
   });
 
   it('push with no servers configured exits with error', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
     await saveConfig(
       makeConfig(),
@@ -742,18 +597,9 @@ describe('sync CLI', () => {
   });
 
   it('push --all keeps exit 0 on partial skip by default', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     const processExit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -780,19 +626,10 @@ describe('sync CLI', () => {
   });
 
   it('push --all exits 6 on partial skip with SYNCSKILL_STRICT=1', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
     process.env.SYNCSKILL_STRICT = '1';
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     const processExit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -819,19 +656,10 @@ describe('sync CLI', () => {
   });
 
   it('pull --all exits 6 on partial skip with SYNCSKILL_STRICT=1', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
     process.env.SYNCSKILL_STRICT = '1';
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     const processExit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -860,18 +688,9 @@ describe('sync CLI', () => {
   });
 
   it('push --json emits structured result summary', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} },
-          beta: { host: 'beta.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha', 'beta']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(await import('../../src/core/sync_engine.js'), 'pushToServers').mockImplementation(async () => [
@@ -917,17 +736,9 @@ describe('sync CLI', () => {
   });
 
   it('pull --json emits structured result summary with backups', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const processExit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
@@ -984,17 +795,9 @@ describe('sync CLI', () => {
   });
 
   it('sync --json emits structured result summary', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-cli-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: { host: 'alpha.example.com', remote_agents: {} }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const processExit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);

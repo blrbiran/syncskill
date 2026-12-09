@@ -1,5 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +28,7 @@ import { ExitCode } from '../../src/cli/exit-codes.js';
 import { createProgram } from '../../src/index.js';
 import { getPullBackupDir } from '../../src/utils/backup.js';
 import { makeConfig } from '../helpers/config.js';
+import { makeHome, skillState, writeLocalSkill } from '../helpers/sync-fixtures.js';
 
 describe('reconciliation CLI', () => {
   const tempDirs = useTempDirs();
@@ -43,8 +43,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('status prints one row per skill and server', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -52,13 +51,7 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-02T00:00:00.000Z',
       skills: {
-        deploy: {
-          local_hash: null,
-          remote_hash: '333',
-          recorded_hash: null,
-          direction: 'pull',
-          status: 'new'
-        }
+        deploy: skillState(null, '333', null, 'pull', 'new')
       }
     });
 
@@ -67,20 +60,8 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        docs: {
-          local_hash: null,
-          remote_hash: '111',
-          recorded_hash: '111',
-          direction: 'push',
-          status: 'new'
-        },
-        welcome: {
-          local_hash: '222',
-          remote_hash: '111',
-          recorded_hash: '111',
-          direction: 'push',
-          status: 'local-changed'
-        }
+        docs: skillState(null, '111', '111', 'push', 'new'),
+        welcome: skillState('222', '111', '111', 'push', 'local-changed')
       }
     });
 
@@ -96,8 +77,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('status --json emits result event with hash triplet fields', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -105,13 +85,7 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-02T00:00:00.000Z',
       skills: {
-        deploy: {
-          local_hash: null,
-          remote_hash: '333',
-          recorded_hash: null,
-          direction: 'pull',
-          status: 'new'
-        }
+        deploy: skillState(null, '333', null, 'pull', 'new')
       }
     });
 
@@ -120,20 +94,8 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        docs: {
-          local_hash: null,
-          remote_hash: '111',
-          recorded_hash: '111',
-          direction: 'push',
-          status: 'new'
-        },
-        welcome: {
-          local_hash: '222',
-          remote_hash: '111',
-          recorded_hash: '111',
-          direction: 'push',
-          status: 'local-changed'
-        }
+        docs: skillState(null, '111', '111', 'push', 'new'),
+        welcome: skillState('222', '111', '111', 'push', 'local-changed')
       }
     });
 
@@ -199,8 +161,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('restore replaces the skill from pre-pull backup and keeps manifests in conflict before refresh', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     const syncPaths = getSyncPaths(homeDir);
@@ -218,13 +179,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-06-04T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: '11111111111111111111111111111111',
-          remote_hash: '11111111111111111111111111111111',
-          recorded_hash: '11111111111111111111111111111111',
-          direction: 'skip',
-          status: 'in-sync'
-        }
+        welcome: skillState('11111111111111111111111111111111', '11111111111111111111111111111111', '11111111111111111111111111111111', 'skip', 'in-sync')
       }
     });
 
@@ -261,8 +216,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('restore --dry-run previews changes without modifying files or manifests', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     const syncPaths = getSyncPaths(homeDir);
@@ -279,13 +233,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-06-04T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: '11111111111111111111111111111111',
-          remote_hash: '11111111111111111111111111111111',
-          recorded_hash: '11111111111111111111111111111111',
-          direction: 'skip',
-          status: 'in-sync'
-        }
+        welcome: skillState('11111111111111111111111111111111', '11111111111111111111111111111111', '11111111111111111111111111111111', 'skip', 'in-sync')
       }
     });
 
@@ -310,8 +258,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('restore --server only marks the selected manifest as conflict', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     const syncPaths = getSyncPaths(homeDir);
@@ -371,8 +318,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('refresh --local [server] updates manifests without printing status rows', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
 
     await saveConfig(
       makeConfig({
@@ -393,13 +339,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: null,
-          remote_hash: '11111111111111111111111111111111',
-          recorded_hash: '11111111111111111111111111111111',
-          direction: 'pull',
-          status: 'remote-changed'
-        }
+        welcome: skillState(null, '11111111111111111111111111111111', '11111111111111111111111111111111', 'pull', 'remote-changed')
       }
     });
 
@@ -408,13 +348,7 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-02T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: null,
-          remote_hash: null,
-          recorded_hash: null,
-          direction: 'push',
-          status: 'new'
-        }
+        welcome: skillState(null, null, null, 'push', 'new')
       }
     });
 
@@ -439,8 +373,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('refresh [server] prints refreshed status rows by default', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
 
     await saveConfig(
       makeConfig({
@@ -461,13 +394,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-02T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: null,
-          remote_hash: 'remote-hash',
-          recorded_hash: null,
-          direction: 'pull',
-          status: 'new'
-        }
+        welcome: skillState(null, 'remote-hash', null, 'pull', 'new')
       }
     });
     vi.spyOn(transportModule, 'scanRemoteAgents').mockResolvedValue({
@@ -502,8 +429,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('refresh --remote [server] updates receiver backup without printing status rows', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
 
     await saveConfig(
       makeConfig({
@@ -524,13 +450,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-02T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: null,
-          remote_hash: 'remote-hash',
-          recorded_hash: null,
-          direction: 'pull',
-          status: 'new'
-        }
+        welcome: skillState(null, 'remote-hash', null, 'pull', 'new')
       }
     });
     vi.spyOn(transportModule, 'scanRemoteAgents').mockResolvedValue({
@@ -569,8 +489,7 @@ describe('reconciliation CLI', () => {
   // Ruling (tester #474, session 5d3d0c09): status is read-only -- its auto-refresh is computed in memory (the row
   // below is still the refreshed one) and the stored manifest is no longer rewritten.
   it('status auto-refresh reports the refreshed state without persisting it, and --no-refresh changes nothing either', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
 
     await saveConfig(
       makeConfig({
@@ -622,8 +541,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('preAction skips auto-refresh for init, config, config show, config set, refresh, and install', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
 
     await saveConfig(
       makeConfig(),
@@ -643,8 +561,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('diff <server> prints only pending rows for one server', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -652,27 +569,9 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        docs: {
-          local_hash: null,
-          remote_hash: '111',
-          recorded_hash: '111',
-          direction: 'push',
-          status: 'new'
-        },
-        welcome: {
-          local_hash: '222',
-          remote_hash: '111',
-          recorded_hash: '111',
-          direction: 'push',
-          status: 'local-changed'
-        },
-        remote: {
-          local_hash: null,
-          remote_hash: '333',
-          recorded_hash: null,
-          direction: 'pull',
-          status: 'new'
-        }
+        docs: skillState(null, '111', '111', 'push', 'new'),
+        welcome: skillState('222', '111', '111', 'push', 'local-changed'),
+        remote: skillState(null, '333', null, 'pull', 'new')
       }
     });
 
@@ -681,13 +580,7 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-02T00:00:00.000Z',
       skills: {
-        ignored: {
-          local_hash: '444',
-          remote_hash: '555',
-          recorded_hash: '555',
-          direction: 'push',
-          status: 'local-changed'
-        }
+        ignored: skillState('444', '555', '555', 'push', 'local-changed')
       }
     });
 
@@ -703,8 +596,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> --local/--remote resolves only tracked conflicts across servers', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -712,20 +604,8 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: 'local-alpha',
-          remote_hash: 'remote-alpha',
-          recorded_hash: 'base-alpha',
-          direction: 'conflict',
-          status: 'conflict'
-        },
-        docs: {
-          local_hash: 'docs',
-          remote_hash: 'docs',
-          recorded_hash: 'docs',
-          direction: 'skip',
-          status: 'in-sync'
-        }
+        welcome: skillState('local-alpha', 'remote-alpha', 'base-alpha', 'conflict', 'conflict'),
+        docs: skillState('docs', 'docs', 'docs', 'skip', 'in-sync')
       }
     });
 
@@ -734,20 +614,8 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-02T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: null,
-          remote_hash: 'same',
-          recorded_hash: 'same',
-          direction: 'skip',
-          status: 'in-sync'
-        },
-        deploy: {
-          local_hash: null,
-          remote_hash: 'deploy-remote',
-          recorded_hash: 'deploy-base',
-          direction: 'conflict',
-          status: 'conflict'
-        }
+        welcome: skillState(null, 'same', 'same', 'skip', 'in-sync'),
+        deploy: skillState(null, 'deploy-remote', 'deploy-base', 'conflict', 'conflict')
       }
     });
 
@@ -792,8 +660,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> --local/--remote reconciles stale derived fields before resolving a real conflict', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-reconciliation-cli-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -801,13 +668,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: 'local-alpha',
-          remote_hash: 'remote-alpha',
-          recorded_hash: 'base-alpha',
-          direction: 'skip',
-          status: 'in-sync'
-        }
+        welcome: skillState('local-alpha', 'remote-alpha', 'base-alpha', 'skip', 'in-sync')
       }
     });
 
@@ -816,13 +677,7 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-02T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: 'same',
-          remote_hash: 'same',
-          recorded_hash: 'same',
-          direction: 'skip',
-          status: 'in-sync'
-        }
+        welcome: skillState('same', 'same', 'same', 'skip', 'in-sync')
       }
     });
 
@@ -860,8 +715,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> --local resolves conflict with local version', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-resolve-local-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-resolve-local-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -869,13 +723,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: 'local-alpha',
-          remote_hash: 'remote-alpha',
-          recorded_hash: 'base-alpha',
-          direction: 'conflict',
-          status: 'conflict'
-        }
+        welcome: skillState('local-alpha', 'remote-alpha', 'base-alpha', 'conflict', 'conflict')
       }
     });
 
@@ -901,8 +749,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> --remote resolves conflict with remote version', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-resolve-remote-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-resolve-remote-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -910,13 +757,7 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        deploy: {
-          local_hash: 'local-beta',
-          remote_hash: 'remote-beta',
-          recorded_hash: 'base-beta',
-          direction: 'conflict',
-          status: 'conflict'
-        }
+        deploy: skillState('local-beta', 'remote-beta', 'base-beta', 'conflict', 'conflict')
       }
     });
 
@@ -942,8 +783,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> rejects both --local and --remote together', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-resolve-both-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-resolve-both-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -951,13 +791,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: 'local-alpha',
-          remote_hash: 'remote-alpha',
-          recorded_hash: 'base-alpha',
-          direction: 'conflict',
-          status: 'conflict'
-        }
+        welcome: skillState('local-alpha', 'remote-alpha', 'base-alpha', 'conflict', 'conflict')
       }
     });
 
@@ -969,8 +803,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> --diff shows hash differences for conflict', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-resolve-diff-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-resolve-diff-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     // Create a real conflict: local and remote both differ from recorded
@@ -980,13 +813,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: 'abc123',
-          remote_hash: 'def456',
-          recorded_hash: 'base789',
-          direction: 'conflict',
-          status: 'conflict'
-        }
+        welcome: skillState('abc123', 'def456', 'base789', 'conflict', 'conflict')
       }
     });
 
@@ -1006,8 +833,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> --diff handles null local hash', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-resolve-diff-null-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-resolve-diff-null-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     // A conflict where local is deleted but remote and recorded differ
@@ -1017,13 +843,7 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        deploy: {
-          local_hash: null,
-          remote_hash: 'remote-new',
-          recorded_hash: 'base-old',
-          direction: 'conflict',
-          status: 'conflict'
-        }
+        deploy: skillState(null, 'remote-new', 'base-old', 'conflict', 'conflict')
       }
     });
 
@@ -1037,8 +857,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> --local --diff shows diff then resolves with local', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-resolve-diff-local-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-resolve-diff-local-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -1046,13 +865,7 @@ describe('reconciliation CLI', () => {
       server: 'alpha',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        welcome: {
-          local_hash: 'local-abc',
-          remote_hash: 'remote-def',
-          recorded_hash: 'base-xyz',
-          direction: 'conflict',
-          status: 'conflict'
-        }
+        welcome: skillState('local-abc', 'remote-def', 'base-xyz', 'conflict', 'conflict')
       }
     });
 
@@ -1079,8 +892,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('resolve <skill> --remote --diff shows diff then resolves with remote', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-resolve-diff-remote-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-resolve-diff-remote-');
     await saveConfig(createDefaultConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
@@ -1088,13 +900,7 @@ describe('reconciliation CLI', () => {
       server: 'beta',
       updated_at: '2026-05-01T00:00:00.000Z',
       skills: {
-        deploy: {
-          local_hash: 'local-123',
-          remote_hash: 'remote-456',
-          recorded_hash: 'base-789',
-          direction: 'conflict',
-          status: 'conflict'
-        }
+        deploy: skillState('local-123', 'remote-456', 'base-789', 'conflict', 'conflict')
       }
     });
 
@@ -1121,8 +927,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('link edit <skill> requires an interactive terminal', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-editor-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-editor-');
 
     const claudeDir = join(homeDir, '.claude', 'skills');
     const skillDir = join(homeDir, '.syncskill', 'skills', 'my-skill');
@@ -1164,8 +969,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('link edit <skill> opens single-skill editor and reconciles selected agents', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-editor-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-editor-');
 
     const claudeDir = join(homeDir, '.claude', 'skills');
     const cursorDir = join(homeDir, '.cursor', 'skills');
@@ -1232,8 +1036,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('link edit <skill> offers the shared agents target when ~/.agents/skills exists', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-editor-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-editor-');
 
     const claudeDir = join(homeDir, '.claude', 'skills');
     const skillDir = join(homeDir, '.syncskill', 'skills', 'my-skill');
@@ -1278,8 +1081,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('link edit <skill> keeps offering an already-linked shared agents target', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-editor-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-editor-');
 
     const claudeDir = join(homeDir, '.claude', 'skills');
     const skillDir = join(homeDir, '.syncskill', 'skills', 'my-skill');
@@ -1328,14 +1130,11 @@ describe('reconciliation CLI', () => {
   });
 
   it.each(['set', 'add'] as const)('link %s refuses stale cleanup before writes, including manifest refresh (#514)', async (verb) => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-preflight-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-preflight-');
     const claudeDir = join(homeDir, '.claude', 'skills');
     const cursorDir = join(homeDir, '.cursor', 'skills');
     const hermesDir = join(homeDir, '.hermes', 'skills');
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'demo');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# demo\n', 'utf8');
+    const skillDir = await writeLocalSkill(homeDir, 'demo', '# demo\n');
     await mkdir(claudeDir, { recursive: true });
     await mkdir(cursorDir, { recursive: true });
     await mkdir(hermesDir, { recursive: true });
@@ -1384,13 +1183,10 @@ describe('reconciliation CLI', () => {
   });
 
   it('link add uses proposed targets so an existing link being added is not treated as stale (#514)', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-add-preflight-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-add-preflight-');
     const claudeDir = join(homeDir, '.claude', 'skills');
     const cursorDir = join(homeDir, '.cursor', 'skills');
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'demo');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# demo\n', 'utf8');
+    const skillDir = await writeLocalSkill(homeDir, 'demo', '# demo\n');
     await mkdir(claudeDir, { recursive: true });
     await mkdir(cursorDir, { recursive: true });
     await saveConfig({
@@ -1411,13 +1207,10 @@ describe('reconciliation CLI', () => {
   });
 
   it('link set treats constructor as a normal skill name during stale-link preflight (#514)', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-constructor-preflight-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-constructor-preflight-');
     const claudeDir = join(homeDir, '.claude', 'skills');
     const cursorDir = join(homeDir, '.cursor', 'skills');
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'constructor');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# constructor\n', 'utf8');
+    const skillDir = await writeLocalSkill(homeDir, 'constructor', '# constructor\n');
     await mkdir(claudeDir, { recursive: true });
     await mkdir(cursorDir, { recursive: true });
     await saveConfig({
@@ -1439,8 +1232,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('link add <skill> <agent>... appends multiple agents and creates symlinks', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-append-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-append-');
 
     const claudeDir = join(homeDir, '.claude', 'skills');
     const cursorDir = join(homeDir, '.cursor', 'skills');
@@ -1484,8 +1276,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('link add <skill> <agent>... rejects unknown agents', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-append-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-append-');
 
     const claudeDir = join(homeDir, '.claude', 'skills');
     const skillDir = join(homeDir, '.syncskill', 'skills', 'my-skill');
@@ -1529,8 +1320,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('link remove <skill> <agent>... removes multiple agents', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-remove-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-remove-');
 
     const claudeDir = join(homeDir, '.claude', 'skills');
     const cursorDir = join(homeDir, '.cursor', 'skills');
@@ -1577,8 +1367,7 @@ describe('reconciliation CLI', () => {
   });
 
   it('link set <skill> * sets wildcard links and links all configured agents', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-link-apply-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-link-apply-');
 
     const claudeDir = join(homeDir, '.claude', 'skills');
     const cursorDir = join(homeDir, '.cursor', 'skills');

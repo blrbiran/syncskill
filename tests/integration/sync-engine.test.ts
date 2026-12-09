@@ -14,6 +14,7 @@ import { loadReceiverBackup, saveReceiverBackup } from '../../src/core/server.js
 import { pullFromServer, pullFromServers, pushToServers, syncServers } from '../../src/core/sync_engine.js';
 import { type TransportRuntime } from '../../src/core/transport.js';
 import { makeConfig } from '../helpers/config.js';
+import { makeHome, saveServersConfig, skillState, writeLocalSkill } from '../helpers/sync-fixtures.js';
 
 function createRuntime(options: {
   remoteManifest?: string;
@@ -89,9 +90,7 @@ function finishPushCalls(runtime: { calls: Array<{ file: string; args: string[];
 
 /** A local skill that later remotes keep, so their scans are not empty. */
 async function addBystander(homeDir: string): Promise<string> {
-  const dir = join(homeDir, '.syncskill', 'skills', 'bystander');
-  await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, 'SKILL.md'), '# bystander\n', 'utf8');
+  const dir = await writeLocalSkill(homeDir, 'bystander', '# bystander\n');
   return hashSkillDirectory(dir);
 }
 
@@ -99,24 +98,9 @@ describe('sync engine orchestration', () => {
   const tempDirs = useTempDirs();
 
   it('pushToServers preserves configured server order when targeting all servers', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          beta: {
-            host: 'beta.example.com',
-            remote_agents: {}
-          },
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['beta', 'alpha']);
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} })
@@ -132,8 +116,7 @@ describe('sync engine orchestration', () => {
   });
 
   it('first push materializes configured per-skill links without a receiver backup', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
     await saveConfig(
       makeConfig({
@@ -193,15 +176,12 @@ describe('sync engine orchestration', () => {
   });
 
   it.each([['an empty target list', []], ['no matching remote agents', ['codex']]])('keeps %s explicit on first push (#554)', async (_, targets) => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
     const remoteAgents = { claude: '/srv/claude' };
     await saveConfig({ version: 1, conflict_resolution: 'manual', agents: {}, links: { demo: targets },
       servers: { alpha: { host: 'alpha.example.com', remote_agents: remoteAgents, skills: { include: ['demo'] } } },
       sources: {}, profiles: {}, private_agents: [] }, homeDir);
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'demo');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# demo\n', 'utf8');
+    await writeLocalSkill(homeDir, 'demo', '# demo\n');
     const runtime = createRuntime({ remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} }) });
 
     await pushToServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T01:00:00.000Z' });
@@ -212,8 +192,7 @@ describe('sync engine orchestration', () => {
   });
 
   it('retains legacy default targets for other skills when an empty entry first enables the link matrix (#554)', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
     const remoteAgents = { claude: '/srv/claude' };
     await saveConfig({ version: 1, conflict_resolution: 'manual', agents: {}, links: { demo: [] },
       servers: { alpha: { host: 'alpha.example.com', remote_agents: remoteAgents, skills: { include: ['demo', 'keep'] } } },
@@ -231,9 +210,7 @@ describe('sync engine orchestration', () => {
     expect(finishPushCalls(runtime).at(-1)?.config).toEqual({ remote_agents: remoteAgents, links: { demo: [], keep: ['*'] } });
     await expect(loadReceiverBackup(homeDir, 'alpha')).resolves.toMatchObject({ default_unlisted_links: 'all', links: { demo: [] } });
 
-    const later = join(homeDir, '.syncskill', 'skills', 'later');
-    await mkdir(later, { recursive: true });
-    await writeFile(join(later, 'SKILL.md'), '# later', 'utf8');
+    const later = await writeLocalSkill(homeDir, 'later', '# later');
     const config = await loadConfig(homeDir);
     (config.servers.alpha as { skills: { include: string[] } }).skills.include.push('later');
     await saveConfig(config, homeDir);
@@ -244,8 +221,7 @@ describe('sync engine orchestration', () => {
   });
 
   it('pushes using the migrated server agents path map', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
     await saveConfig(
       makeConfig({
@@ -260,9 +236,7 @@ describe('sync engine orchestration', () => {
       homeDir
     );
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# welcome\\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# welcome\\n');
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} })
     });
@@ -278,8 +252,7 @@ describe('sync engine orchestration', () => {
 
   // Ruling: human approved rewriting necessary criteria (Orca session 74135111, 2026-12-03)
   it('pushToServers uploads local-only changes, applies receiver links, and persists finalized manifest state', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
     await saveConfig(
       makeConfig({
@@ -308,9 +281,7 @@ describe('sync engine orchestration', () => {
       links: {}
     });
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# welcome\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# welcome\n');
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} })
@@ -354,8 +325,7 @@ describe('sync engine orchestration', () => {
   });
 
   it('pushToServers only seeds missing backup links for skills included on that server', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
     await saveConfig(
       makeConfig({
@@ -405,20 +375,9 @@ describe('sync engine orchestration', () => {
   });
 
   it('pullFromServer imports remote-only skills and finalizes local state', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({
@@ -426,13 +385,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          welcome: {
-            local_hash: null,
-            remote_hash: 'remote-hash',
-            recorded_hash: null,
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          welcome: skillState(null, 'remote-hash', null, 'skip', 'in-sync')
         }
       }),
       exportedSkills: {
@@ -495,20 +448,9 @@ describe('sync engine orchestration', () => {
   });
 
   it('pushToServers deletes remote-only leftovers without uploading missing local directories', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({
@@ -516,13 +458,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          welcome: {
-            local_hash: null,
-            remote_hash: 'remote-version',
-            recorded_hash: 'remote-version',
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          welcome: skillState(null, 'remote-version', 'remote-version', 'skip', 'in-sync')
         }
       })
     });
@@ -558,24 +494,11 @@ describe('sync engine orchestration', () => {
   });
 
   it('pushToServers leaves conflicts untouched for manual policy', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# local version\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# local version\n');
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({
@@ -583,13 +506,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          welcome: {
-            local_hash: null,
-            remote_hash: 'remote-version',
-            recorded_hash: 'base-version',
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          welcome: skillState(null, 'remote-version', 'base-version', 'skip', 'in-sync')
         }
       })
     });
@@ -609,25 +526,11 @@ describe('sync engine orchestration', () => {
   });
 
   it('pushToServers skips conflicts when explicitly requested despite keep-local config', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        conflict_resolution: 'keep-local',
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha'], { conflict_resolution: 'keep-local' });
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# local version\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# local version\n');
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({
@@ -635,13 +538,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          welcome: {
-            local_hash: null,
-            remote_hash: 'remote-version',
-            recorded_hash: 'base-version',
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          welcome: skillState(null, 'remote-version', 'base-version', 'skip', 'in-sync')
         }
       })
     });
@@ -658,25 +555,11 @@ describe('sync engine orchestration', () => {
   });
 
   it('pushToServers aborts conflicts despite keep-local config', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        conflict_resolution: 'keep-local',
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha'], { conflict_resolution: 'keep-local' });
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# local version\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# local version\n');
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({
@@ -684,13 +567,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          welcome: {
-            local_hash: null,
-            remote_hash: 'remote-version',
-            recorded_hash: 'base-version',
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          welcome: skillState(null, 'remote-version', 'base-version', 'skip', 'in-sync')
         }
       })
     });
@@ -706,25 +583,11 @@ describe('sync engine orchestration', () => {
   });
 
   it('pushToServers preserves configured keep-local behavior when no override is given', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        conflict_resolution: 'keep-local',
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha'], { conflict_resolution: 'keep-local' });
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# local version\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# local version\n');
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({
@@ -732,13 +595,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          welcome: {
-            local_hash: null,
-            remote_hash: 'remote-version',
-            recorded_hash: 'base-version',
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          welcome: skillState(null, 'remote-version', 'base-version', 'skip', 'in-sync')
         }
       })
     });
@@ -754,25 +611,11 @@ describe('sync engine orchestration', () => {
   });
 
   it('pullFromServer resolves conflicts toward push when keep-local policy is configured', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        conflict_resolution: 'keep-local',
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha'], { conflict_resolution: 'keep-local' });
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# local version\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# local version\n');
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({
@@ -780,13 +623,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          welcome: {
-            local_hash: null,
-            remote_hash: 'remote-version',
-            recorded_hash: 'base-version',
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          welcome: skillState(null, 'remote-version', 'base-version', 'skip', 'in-sync')
         }
       })
     });
@@ -805,25 +642,11 @@ describe('sync engine orchestration', () => {
   });
 
   it('pullFromServer resolves conflicts toward pull when keep-remote policy is configured', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        conflict_resolution: 'keep-remote',
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha'], { conflict_resolution: 'keep-remote' });
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# local version\n', 'utf8');
+    await writeLocalSkill(homeDir, 'welcome', '# local version\n');
 
     const runtime = createRuntime({
       remoteManifest: JSON.stringify({
@@ -831,13 +654,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          welcome: {
-            local_hash: null,
-            remote_hash: 'remote-version',
-            recorded_hash: 'base-version',
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          welcome: skillState(null, 'remote-version', 'base-version', 'skip', 'in-sync')
         }
       }),
       exportedSkills: {
@@ -862,20 +679,9 @@ describe('sync engine orchestration', () => {
   });
 
   it('pullFromServer backs up local content before deleting on remote deletion', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
     const backupDir = join(homeDir, '.syncskill', '.backups', 'skills', 'welcome', 'pre-pull');
@@ -908,8 +714,7 @@ describe('sync engine orchestration', () => {
   });
 
   it('pullFromServer skips pre-pull backup when config pull_backup is false', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
     await saveConfig(
       makeConfig({
@@ -953,20 +758,9 @@ describe('sync engine orchestration', () => {
   });
 
   it('pullFromServer skips pre-pull backup when pullBackup is false', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
     const backupDir = join(homeDir, '.syncskill', '.backups', 'skills', 'welcome', 'pre-pull');
@@ -998,24 +792,11 @@ describe('sync engine orchestration', () => {
   });
 
   it('pullFromServer deletes locally when remote deletion policy is delete', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# welcome\n', 'utf8');
+    const skillDir = await writeLocalSkill(homeDir, 'welcome', '# welcome\n');
 
     await pushToServers(homeDir, ['alpha'], {
       runtime: createRuntime({
@@ -1050,24 +831,11 @@ describe('sync engine orchestration', () => {
   });
 
   it('pullFromServer keeps local files when remote deletion policy is keep-local', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# welcome\n', 'utf8');
+    const skillDir = await writeLocalSkill(homeDir, 'welcome', '# welcome\n');
 
     await pushToServers(homeDir, ['alpha'], {
       runtime: createRuntime({
@@ -1102,20 +870,9 @@ describe('sync engine orchestration', () => {
   });
 
   it('pushToServers prints warning for skills with direction=pull', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-    await saveConfig(
-      makeConfig({
-        servers: {
-          alpha: {
-            host: 'alpha.example.com',
-            remote_agents: {}
-          }
-        }
-      }),
-      homeDir
-    );
+    await saveServersConfig(homeDir, ['alpha']);
 
     // Remote has a skill that local doesn't have (direction=pull scenario)
     const runtime = createRuntime({
@@ -1124,13 +881,7 @@ describe('sync engine orchestration', () => {
         server: 'alpha',
         updated_at: '2026-05-01T00:00:00.000Z',
         skills: {
-          'remote-only-skill': {
-            local_hash: null,
-            remote_hash: 'remote-hash-123',
-            recorded_hash: null,
-            direction: 'skip',
-            status: 'in-sync'
-          }
+          'remote-only-skill': skillState(null, 'remote-hash-123', null, 'skip', 'in-sync')
         }
       })
     });
@@ -1164,20 +915,9 @@ describe('sync engine orchestration', () => {
     // Tester #480: "no skills.include and no links" is absent, not empty. It says nothing about what the remote should
     // hold, so it authorises no deletion; only an explicit include (or a link matrix) names the set to keep.
     it('with no skills.include and no links, push removes nothing (#480)', async () => {
-      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-      tempDirs.push(homeDir);
+      const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
-      await saveConfig(
-        makeConfig({
-          servers: {
-            alpha: {
-              host: 'alpha.example.com',
-              remote_agents: {}
-            }
-          }
-        }),
-        homeDir
-      );
+      await saveServersConfig(homeDir, ['alpha']);
 
       const runtime = createRuntime({
         remoteManifest: JSON.stringify({
@@ -1296,8 +1036,7 @@ describe('sync engine orchestration', () => {
     });
 
     it('an explicit include list still deletes a remote orphan (#480)', async () => {
-      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-      tempDirs.push(homeDir);
+      const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
       await saveConfig(
         makeConfig({
@@ -1339,8 +1078,7 @@ describe('sync engine orchestration', () => {
     });
 
     it('identifies and lists orphan remote skills without deleting when yes=false', async () => {
-      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-      tempDirs.push(homeDir);
+      const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
       await saveConfig(
         makeConfig({
@@ -1357,9 +1095,7 @@ describe('sync engine orchestration', () => {
       );
 
       // Create a local skill
-      const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-      await mkdir(skillDir, { recursive: true });
-      await writeFile(join(skillDir, 'SKILL.md'), '# welcome\n', 'utf8');
+      await writeLocalSkill(homeDir, 'welcome', '# welcome\n');
 
       // Remote has "welcome" plus an orphan skill "old-skill"
       const runtime = createRuntime({
@@ -1409,8 +1145,7 @@ describe('sync engine orchestration', () => {
     });
 
     it('deletes orphan skills when yes=true and yesDestructive=true', async () => {
-      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-      tempDirs.push(homeDir);
+      const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
       await saveConfig(
         makeConfig({
@@ -1427,9 +1162,7 @@ describe('sync engine orchestration', () => {
       );
 
       // Create a local skill
-      const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-      await mkdir(skillDir, { recursive: true });
-      await writeFile(join(skillDir, 'SKILL.md'), '# welcome\n', 'utf8');
+      await writeLocalSkill(homeDir, 'welcome', '# welcome\n');
 
       const runtime = createRuntime({
         remoteManifest: JSON.stringify({
@@ -1471,8 +1204,7 @@ describe('sync engine orchestration', () => {
     });
 
     it('skips cleanup in dry-run mode', async () => {
-      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-      tempDirs.push(homeDir);
+      const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
 
       await saveConfig(
         makeConfig({
@@ -1489,9 +1221,7 @@ describe('sync engine orchestration', () => {
       );
 
       // Create a local skill
-      const skillDir = join(homeDir, '.syncskill', 'skills', 'welcome');
-      await mkdir(skillDir, { recursive: true });
-      await writeFile(join(skillDir, 'SKILL.md'), '# welcome\n', 'utf8');
+      await writeLocalSkill(homeDir, 'welcome', '# welcome\n');
 
       const runtime = createRuntime({
         remoteManifest: JSON.stringify({
@@ -1529,8 +1259,7 @@ describe('sync engine orchestration', () => {
   });
 
   it('plans push, pull, and sync from cached state without transport (#555)', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
     await saveConfig(makeConfig({
       links: { demo: ['claude'] },
       servers: {
@@ -1541,21 +1270,13 @@ describe('sync engine orchestration', () => {
         }
       }
     }), homeDir);
-    const skillDir = join(homeDir, '.syncskill', 'skills', 'demo');
-    await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, 'SKILL.md'), '# demo changed\n', 'utf8');
+    await writeLocalSkill(homeDir, 'demo', '# demo changed\n');
     await saveServerManifest(homeDir, {
       version: 1,
       server: 'lab',
       updated_at: '2026-11-28T00:00:00.000Z',
       skills: {
-        demo: {
-          local_hash: 'old-local',
-          remote_hash: 'baseline',
-          recorded_hash: 'baseline',
-          direction: 'skip',
-          status: 'in-sync'
-        }
+        demo: skillState('old-local', 'baseline', 'baseline', 'skip', 'in-sync')
       }
     });
 
@@ -1598,8 +1319,7 @@ describe('sync engine orchestration', () => {
   });
 
   it('keeps multi-server pull and sync dry-runs on cached manifests before conflict resolution (#555)', async () => {
-    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-sync-engine-'));
-    tempDirs.push(homeDir);
+    const homeDir = await makeHome(tempDirs, 'syncskill-sync-engine-');
     await saveConfig(makeConfig({
       servers: {
         alpha: { host: '192.0.2.1', remote_agents: {} },
