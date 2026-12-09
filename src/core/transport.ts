@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { type ConfiguredServer } from '../config/config.js';
@@ -1310,6 +1310,86 @@ export async function pullSkillDirectory(
       await symlink(target, destination);
     }
   }
+}
+
+export interface PullTransfer {
+  skill: string;
+  targetDir: string;
+}
+
+export interface PullTransferResult {
+  pulled: string[];
+  failed: Array<{ skill: string; error: unknown }>;
+}
+
+/**
+ * Orca #644 R10-E (spec docs/superpowers/specs/2026-12-10-pull-batching-design.md): every skill whose target is a real
+ * directory named after it under one skills root travels in ONE rsync into a local staging root and is promoted by a
+ * local rename, instead of an rsync per skill. A batch rsync failure, or a promote that cannot rename, falls back to
+ * `pullSkillDirectory` per skill, so a failure stays the failing skill's (#623) and no staging tree is left (#426).
+ */
+export async function pullSkillDirectories(
+  server: ConfiguredServer,
+  transfers: readonly PullTransfer[],
+  runtime: TransportRuntime
+): Promise<PullTransferResult> {
+  const outcome = new Map<string, { ok: true } | { ok: false; error: unknown }>();
+  const one = async ({ skill, targetDir }: PullTransfer): Promise<void> => {
+    try {
+      await pullSkillDirectory(server, skill, targetDir, runtime);
+      outcome.set(skill, { ok: true });
+    } catch (error) {
+      outcome.set(skill, { ok: false, error });
+    }
+  };
+  const batch: PullTransfer[] = [];
+  const single: PullTransfer[] = [];
+  for (const transfer of transfers) {
+    const dir = transfer.targetDir.replace(/\/+$/, '');
+    const parent = dirname(dir);
+    // Only a real directory named after its skill, with every batched skill under the same parent, can be staged and
+    // renamed in one place; anything else goes the per-skill way.
+    if (SAFE_SKILL_NAME.test(transfer.skill) && basename(dir) === transfer.skill && (batch.length === 0 || dirname(batch[0].targetDir.replace(/\/+$/, '')) === parent)) batch.push(transfer);
+    else single.push(transfer);
+  }
+  if (batch.length < 2) single.unshift(...batch.splice(0));
+  if (batch.length > 0) {
+    const root = join(dirname(batch[0].targetDir.replace(/\/+$/, '')), `.pull.staging-${randomUUID()}`);
+    try {
+      await mkdir(root, { recursive: true });
+      // No trailing slash on the sources: rsync creates `<root>/<skill>` for each, which the promote then renames.
+      const sources = batch.map(({ skill }) => `${buildSshTarget(server)}:${quoteRemotePath(`${remoteSkillsDir(server)}/${skill}`)}`);
+      await runtime.exec('rsync', buildRsyncArgs(server, sources, `${root}/`, { delete: true }), {});
+      // Promote locally: replace the target with the staged tree, the way the receiver promotes a pushed batch. A
+      // failure here is per skill: the staged copy is removed if it is still there, and the per-skill path runs.
+      for (const { skill, targetDir } of batch) {
+        const staged = join(root, skill);
+        try {
+          await rm(targetDir, { recursive: true, force: true });
+          await mkdir(dirname(targetDir), { recursive: true });
+          await rename(staged, targetDir);
+          outcome.set(skill, { ok: true });
+        } catch {
+          await rm(staged, { recursive: true, force: true }).catch(() => undefined);
+          if (!outcome.has(skill)) single.push({ skill, targetDir });
+        }
+      }
+    } catch {
+      // A batch rsync failure (or a missing rsync): the per-skill path isolates the failing skill or falls back itself.
+      single.push(...batch.filter(({ skill }) => !outcome.has(skill)));
+    } finally {
+      await rm(root, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+  for (const transfer of single) await one(transfer);
+  const pulled: string[] = [];
+  const failed: PullTransferResult['failed'] = [];
+  for (const { skill } of transfers) {
+    const result = outcome.get(skill);
+    if (result?.ok === true) pulled.push(skill);
+    else if (result !== undefined) failed.push({ skill, error: result.error });
+  }
+  return { pulled, failed };
 }
 
 interface SkillData {

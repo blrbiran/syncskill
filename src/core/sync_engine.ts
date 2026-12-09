@@ -28,7 +28,7 @@ import {
   deleteRemoteSkills,
   deployReceiver,
   scanRemoteSkills,
-  pullSkillDirectory,
+  pullSkillDirectories,
   finishPush,
   pushSkillDirectories,
   receiverNeedsUpdate,
@@ -892,10 +892,16 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     ? await backupPullTargets(homeDir, serverName, [...pulledContentSkills, ...deletedSkillsForExecution], registry)
     : [];
 
+  const pullTransfers: Array<{ skill: string; targetDir: string }> = [];
   for (const skill of pulledContentSkills) {
     const entry = registry.skills[skill];
     const targetPath = entry?.path ?? join(getSkillsDir(homeDir), skill);
-    await pullSkillDirectory(server, skill, targetPath, runtime);
+    pullTransfers.push({ skill, targetDir: targetPath });
+  }
+  // Orca #644 R10-E: one rsync for the batch (spec 2026-12-10-pull-batching-design.md); a failure stays per skill.
+  if (pullTransfers.length > 0) {
+    const transferred = await pullSkillDirectories(server, pullTransfers, runtime);
+    if (transferred.failed.length > 0) throw transferred.failed[0].error;
   }
 
   for (const skill of deletedSkillsForExecution) {
