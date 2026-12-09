@@ -1489,7 +1489,22 @@ function buildCliIntrospection(program: Command): object {
     version: program.version() ?? '0.1.0',
     commands: program.commands.flatMap(cmd => flattenCommandIntrospection(cmd)),
     global_flags: program.options.filter(isVisibleOption).map(buildFlagIntrospection),
+    // R10-F: the build this binary was compiled from, so a running CLI can name its commit (health names the build it
+    // loaded). `dist/build-info.json` is written by `npm run build`; a source checkout with no build reports absent.
+    build: buildIdentity(),
   };
+}
+
+/** `dist/build-info.json` of the running CLI, or `{ present: false }` when the binary was not built (tsx/dev). */
+function buildIdentity(): object {
+  try {
+    const info = JSON.parse(readFileSync(new URL('../dist/build-info.json', import.meta.url), 'utf8')) as {
+      commit?: unknown; dirty?: unknown; builtAt?: unknown; treeSha256?: unknown;
+    };
+    return { present: true, commit: info.commit ?? null, dirty: info.dirty === true, builtAt: info.builtAt ?? null, treeSha256: info.treeSha256 ?? null };
+  } catch {
+    return { present: false };
+  }
 }
 
 function buildHelpIntrospection(command: Command): object {
@@ -4272,7 +4287,7 @@ export async function runCli(argv: string[], homeDir?: string): Promise<void> {
 }
 
 import { fileURLToPath } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 
 const entryArg = process.argv[1];
 
