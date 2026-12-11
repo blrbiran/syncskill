@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, open, readFile, readdir, readlink, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import process from 'node:process';
@@ -41,6 +41,7 @@ async function readJson(path, fallback) {
 
 async function readStdin() {
   let stdin = '';
+  process.stdin.setEncoding('utf8');
 
   for await (const chunk of process.stdin) {
     stdin += chunk;
@@ -740,17 +741,39 @@ async function applyLinks(preserveRemoteSkills) {
   return manifest;
 }
 
-// Orca #644 (spec 2026-12-08-push-round-trips-design.md M3): the three writes that end a push in one call, in the order
-// the controller used to make them: manifest, receiver_config.json, links. The manifest arrives as the controller's own
-// serialized text, so the fields it strips are stripped here too. The config is written in place (not renamed) like the
-// `cat >` it replaces, and a throw stops the rest.
+async function receiverConfigMode() {
+  const current = await lstat(configFile).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (current && !current.isFile()) throw new Error(`Refusing to publish to non-regular file: ${configFile}`);
+  return current ? current.mode & 0o777 : 0o600;
+}
+
+async function writeReceiverConfigAtomic(config) {
+  await receiverConfigMode();
+  const temporary = `${configFile}.tmp-${randomUUID()}`;
+  const handle = await open(temporary, 'wx', 0o600);
+  try {
+    await handle.writeFile(config, 'utf8');
+    await handle.chmod(await receiverConfigMode());
+    await handle.close();
+    await rename(temporary, configFile);
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
+}
+
+// Orca #644: publish the manifest and config before applying links. A config failure leaves
+// the published manifest visible and stops before links.
 async function finishPush() {
   const payload = JSON.parse(await readStdin());
   if (typeof payload?.manifest !== 'string' || typeof payload.receiver_config !== 'string' || typeof payload.preserve_remote_skills !== 'boolean') {
     throw new Error('Invalid finish-push payload');
   }
   await writeManifestAtomic(JSON.parse(payload.manifest));
-  await writeFile(configFile, payload.receiver_config, 'utf8');
+  await writeReceiverConfigAtomic(payload.receiver_config);
   await applyLinks(payload.preserve_remote_skills);
   process.stdout.write(`${JSON.stringify({ links_applied: true })}\n`);
 }

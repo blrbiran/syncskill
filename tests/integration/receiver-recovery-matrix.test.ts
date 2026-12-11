@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -28,12 +29,20 @@ async function receiverRoot(): Promise<string> {
   return root;
 }
 
-function receiver(root: string, command: string, args: string[] = [], input?: string) {
-  const result = spawnSync(process.execPath, [join(root, 'sync_receiver.mjs'), command, ...args], {
+function receiverEnv(root: string): NodeJS.ProcessEnv {
+  return { ...process.env, HOME: root, SYNCSKILL_ROOT: root };
+}
+
+function receiver(root: string, command: string, args: string[] = [], input?: string, preload?: string) {
+  const result = spawnSync(process.execPath, [
+    ...(preload ? ['--require', preload] : []), join(root, 'sync_receiver.mjs'), command, ...args
+  ], {
     input,
-    env: { ...process.env, SYNCSKILL_ROOT: root },
-    encoding: 'utf8'
+    env: receiverEnv(root),
+    encoding: 'utf8',
+    timeout: 5_000
   });
+  if (result.error) throw result.error;
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, json: () => JSON.parse(result.stdout) };
 }
 
@@ -50,6 +59,177 @@ async function writeManifest(root: string, server: string): Promise<void> {
   const r = receiver(root, 'write-manifest', [], JSON.stringify({ version: 1, server, updated_at: '2026-12-10T00:00:00.000Z', skills: {} }));
   expect(r.status, r.stderr).toBe(0);
 }
+
+describe('receiver finish-push publication (#636)', () => {
+  const manifest = { version: 1, server: '新😀', skills: { next: { remote_hash: 'h' } } };
+  const manifestBytes = `${JSON.stringify(manifest, null, 2)}\n`;
+  const payload = (config: string) => JSON.stringify({
+    manifest: JSON.stringify(manifest), receiver_config: config, preserve_remote_skills: false
+  });
+
+  async function preload(root: string, source: string): Promise<string> {
+    const path = join(root, 'preload.cjs');
+    await writeFile(path, source);
+    return path;
+  }
+
+  it('keeps the old config and links at a failed rename, then publishes the new config and links on retry', async () => {
+    const root = await receiverRoot();
+    const config = join(root, 'receiver_config.json');
+    const oldSkill = await writeSkill(root, 'old', { 'SKILL.md': 'old\n' });
+    const nextSkill = await writeSkill(root, 'next', { 'SKILL.md': 'next\n' });
+    const agents = { claude: join(root, 'agent') };
+    const oldLink = join(agents.claude, 'old');
+    const nextLink = join(agents.claude, 'next');
+    const oldConfig = JSON.stringify({ remote_agents: agents, links: { old: ['claude'] } });
+    const newConfig = JSON.stringify({ remote_agents: agents, links: { next: ['claude'] } });
+    const oldManifest = { ...manifest, server: 'old', skills: { old: { remote_hash: 'h' } } };
+    await writeFile(config, oldConfig);
+    await chmod(config, 0o664);
+    await writeFile(join(root, 'manifest.json'), `${JSON.stringify(oldManifest, null, 2)}\n`);
+    const before = receiver(root, 'apply-links-only');
+    expect(before.status, before.stderr).toBe(0);
+    expect(await readlink(oldLink)).toBe(oldSkill);
+
+    const unrelated = 'receiver_config.json.tmp-other-writer';
+    await writeFile(join(root, unrelated), 'other publication');
+    const fault = await preload(root, `
+      const fs = require('node:fs/promises');
+      const { dirname, basename, join } = require('node:path');
+      const root = process.env.SYNCSKILL_ROOT;
+      const target = join(root, 'receiver_config.json');
+      const open = fs.open;
+      const rename = fs.rename;
+      let stagedHandle;
+      fs.open = async (path, ...args) => {
+        const handle = await open(path, ...args);
+        if (path.startsWith(target + '.')) stagedHandle = handle;
+        return handle;
+      };
+      fs.rename = async (from, to) => {
+        if (to !== target) return rename(from, to);
+        const snapshot = {
+          stagedName: basename(from), stagedDir: dirname(from), closed: stagedHandle?.fd === -1,
+          staged: await fs.readFile(from, 'utf8'), live: await fs.readFile(to, 'utf8'),
+          manifest: await fs.readFile(join(root, 'manifest.json'), 'utf8')
+        };
+        await fs.writeFile(join(root, 'rename-snapshot.json'), JSON.stringify(snapshot));
+        throw new Error('injected config rename failure');
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    const stagedNames = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const failed = receiver(root, 'finish-push', [], payload(newConfig), fault);
+      expect(failed.stdout, 'a config failure must not send an ACK').toBe('');
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain('injected config rename failure');
+      const snapshot = JSON.parse(await readFile(join(root, 'rename-snapshot.json'), 'utf8'));
+      expect(snapshot).toMatchObject({ stagedDir: root, closed: true, staged: newConfig, live: oldConfig, manifest: manifestBytes });
+      stagedNames.push(snapshot.stagedName);
+      expect(await readdir(root)).not.toContain(snapshot.stagedName);
+      expect(await readFile(join(root, unrelated), 'utf8')).toBe('other publication');
+      expect(await readFile(config, 'utf8')).toBe(oldConfig);
+      expect(await readFile(join(root, 'manifest.json'), 'utf8')).toBe(manifestBytes);
+      expect(await readlink(oldLink)).toBe(oldSkill);
+      await expect(lstat(nextLink)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(new Set(stagedNames).size).toBe(2);
+
+    const retried = receiver(root, 'finish-push', [], payload(newConfig));
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(retried.json()).toEqual({ links_applied: true });
+    expect(await readFile(config, 'utf8')).toBe(newConfig);
+    expect((await lstat(config)).mode & 0o777).toBe(0o664);
+    await expect(lstat(oldLink)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readlink(nextLink)).toBe(nextSkill);
+  });
+
+  it('does not follow or replace a symlink at the config target', async () => {
+    const root = await receiverRoot();
+    const config = join(root, 'receiver_config.json');
+    const other = join(root, 'other.json');
+    await writeFile(other, '{}\n');
+    await symlink(other, config);
+    const result = receiver(root, 'finish-push', [], payload('{"remote_agents":{}}\n'));
+    expect(await readFile(other, 'utf8')).toBe('{}\n');
+    expect(await readlink(config)).toBe(other);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+  });
+
+  it('keeps a staging sibling that this invocation did not create', async () => {
+    const root = await receiverRoot();
+    const config = join(root, 'receiver_config.json');
+    await writeFile(config, '{}\n');
+    const fault = await preload(root, `
+      const fs = require('node:fs/promises');
+      const { dirname, join } = require('node:path');
+      const root = process.env.SYNCSKILL_ROOT;
+      const open = fs.open;
+      fs.open = async (path, ...args) => {
+        if (dirname(path) === root && path.startsWith(join(root, 'receiver_config.json.'))) {
+          await fs.writeFile(path, 'other writer', { flag: 'wx' });
+          await fs.writeFile(join(root, 'collision-path'), path);
+        }
+        return open(path, ...args);
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    const result = receiver(root, 'finish-push', [], payload('{"remote_agents":{}}\n'), fault);
+    expect(result.stdout).toBe('');
+    expect(result.status).toBe(1);
+    const collision = await readFile(join(root, 'collision-path'), 'utf8');
+    expect(await readFile(collision, 'utf8')).toBe('other writer');
+    expect(await readFile(config, 'utf8')).toBe('{}\n');
+  });
+
+  it('reassembles UTF-8 split across actual stdin reads', async () => {
+    const root = await receiverRoot();
+    const barrier = await preload(root, `
+      const iterate = process.stdin[Symbol.asyncIterator].bind(process.stdin);
+      process.stdin[Symbol.asyncIterator] = async function* () {
+        let first = true;
+        for await (const chunk of { [Symbol.asyncIterator]: iterate }) {
+          yield chunk;
+          if (first) {
+            first = false;
+            process.stderr.write('first stdin chunk consumed\\n');
+          }
+        }
+      };
+    `);
+    const config = '{"remote_agents":{},"label":"好😀"}\n';
+    const bytes = Buffer.from(payload(config));
+    const split = bytes.lastIndexOf(Buffer.from('😀')) + 2;
+    const child = spawn(process.execPath, ['--require', barrier, join(root, 'sync_receiver.mjs'), 'finish-push'], {
+      env: receiverEnv(root), stdio: ['pipe', 'pipe', 'pipe'], timeout: 4_000
+    });
+    let stderr = '';
+    let stdout = '';
+    child.stdout.on('data', (data) => { stdout += data; });
+    child.stderr.on('data', (data) => {
+      stderr += data;
+      if (!child.stdin.writableEnded && stderr.includes('first stdin chunk consumed\n')) {
+        child.stdin.end(bytes.subarray(split));
+      }
+    });
+    child.stdin.write(bytes.subarray(0, split));
+    const [status] = await once(child, 'close');
+    expect(status, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ links_applied: true });
+    expect(await readFile(join(root, 'receiver_config.json'), 'utf8')).toBe(config);
+    expect(await readFile(join(root, 'manifest.json'), 'utf8')).toBe(manifestBytes);
+  });
+
+  it('publishes a new config with mode 0600', async () => {
+    const root = await receiverRoot();
+    const permissiveUmask = await preload(root, 'process.umask(0);');
+    const result = receiver(root, 'finish-push', [], payload('{}\n'), permissiveUmask);
+    expect(result.status, result.stderr).toBe(0);
+    expect((await lstat(join(root, 'receiver_config.json'))).mode & 0o777).toBe(0o600);
+  });
+});
 
 describe('receiver recovery matrix (#644 S11-8)', () => {
   it('a crash between the two renames leaves the backup; recover-backup restores it once and then refuses', async () => {
