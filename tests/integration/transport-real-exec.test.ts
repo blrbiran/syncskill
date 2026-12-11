@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FAKE_SSH_FILE_PUBLISH_PATTERN, remoteFilePublishTarget } from '../helpers/fake-ssh.js';
 import { createLocalRemote, localRuntime } from '../helpers/local-remote.js';
@@ -216,29 +217,36 @@ describe('atomic receiver publication over fake SSH (#636)', { timeout: 15_000 }
     remoteFilePublishTarget(args.join(' ')) === name ||
     (args.at(-1)?.includes('cat > ') && args.at(-1)?.includes(`/${name}"`));
 
+  function pauseStdinAfter(prefixLength: number) {
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { release = resolve; });
+    return {
+      release,
+      send(input: string, stdin: Writable) {
+        const bytes = Buffer.from(input);
+        stdin.write(bytes.subarray(0, prefixLength));
+        void ready.then(() => { stdin.end(bytes.subarray(prefixLength)); });
+      }
+    };
+  }
+
   it('keeps an executable live receiver while two concurrent uploads have written only a prefix', async () => {
     const { remote, remoteHome, root, live, server, source, old } = await remoteFixture();
     const nodeName = "Node's bin";
     await symlink(process.execPath, join(remoteHome, nodeName));
     const configured = { ...server, node_bin: `~/${nodeName}` };
     const prefix = source.subarray(0, 32);
-    const finish: Array<() => void> = [];
+    const pause = pauseStdinAfter(prefix.length);
     const runtime = () => localRuntime(remote, {
       extraEnv: { HOME: remoteHome },
       sendInput(args, input, stdin) {
-        if (!uploadFor(args, 'sync_receiver.mjs')) {
-          stdin.end(input);
-          return;
-        }
-        const bytes = Buffer.from(input);
-        stdin.write(bytes.subarray(0, prefix.length));
-        finish.push(() => stdin.end(bytes.subarray(prefix.length)));
+        if (uploadFor(args, 'sync_receiver.mjs')) pause.send(input, stdin);
+        else stdin.end(input);
       }
     });
     const uploads = Promise.allSettled([deployReceiver(server, runtime(), null), deployReceiver(configured, runtime(), null)]);
     try {
       const staged = await vi.waitFor(async () => {
-        expect(finish).toHaveLength(2);
         const entries = (await readdir(root)).filter((entry) => entry !== 'skills');
         const copies = await Promise.all(entries.map((entry) => readFile(join(root, entry))));
         const written = entries.filter((_, index) => copies[index].equals(prefix));
@@ -253,7 +261,7 @@ describe('atomic receiver publication over fake SSH (#636)', { timeout: 15_000 }
       expect(staged).not.toContain('sync_receiver.mjs');
       for (const name of staged) expect((await lstat(join(root, name))).mode & 0o777).toBe(0o600);
     } finally {
-      finish.forEach((release) => release());
+      pause.release();
       await uploads;
     }
     expect(await uploads).toEqual([{ status: 'fulfilled', value: true }, { status: 'fulfilled', value: true }]);
@@ -315,6 +323,33 @@ describe('atomic receiver publication over fake SSH (#636)', { timeout: 15_000 }
     expect(await readFile(exact)).toEqual(source);
   });
 
+  it('applies links in the fixture root unless its runtime explicitly requests an override', async () => {
+    const { remote, remoteHome, root, server } = await remoteFixture();
+    const otherRoot = join(remote.root, 'inherited-root');
+    const ownAgent = join(remote.root, 'own-agent');
+    const otherAgent = join(remote.root, 'other-agent');
+    const config = (agent: string) => ({ remote_agents: { demo: agent }, links: { preset: ['demo'] } });
+    const manifest = JSON.stringify({ version: 1, skills: { preset: { remote_hash: 'present' } } });
+    await mkdir(join(otherRoot, 'skills', 'preset'), { recursive: true });
+    await mkdir(otherAgent);
+    await writeFile(join(root, 'manifest.json'), manifest);
+    await writeFile(join(otherRoot, 'manifest.json'), manifest);
+    await writeFile(join(otherRoot, 'receiver_config.json'), JSON.stringify(config(otherAgent)));
+
+    vi.stubEnv('SYNCSKILL_ROOT', otherRoot);
+    try {
+      await applyRemoteLinks(server, localRuntime(remote, { extraEnv: { HOME: remoteHome } }), config(ownAgent));
+      expect(await readdir(otherAgent), 'an inherited SYNCSKILL_ROOT redirected the receiver').toEqual([]);
+      expect((await lstat(join(ownAgent, 'preset'))).isSymbolicLink()).toBe(true);
+
+      const explicit = localRuntime(remote, { extraEnv: { HOME: remoteHome, SYNCSKILL_ROOT: otherRoot } });
+      await applyRemoteLinks(server, explicit, config(ownAgent));
+      expect((await lstat(join(otherAgent, 'preset'))).isSymbolicLink()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('keeps the old config during staging and on rename failure, then retries before applying links', async () => {
     const { remote, remoteHome, root, configPath, server } = await remoteFixture();
     const oldConfig = '{"remote_agents":{},"links":{}}\n';
@@ -336,17 +371,12 @@ fs.rename = async (from, to) => {
   }
   return rename(from, to);
 };\n`);
-    let release = () => {};
+    const pause = pauseStdinAfter(prefix.length);
     const runtime = localRuntime(remote, {
       extraEnv: { HOME: remoteHome, NODE_OPTIONS: `--require=${preload}`, CONFIG_TARGET: configPath, RENAME_FAULT: fault },
       sendInput(args, input, stdin) {
-        if (!uploadFor(args, 'receiver_config.json')) {
-          stdin.end(input);
-          return;
-        }
-        const bytes = Buffer.from(input);
-        stdin.write(bytes.subarray(0, prefix.length));
-        release = () => stdin.end(bytes.subarray(prefix.length));
+        if (uploadFor(args, 'receiver_config.json')) pause.send(input, stdin);
+        else stdin.end(input);
       }
     });
     await deployReceiver(server, runtime, null);
@@ -362,7 +392,7 @@ fs.rename = async (from, to) => {
       await vi.waitFor(stagedPrefix, { timeout: 3_000 });
       expect(await readFile(configPath, 'utf8')).toBe(oldConfig);
     } finally {
-      release();
+      pause.release();
       await failed;
     }
     expect(await failed).toEqual([{ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('injected config rename failure') }) }]);
@@ -370,14 +400,8 @@ fs.rename = async (from, to) => {
     await expect(lstat(join(agent, 'preset'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await readdir(root)).sort()).toEqual(['manifest.json', 'receiver_config.json', 'skills', 'sync_receiver.mjs']);
     await rename(fault, join(remote.root, 'fault-consumed'));
-    const retry = apply();
-    try {
-      await vi.waitFor(stagedPrefix, { timeout: 3_000 });
-    } finally {
-      release();
-      await retry;
-    }
-    expect(await retry).toEqual([{ status: 'fulfilled', value: undefined }]);
+    // The retry arrives after the barrier opened and still reaches EOF.
+    expect(await apply()).toEqual([{ status: 'fulfilled', value: undefined }]);
     expect(await readFile(configPath)).toEqual(next);
     expect((await lstat(join(agent, 'preset'))).isSymbolicLink()).toBe(true);
   });

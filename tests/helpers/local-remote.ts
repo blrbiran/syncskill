@@ -127,9 +127,11 @@ export function localRuntime(
   return {
     async exec(file, args, execOptions = {}) {
       await options.before?.(file, args);
+      const env = { ...process.env, ...remote.env };
+      delete env.SYNCSKILL_ROOT;
       return new Promise((resolve, reject) => {
         const child = spawn(join(remote.bin, file), args, {
-          env: { ...process.env, ...remote.env, ...options.extraEnv },
+          env: { ...env, ...options.extraEnv },
           stdio: ['pipe', 'pipe', 'pipe']
         });
         let stdout = '';
