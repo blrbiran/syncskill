@@ -202,8 +202,8 @@ describe('transport', () => {
     const publisher = expect.stringMatching(/^'.+'$/);
     expect(runtime.calls.map((call) => [call.file, ...call.args]).slice(1)).toEqual([
       [...ssh, 'env', 'SYNCSKILL_NODE_BIN=node', 'sh', '-s', '--', '"$HOME/.syncskill"'],
-      [...ssh, 'node', '-e', publisher, '--', '"$HOME/.syncskill/sync_receiver.mjs"', String(Buffer.byteLength(receiver))],
-      [...ssh, 'node', '-e', publisher, '--', '"$HOME/.syncskill/receiver_config.json"', String(Buffer.byteLength(config))]
+      [...ssh, 'node', '--input-type=commonjs', '-e', publisher, '--', '"$HOME/.syncskill/sync_receiver.mjs"', String(Buffer.byteLength(receiver))],
+      [...ssh, 'node', '--input-type=commonjs', '-e', publisher, '--', '"$HOME/.syncskill/receiver_config.json"', String(Buffer.byteLength(config))]
     ]);
     expect(runtime.calls[2].stdin).toBe(receiver);
     expect(runtime.calls[3].stdin).toBe(config);

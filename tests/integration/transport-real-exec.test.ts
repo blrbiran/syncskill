@@ -230,6 +230,22 @@ describe('atomic receiver publication over fake SSH (#636)', { timeout: 15_000 }
     };
   }
 
+  it.skipIf(!process.allowedNodeEnvironmentFlags.has('--experimental-default-type'))(
+    'publishes the receiver and config when the remote Node defaults to ESM', async () => {
+      const { remote, remoteHome, live, configPath, server, source } = await remoteFixture();
+      const runtime = localRuntime(remote, {
+        extraEnv: { HOME: remoteHome, NODE_OPTIONS: '--experimental-default-type=module' }
+      });
+      const mode = await runtime.exec('ssh', [server.host, 'node', '-e', "'process.stdout.write(typeof require)'"]);
+      expect(mode.stdout).toBe('undefined');
+
+      const config = { remote_agents: {} };
+      await expect(deployReceiver(server, runtime, config)).resolves.toBe(true);
+      expect(await readFile(live)).toEqual(source);
+      expect(await readFile(configPath, 'utf8')).toBe(`${JSON.stringify(config, null, 2)}\n`);
+    }
+  );
+
   it('keeps an executable live receiver while two concurrent uploads have written only a prefix', async () => {
     const { remote, remoteHome, root, live, server, source, old } = await remoteFixture();
     const nodeName = "Node's bin";

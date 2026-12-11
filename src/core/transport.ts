@@ -756,7 +756,7 @@ const PUBLISH_REMOTE_FILE = `
 
 async function publishRemoteFile(server: ConfiguredServer, runtime: TransportRuntime, path: string, content: string): Promise<void> {
   await runtime.exec('ssh', buildSshArgs(server, [
-    remoteNode(server), '-e', shellQuote(PUBLISH_REMOTE_FILE), '--', quoteRemotePath(path), String(Buffer.byteLength(content))
+    remoteNode(server), '--input-type=commonjs', '-e', shellQuote(PUBLISH_REMOTE_FILE), '--', quoteRemotePath(path), String(Buffer.byteLength(content))
   ]), { stdin: content });
 }
 

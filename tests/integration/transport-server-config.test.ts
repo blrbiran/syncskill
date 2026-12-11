@@ -26,7 +26,10 @@ function createRuntime(remoteHome?: string): TransportRuntime & { calls: Array<{
     async exec(file, args, options = {}) {
       calls.push({ file, args, stdin: typeof options.stdin === 'string' ? options.stdin : undefined });
       // Orca #644: the prepare call is `sh -c` (not a login shell); both are parsed by the remote shell like OpenSSH does.
-      const scriptIndex = args.findIndex((word, index) => ((word === '-lc' || word === '-c') && args[index - 1] === 'sh') || (word === '-e' && args.at(-3) === '--'));
+      const scriptIndex = args.findIndex((word, index) =>
+        ((word === '-lc' || word === '-c') && args[index - 1] === 'sh') ||
+        (word === '--input-type=commonjs' && args[index + 1] === '-e')
+      );
       if (remoteHome && file === 'ssh' && scriptIndex !== -1) {
         const command = args.slice(scriptIndex - 1).join(' ');
         // OpenSSH joins remote argv with spaces before the remote shell parses it.
@@ -143,7 +146,7 @@ printf 'v22.0.0\\n'
     await mkdir(join(remoteHome, 'nvm', 'bin'), { recursive: true });
     await writeFile(join(remoteHome, 'nvm', 'bin', 'node'), `#!/bin/sh
 if [ "$1" = --version ]; then printf 'v22.0.0\\n'; exit 0; fi
-if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
+if [ "$1" = --input-type=commonjs ]; then exec '${process.execPath}' "$@"; fi
 printf '{"discovered_agents":[],"remote_only_skills":["ran-configured-node"]}'
 `, 'utf8');
     await chmod(join(remoteHome, 'nvm', 'bin', 'node'), 0o755);
