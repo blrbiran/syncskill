@@ -1,12 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FAKE_SSH_FILE_PUBLISH_PATTERN, remoteFilePublishTarget } from '../helpers/fake-ssh.js';
+import { createLocalRemote, localRuntime } from '../helpers/local-remote.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
 import { saveConfig, type ConfiguredServer } from '../../src/config/config.js';
 import { pushToServers } from '../../src/core/sync_engine.js';
-import { createTransportRuntime, deployReceiver, listRemoteSkills } from '../../src/core/transport.js';
+import { applyRemoteLinks, createTransportRuntime, deployReceiver, listRemoteSkills, receiverNeedsUpdate, scanRemoteSkills } from '../../src/core/transport.js';
 import { makeConfig } from '../helpers/config.js';
 
 /**
@@ -19,7 +22,7 @@ import { makeConfig } from '../helpers/config.js';
 const FAKE_SSH = `#!/bin/sh
 case "$*" in
   *" remove-staging "*) exit 255 ;;
-  *" sh -s "*|*"cat > "*|*" write-manifest") cat >/dev/null; exit 0 ;;
+  *" sh -s "*|${FAKE_SSH_FILE_PUBLISH_PATTERN}|*" write-manifest") cat >/dev/null; exit 0 ;;
   *" apply-links-only"*|*" finish-push") cat >/dev/null; printf '%s' '{"links_applied":true}'; exit 0 ;;
   *" ls "*) mode="$FAKE_SSH_LS" ;;
   *mkdir*) mode="$FAKE_SSH_MKDIR" ;;
@@ -184,6 +187,199 @@ describe('transport failures in the real execFile error shape (#456)', () => {
       // Ruling (tester #477, session 5d3d0c09): warnings are {code, detail} since #477.
       expect((result.warnings ?? []).map((w) => w.code)).toContain('receiver-backup-missing');
     });
+  });
+});
+
+describe('atomic receiver publication over fake SSH (#636)', { timeout: 15_000 }, () => {
+  const tempDirs = useTempDirs();
+
+  async function remoteFixture() {
+    const remote = await createLocalRemote();
+    tempDirs.push(remote.root);
+    const remoteHome = dirname(remote.remoteRoot);
+    const rootName = `My Skill's "$HOME"`;
+    const root = join(remoteHome, rootName);
+    const live = join(root, 'sync_receiver.mjs');
+    const configPath = join(root, 'receiver_config.json');
+    const server = { ...baseServer, remote_repo: `~/${rootName}` };
+    const source = await readFile(new URL('../../src/receiver/sync_receiver.mjs', import.meta.url));
+    const old = Buffer.concat([source, Buffer.from('\n// previously installed receiver\n')]);
+    await mkdir(join(root, 'skills', 'preset'), { recursive: true });
+    await writeFile(join(root, 'skills', 'preset', 'SKILL.md'), '# preset\n');
+    await writeFile(live, old);
+    await chmod(live, 0o751);
+    return { remote, remoteHome, root, live, configPath, server, source, old };
+  }
+
+  const baseServer = server;
+  const uploadFor = (args: string[], name: string) =>
+    remoteFilePublishTarget(args.join(' ')) === name ||
+    (args.at(-1)?.includes('cat > ') && args.at(-1)?.includes(`/${name}"`));
+
+  it('keeps an executable live receiver while two concurrent uploads have written only a prefix', async () => {
+    const { remote, remoteHome, root, live, server, source, old } = await remoteFixture();
+    const nodeName = "Node's bin";
+    await symlink(process.execPath, join(remoteHome, nodeName));
+    const configured = { ...server, node_bin: `~/${nodeName}` };
+    const prefix = source.subarray(0, 32);
+    const finish: Array<() => void> = [];
+    const runtime = () => localRuntime(remote, {
+      extraEnv: { HOME: remoteHome },
+      sendInput(args, input, stdin) {
+        if (!uploadFor(args, 'sync_receiver.mjs')) {
+          stdin.end(input);
+          return;
+        }
+        const bytes = Buffer.from(input);
+        stdin.write(bytes.subarray(0, prefix.length));
+        finish.push(() => stdin.end(bytes.subarray(prefix.length)));
+      }
+    });
+    const uploads = Promise.allSettled([deployReceiver(server, runtime(), null), deployReceiver(configured, runtime(), null)]);
+    try {
+      const staged = await vi.waitFor(async () => {
+        expect(finish).toHaveLength(2);
+        const entries = (await readdir(root)).filter((entry) => entry !== 'skills');
+        const copies = await Promise.all(entries.map((entry) => readFile(join(root, entry))));
+        const written = entries.filter((_, index) => copies[index].equals(prefix));
+        expect(written.length === 2 || written.includes('sync_receiver.mjs')).toBe(true);
+        return written;
+      }, { timeout: 3_000 });
+      const liveWhileWriting = await readFile(live);
+      const [scan] = await Promise.allSettled([scanRemoteSkills(configured, runtime())]);
+      expect(liveWhileWriting.equals(old), 'the installed receiver changed before EOF').toBe(true);
+      expect(scan).toMatchObject({ status: 'fulfilled', value: { remoteHashes: { preset: expect.any(String) } } });
+      expect(staged).toHaveLength(2);
+      expect(staged).not.toContain('sync_receiver.mjs');
+      for (const name of staged) expect((await lstat(join(root, name))).mode & 0o777).toBe(0o600);
+    } finally {
+      finish.forEach((release) => release());
+      await uploads;
+    }
+    expect(await uploads).toEqual([{ status: 'fulfilled', value: true }, { status: 'fulfilled', value: true }]);
+    expect(await readFile(live)).toEqual(source);
+    expect((await lstat(live)).mode & 0o777).toBe(0o751);
+    expect((await readdir(root)).sort()).toEqual(['skills', 'sync_receiver.mjs']);
+  });
+
+  it.each(['short', 'overlong'])('rejects %s input and retries on the same runtime', async (kind) => {
+    const { remote, remoteHome, root, live, server, source, old } = await remoteFixture();
+    const unrelated = join(root, '.sync_receiver.mjs.unrelated');
+    await writeFile(unrelated, 'someone else owns this');
+    let interrupt = true;
+    const runtime = localRuntime(remote, {
+      extraEnv: { HOME: remoteHome },
+      sendInput(args, input, stdin) {
+        if (interrupt && uploadFor(args, 'sync_receiver.mjs')) {
+          const bytes = Buffer.from(input);
+          stdin.end(kind === 'short' ? bytes.subarray(0, bytes.length - 1) : Buffer.concat([bytes, Buffer.from('!')]));
+        } else {
+          stdin.end(input);
+        }
+      }
+    });
+    await expect(deployReceiver(server, runtime, null)).rejects.toThrow(/upload length/);
+    expect(await readFile(live)).toEqual(old);
+    expect(await readFile(unrelated, 'utf8')).toBe('someone else owns this');
+    expect((await readdir(root)).sort()).toEqual(['.sync_receiver.mjs.unrelated', 'skills', 'sync_receiver.mjs']);
+    interrupt = false;
+    await expect(deployReceiver(server, runtime, null)).resolves.toBe(true);
+    expect(await readFile(live)).toEqual(source);
+    await expect(deployReceiver(server, runtime, null)).resolves.toBe(false);
+  });
+
+  it('does not hash a FIFO or accept a symlink to the exact local receiver', async () => {
+    const { remote, remoteHome, root, server, source } = await remoteFixture();
+    const fifoRoot = join(root, 'fifo');
+    const linkRoot = join(root, 'link');
+    await mkdir(fifoRoot);
+    await mkdir(linkRoot);
+    const fifo = join(fifoRoot, 'sync_receiver.mjs');
+    const link = join(linkRoot, 'sync_receiver.mjs');
+    expect(spawnSync('/usr/bin/mkfifo', [fifo]).status).toBe(0);
+    const exact = join(root, 'exact.mjs');
+    await writeFile(exact, source);
+    await symlink(exact, link);
+    // A hash attempt would be seen and fail promptly instead of blocking on the FIFO.
+    const hashCalls = join(root, 'hash.calls');
+    await writeFile(join(remote.bin, 'md5sum'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(process.env.HASH_CALLS, process.argv[2] + '\\n');\nconsole.log('${createHash('md5').update(source).digest('hex')}  ' + process.argv[2]);\n`, { mode: 0o755 });
+    const runtime = localRuntime(remote, { extraEnv: { HOME: remoteHome, HASH_CALLS: hashCalls } });
+    for (const path of [fifoRoot, linkRoot]) {
+      const nonRegular = { ...server, remote_repo: path };
+      await expect(receiverNeedsUpdate(nonRegular, runtime)).resolves.toBe(true);
+      await expect(deployReceiver(nonRegular, runtime, null)).rejects.toThrow(/non-regular/);
+    }
+    await expect(readFile(hashCalls)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await lstat(fifo)).isFIFO()).toBe(true);
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await readFile(exact)).toEqual(source);
+  });
+
+  it('keeps the old config during staging and on rename failure, then retries before applying links', async () => {
+    const { remote, remoteHome, root, configPath, server } = await remoteFixture();
+    const oldConfig = '{"remote_agents":{},"links":{}}\n';
+    const agent = join(remoteHome, 'agent 雪');
+    const config = { remote_agents: { demo: agent }, links: { preset: ['demo'] } };
+    const next = Buffer.from(`${JSON.stringify(config, null, 2)}\n`);
+    const prefix = next.subarray(0, next.indexOf(Buffer.from('雪')) + 1);
+    const preload = join(remote.root, 'refuse-rename.cjs');
+    const fault = join(remote.root, 'rename-fault');
+    await writeFile(configPath, oldConfig);
+    await writeFile(join(root, 'manifest.json'), JSON.stringify({ version: 1, skills: { preset: { remote_hash: 'present' } } }));
+    await mkdir(agent);
+    await writeFile(fault, 'fail');
+    await writeFile(preload, `const fs = require('node:fs/promises');
+const rename = fs.rename;
+fs.rename = async (from, to) => {
+  if (to === process.env.CONFIG_TARGET && require('node:fs').existsSync(process.env.RENAME_FAULT)) {
+    throw new Error('injected config rename failure');
+  }
+  return rename(from, to);
+};\n`);
+    let release = () => {};
+    const runtime = localRuntime(remote, {
+      extraEnv: { HOME: remoteHome, NODE_OPTIONS: `--require=${preload}`, CONFIG_TARGET: configPath, RENAME_FAULT: fault },
+      sendInput(args, input, stdin) {
+        if (!uploadFor(args, 'receiver_config.json')) {
+          stdin.end(input);
+          return;
+        }
+        const bytes = Buffer.from(input);
+        stdin.write(bytes.subarray(0, prefix.length));
+        release = () => stdin.end(bytes.subarray(prefix.length));
+      }
+    });
+    await deployReceiver(server, runtime, null);
+    expect(await readFile(configPath, 'utf8')).toBe(oldConfig);
+    const apply = () => Promise.allSettled([applyRemoteLinks(server, runtime, config)]);
+    const stagedPrefix = async () => {
+      const entries = (await readdir(root)).filter((entry) => entry !== 'skills');
+      const bytes = await Promise.all(entries.map((entry) => readFile(join(root, entry))));
+      expect(bytes.some((copy) => copy.equals(prefix))).toBe(true);
+    };
+    const failed = apply();
+    try {
+      await vi.waitFor(stagedPrefix, { timeout: 3_000 });
+      expect(await readFile(configPath, 'utf8')).toBe(oldConfig);
+    } finally {
+      release();
+      await failed;
+    }
+    expect(await failed).toEqual([{ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('injected config rename failure') }) }]);
+    expect(await readFile(configPath, 'utf8')).toBe(oldConfig);
+    await expect(lstat(join(agent, 'preset'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readdir(root)).sort()).toEqual(['manifest.json', 'receiver_config.json', 'skills', 'sync_receiver.mjs']);
+    await rename(fault, join(remote.root, 'fault-consumed'));
+    const retry = apply();
+    try {
+      await vi.waitFor(stagedPrefix, { timeout: 3_000 });
+    } finally {
+      release();
+      await retry;
+    }
+    expect(await retry).toEqual([{ status: 'fulfilled', value: undefined }]);
+    expect(await readFile(configPath)).toEqual(next);
+    expect((await lstat(join(agent, 'preset'))).isSymbolicLink()).toBe(true);
   });
 });
 

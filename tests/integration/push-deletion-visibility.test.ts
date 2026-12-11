@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { remoteFilePublishTarget } from '../helpers/fake-ssh.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
 import { saveConfig } from '../../src/config/config.js';
 import { hashSkillDirectory, saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
@@ -210,7 +211,7 @@ describe('push discloses the remote deletions it would make (#449)', () => {
   // Tester #471 (human 2026-11-24 「同意你的建议」): --dry-run ran prepareManifest -> deployReceiver before its branch:
   // mkdir -p on the remote, the bootstrap, the receiver upload and a receiver_config.json overwrite (with the default
   // payload, dropping the backup links). A dry run now only reads: the installed receiver's manifest and the listing.
-  const writes = (calls: string[][]) => calls.filter((a) => a.some((w) => /\bmkdir\b|cat >/.test(w)) || (a.includes('sh') && a.includes('-s')));
+  const writes = (calls: string[][]) => calls.filter((a) => a.some((w) => /\bmkdir\b|cat >/.test(w)) || (a.includes('sh') && a.includes('-s')) || remoteFilePublishTarget(a.join(' ')) !== undefined);
   function recordingRuntime(remoteSkills: string[], receiverPresent = true) {
     const runtime = createRuntime(remoteSkills);
     const calls: string[][] = [];
@@ -232,7 +233,7 @@ describe('push discloses the remote deletions it would make (#449)', () => {
     await cachedRemote(home, ['keepme', 'stale-a']);
     const push = recordingRuntime(['keepme', 'stale-a']);
     const [result] = await pushToServers(home, ['alpha'], { runtime: push.runtime, dryRun: true, now: '2026-05-01T00:00:00.000Z' });
-    // mutation: deploy the receiver in a dry run again -> mkdir/bootstrap/cat > calls, red
+    // mutation: deploy the receiver in a dry run again -> prepare, bootstrap or publication calls, red
     expect(writes(push.calls)).toEqual([]);
     expect(push.calls).toEqual([]);
     expect(result.deleted_skills).toEqual(['stale-a']);

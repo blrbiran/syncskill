@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { remoteFilePublishTarget } from '../helpers/fake-ssh.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
 import { clearCalls, createLocalRemote, errorCode, readCalls, remoteWrites, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
 
@@ -128,9 +129,9 @@ describe('remote onboarding', { timeout: 30_000 }, () => {
       return remote;
     }
 
-    /** Anything that writes to the remote, including a receiver redeploy (bootstrap, `cat >`, mkdir). */
+    /** Anything that writes to the remote, including preparation, bootstrap and publication. */
     function anyRemoteWrite(calls: string[]): string[] {
-      return [...remoteWrites(calls), ...calls.filter((call) => / sh -s /.test(call) || /cat > /.test(call) || /mkdir -p /.test(call))];
+      return [...remoteWrites(calls), ...calls.filter((call) => / sh -s /.test(call) || /cat > /.test(call) || /mkdir -p /.test(call) || remoteFilePublishTarget(call) !== undefined)];
     }
 
     it('remote check on a healthy server is all ok, exit 0, and writes nothing', async () => {
@@ -233,7 +234,7 @@ describe('remote onboarding', { timeout: 30_000 }, () => {
     }
 
     function anyRemoteWrite(calls: string[]): string[] {
-      return [...remoteWrites(calls), ...calls.filter((call) => / sh -s /.test(call) || /cat > /.test(call) || /mkdir -p /.test(call))];
+      return [...remoteWrites(calls), ...calls.filter((call) => / sh -s /.test(call) || /cat > /.test(call) || /mkdir -p /.test(call) || remoteFilePublishTarget(call) !== undefined)];
     }
 
     type StatusRow = { name: string; action: string };

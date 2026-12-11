@@ -2,6 +2,12 @@ import { chmod, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+export function remoteFilePublishTarget(command: string): string | undefined {
+  return / -e '.+' -- ".*\/(sync_receiver\.mjs|receiver_config\.json)" \d+$/.exec(command)?.[1];
+}
+
+export const FAKE_SSH_FILE_PUBLISH_PATTERN = `*" -e '"*" -- "*'/sync_receiver.mjs" '*|*" -e '"*" -- "*'/receiver_config.json" '*`;
+
 /**
  * A fake `ssh` for the real transport runtime (no network, no real ssh). It answers the receiver's `manifest` call
  * with $FAKE_SSH_MANIFEST_JSON and `ls` with the lines of $FAKE_SSH_LISTING; anything else succeeds silently.
@@ -9,6 +15,7 @@ import { join } from 'node:path';
  */
 const SCRIPT = `#!/bin/sh
 case "$*" in
+  ${FAKE_SSH_FILE_PUBLISH_PATTERN}) cat >/dev/null ;;
   *" ls "*) printf '%s\\n' $FAKE_SSH_LISTING ;;
   *" manifest") printf '%s' "$FAKE_SSH_MANIFEST_JSON" ;;
   *" apply-links-only"*|*" finish-push") printf '%s' '{"links_applied":true}' ;;

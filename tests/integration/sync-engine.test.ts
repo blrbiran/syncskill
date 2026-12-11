@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
-import { scanSkillsFromManifest } from '../helpers/fake-ssh.js';
+import { remoteFilePublishTarget, scanSkillsFromManifest } from '../helpers/fake-ssh.js';
 
 import { loadConfig, saveConfig, setSyncDirOverride } from '../../src/config/config.js';
 import { hashSkillDirectory, loadManifestHistory, loadServerManifest, saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
@@ -1007,12 +1007,15 @@ describe('sync engine orchestration', () => {
             if (result.status !== 0) throw new Error(result.stderr);
             return { stdout: result.stdout, stderr: result.stderr };
           }
-          const command = args.at(-1) ?? '';
-          if (command.startsWith("'cat > ") && command.endsWith("/receiver_config.json\"'")) {
-            await writeFile(join(remoteDir, 'receiver_config.json'), options?.stdin ?? '');
-          // Orca #644: the receiver check is the merged `sh -c 'mkdir -p ... md5sum ...'` call (it answers no hash, so the
-          // upload below runs, as the old failing md5sum did); there is no separate md5sum call to allow.
-          } else if (!args.includes('-s') && !command.startsWith("'mkdir -p ") && !command.startsWith("'cat > ")) {
+          const command = args.slice(args.indexOf('alpha.example.invalid') + 1).join(' ');
+          if (remoteFilePublishTarget(command)) {
+            const result = spawnSync('/bin/sh', ['-c', command], {
+              env: { ...process.env, HOME: remoteDir, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` },
+              encoding: 'utf8', input: options?.stdin
+            });
+            if (result.error) throw result.error;
+            if (result.status !== 0) throw new Error(result.stderr);
+          } else if (!args.includes('-s') && !command.startsWith("sh -c 'mkdir -p ")) {
             throw new Error(`Unexpected fake transport call: ${file} ${args.join(' ')}`);
           }
           return { stdout: '', stderr: '' };

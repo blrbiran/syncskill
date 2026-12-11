@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { remoteFilePublishTarget } from '../helpers/fake-ssh.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
 import { clearCalls, createLocalRemote, readCalls, remoteWrites, runCli, type LocalRemote } from '../helpers/local-remote.js';
 
@@ -18,7 +19,7 @@ describe('which commands write to the remote receiver', { timeout: 60_000 }, () 
   /** Receiver installs and config writes, on top of the content writes `remoteWrites` already names. */
   const writesOf = (calls: string[]) => [
     ...remoteWrites(calls),
-    ...calls.filter((call) => /mkdir -p|cat > | sh -s /.test(call))
+    ...calls.filter((call) => /mkdir -p|cat > | sh -s /.test(call) || remoteFilePublishTarget(call) !== undefined)
   ];
 
   async function pushedRemote(): Promise<{ remote: LocalRemote; configPath: string; pushedConfig: string }> {

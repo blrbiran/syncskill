@@ -604,12 +604,17 @@ export function parseReceiverMd5(stdout: string): string | null {
   return plain ? plain[1]! : null;
 }
 
+function receiverMd5Command(server: ConfiguredServer): string {
+  const path = quoteRemotePath(remoteReceiver(server));
+  return `if [ ! -L ${path} ] && [ -f ${path} ]; then md5sum ${path}; fi`;
+}
+
 export async function receiverNeedsUpdate(server: ConfiguredServer, runtime: TransportRuntime, options: { throwOnTransport?: boolean } = {}): Promise<boolean> {
   const receiverContent = await readFile(new URL('../receiver/sync_receiver.mjs', import.meta.url), 'utf8');
   const localHash = createHash('md5').update(receiverContent).digest('hex');
 
   try {
-    const result = await runtime.exec('ssh', buildSshArgs(server, ['md5sum', quoteRemotePath(remoteReceiver(server))]));
+    const result = await runtime.exec('ssh', buildSshArgs(server, ['sh', '-c', shellQuote(receiverMd5Command(server))]));
     return localHash !== parseReceiverMd5(result.stdout);
   } catch (error) {
     // #620: a read-only preview must not report "receiver outdated" for a host it could not reach.
@@ -652,10 +657,10 @@ export async function deployReceiver(
   // bootstrap, otherwise bootstrap only provisions `~/.syncskill` and the receiver write dies
   // with a bare `No such file or directory`.
   const root = remoteRoot(server);
-  const localHash = createHash('md5').update(await readFile(new URL('../receiver/sync_receiver.mjs', import.meta.url), 'utf8')).digest('hex');
-  // Orca #644 (spec M1): the mkdir and the receiver's md5sum are one call. `sh -c`, not `-lc`: the old md5sum ran with
-  // no login profile, and a login shell changes PATH and may print into stdout.
-  const prepare = `mkdir -p ${quoteRemotePath(root)} ${quoteRemotePath(remoteSkillsDir(server))} && { printf 'SYNCSKILL_MD5 '; md5sum ${quoteRemotePath(remoteReceiver(server))} 2>/dev/null || true; }`;
+  const receiver = await readFile(new URL('../receiver/sync_receiver.mjs', import.meta.url), 'utf8');
+  const localHash = createHash('md5').update(receiver).digest('hex');
+  // Keep preparation on one non-login shell call so PATH and the digest's stdout are unaffected by login profiles.
+  const prepare = `mkdir -p ${quoteRemotePath(root)} ${quoteRemotePath(remoteSkillsDir(server))} && { printf 'SYNCSKILL_MD5 '; ${receiverMd5Command(server)} 2>/dev/null || true; }`;
   let prepared: string;
   try {
     prepared = (await runtime.exec('ssh', buildSshArgs(server, ['sh', '-c', shellQuote(prepare)]))).stdout;
@@ -676,7 +681,6 @@ export async function deployReceiver(
 
   if (needsUpdate) {
     const bootstrap = await readFile(new URL('../receiver/bootstrap_remote.sh', import.meta.url), 'utf8');
-    const receiver = await readFile(new URL('../receiver/sync_receiver.mjs', import.meta.url), 'utf8');
 
     // Issue 422: the bootstrap script takes the root as its first argument instead of assuming
     // `$HOME/.syncskill`, so it checks write access on the root that is actually in use.
@@ -699,7 +703,7 @@ export async function deployReceiver(
       }
       throw error;
     }
-    await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteReceiver(server))}`)]), { stdin: receiver });
+    await publishRemoteFile(server, runtime, remoteReceiver(server), receiver);
   }
 
   verified.add(receiverKey(server));
@@ -707,10 +711,57 @@ export async function deployReceiver(
   return needsUpdate;
 }
 
-async function writeReceiverConfig(server: ConfiguredServer, runtime: TransportRuntime, receiverConfig: ReceiverConfigPayload): Promise<void> {
-  await runtime.exec('ssh', buildSshArgs(server, ['sh', '-lc', shellQuote(`cat > ${quoteRemotePath(remoteConfigPath(server))}`)]), {
-    stdin: `${JSON.stringify(receiverConfig, null, 2)}\n`
+// Keep the program on one shell line and pass all deployment-specific values as arguments.
+const PUBLISH_REMOTE_FILE = `
+  const fs = require('node:fs/promises');
+  const { randomUUID } = require('node:crypto');
+  const [target, length] = process.argv.slice(1);
+  const expected = Number(length);
+  if (!Number.isSafeInteger(expected) || expected < 0 || String(expected) !== length) {
+    throw new Error('Invalid upload length');
+  }
+  async function targetMode() {
+    const live = await fs.lstat(target).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (live && !live.isFile()) throw new Error('Refusing to publish to non-regular file: ' + target);
+    return live ? live.mode & 0o777 : 0o600;
+  }
+  async function publish() {
+    await targetMode();
+    const temp = target + '.upload-' + randomUUID();
+    const handle = await fs.open(temp, 'wx', 0o600);
+    try {
+      let remaining = expected;
+      for await (const chunk of process.stdin) {
+        if (chunk.length > remaining) throw new Error('Input exceeds announced upload length');
+        await handle.writeFile(chunk);
+        remaining -= chunk.length;
+      }
+      if (remaining !== 0 || !process.stdin.readableEnded) throw new Error('Input ended before announced upload length');
+      await handle.chmod(await targetMode());
+      await handle.close();
+      await fs.rename(temp, target);
+    } catch (error) {
+      await handle.close().catch(() => {});
+      await fs.unlink(temp).catch(() => {});
+      throw error;
+    }
+  }
+  publish().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
   });
+`.trim().replace(/\n\s*/g, ' ');
+
+async function publishRemoteFile(server: ConfiguredServer, runtime: TransportRuntime, path: string, content: string): Promise<void> {
+  await runtime.exec('ssh', buildSshArgs(server, [
+    remoteNode(server), '-e', shellQuote(PUBLISH_REMOTE_FILE), '--', quoteRemotePath(path), String(Buffer.byteLength(content))
+  ]), { stdin: content });
+}
+
+async function writeReceiverConfig(server: ConfiguredServer, runtime: TransportRuntime, receiverConfig: ReceiverConfigPayload): Promise<void> {
+  await publishRemoteFile(server, runtime, remoteConfigPath(server), `${JSON.stringify(receiverConfig, null, 2)}\n`);
 }
 
 export async function applyRemoteLinks(

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { FAKE_SSH_FILE_PUBLISH_PATTERN, remoteFilePublishTarget } from '../helpers/fake-ssh.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
 
 const DIST = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
@@ -247,7 +248,7 @@ printf '{"applied":false,"pruned":[],"skipped":[]}'
     const log = join(env.home, 'ssh.log');
     await writeFile(join(env.bin, 'ssh'), `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_SSH_LOG"
-case "$*" in *"sh -s"*|*"cat >"*) cat > /dev/null ;; esac
+case "$*" in *"sh -s"*|${FAKE_SSH_FILE_PUBLISH_PATTERN}) cat > /dev/null ;; esac
 exit 0
 `, 'utf8');
 
@@ -256,7 +257,7 @@ exit 0
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(JSON.parse(result.stdout.trim().split('\n').at(-1)!)).toMatchObject({ type: 'result', ok: true, summary: { data: { server: 'lab', receiver: 'upgraded' } } });
     const calls = await readFile(log, 'utf8');
-    expect(calls).toContain('sync_receiver.mjs');
+    expect(calls.split('\n').map(remoteFilePublishTarget).filter(Boolean)).toEqual(['sync_receiver.mjs']);
     expect(calls).not.toContain('receiver_config.json');
     expect(calls).not.toMatch(/\bapply\b|skills\/[a-z]/);
   });

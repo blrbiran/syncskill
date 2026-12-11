@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 import type { TransportRuntime } from '../../src/core/transport.js';
@@ -114,10 +115,14 @@ export function remoteWrites(calls: string[]): string[] {
   );
 }
 
-/** The same scripts as a TransportRuntime, for engine-level tests; `before` runs ahead of each call (test hooks). */
+/** The same scripts as a TransportRuntime, with hooks for observing calls and controlling stdin boundaries. */
 export function localRuntime(
   remote: LocalRemote,
-  options: { extraEnv?: Record<string, string>; before?: (file: string, args: string[]) => Promise<void> | void } = {}
+  options: {
+    extraEnv?: Record<string, string>;
+    before?: (file: string, args: string[]) => Promise<void> | void;
+    sendInput?: (args: string[], input: string, stdin: Writable) => void;
+  } = {}
 ): TransportRuntime {
   return {
     async exec(file, args, execOptions = {}) {
@@ -138,7 +143,14 @@ export function localRuntime(
           if (code === 0) resolve({ stdout, stderr });
           else reject(Object.assign(new Error(`${file} exited with code ${code}: ${stderr}`), { code: code ?? undefined, stderr }));
         });
-        child.stdin.end(execOptions.stdin ?? '');
+        child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EPIPE') reject(error);
+        });
+        if (options.sendInput && execOptions.stdin !== undefined) {
+          options.sendInput(args, execOptions.stdin, child.stdin);
+        } else {
+          child.stdin.end(execOptions.stdin ?? '');
+        }
       });
     }
   };

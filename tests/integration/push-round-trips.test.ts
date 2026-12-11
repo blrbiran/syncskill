@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { remoteFilePublishTarget } from '../helpers/fake-ssh.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
 import { clearCalls, createLocalRemote, localRuntime, readCalls, resultData, runCli, type LocalRemote } from '../helpers/local-remote.js';
 import { createEmptyManifest } from '../../src/core/manifest.js';
@@ -39,7 +40,9 @@ function runtimeWith(prepare: (command: string) => { stdout: string } | Error) {
   };
   return { runtime, calls };
 }
-const uploaded = (calls: Array<{ command: string }>) => calls.some((call) => call.command.includes('cat > ') && call.command.includes('sync_receiver.mjs'));
+const uploaded = (calls: Array<{ command: string; stdin?: string }>) => calls.some((call) =>
+  remoteFilePublishTarget(call.command) === 'sync_receiver.mjs' && Boolean(call.stdin)
+);
 
 describe('M1: one prepare call (Orca #644)', { timeout: 30_000 }, () => {
   it('a current receiver costs exactly one ssh call, and it is a plain `sh -c`, not a login shell', async () => {
@@ -149,7 +152,7 @@ describe('M3: finish-push ends a push in one receiver call (Orca #644)', { timeo
     link: await readlink(join(agentDir, 'welcome'))
   });
 
-  it('leaves the same manifest bytes, receiver_config.json bytes and agent links as write-manifest + cat > + apply-links-only', async () => {
+  it('leaves the same manifest bytes, receiver_config.json bytes and links as the separate transport calls', async () => {
     // mutation: send the manifest as a plain JSON.stringify(manifest) instead of serializeManifest -> local_presence reaches manifest.json, red
     const before = await world();
     await pushManifest(before.srv, before.manifest, before.runtime);
@@ -167,7 +170,7 @@ describe('M3: finish-push ends a push in one receiver call (Orca #644)', { timeo
     expect(actual.manifest.endsWith('\n')).toBe(true);
     const calls = await readCalls(after.remote);
     expect(calls.filter((call) => / finish-push$/.test(call))).toHaveLength(1);
-    expect(calls.some((call) => / write-manifest$/.test(call) || / apply-links-only/.test(call) || /cat > /.test(call))).toBe(false);
+    expect(calls.some((call) => / write-manifest$/.test(call) || / apply-links-only/.test(call) || /cat > /.test(call) || remoteFilePublishTarget(call) !== undefined)).toBe(false);
   });
 
   it('a finish whose link step throws fails with the receiver\'s message and issues nothing after it', async () => {
@@ -203,7 +206,7 @@ describe('round-trip counts on the fake remote (Orca #644, spec §3 and §4.1)',
     if (/ promote-skills /.test(call)) return 'promote-skills';
     if (/ finish-push$/.test(call)) return 'finish-push';
     if (/ sh -s /.test(call)) return 'bootstrap';
-    if (/cat > .*sync_receiver\.mjs/.test(call)) return 'upload-receiver';
+    if (remoteFilePublishTarget(call) === 'sync_receiver.mjs') return 'upload-receiver';
     return call; // anything else names itself, so an extra `ls`, `md5sum` or `write-manifest` shows in the diff
   };
   async function remoteWithSkill(): Promise<LocalRemote> {

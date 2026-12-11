@@ -196,44 +196,17 @@ describe('transport', () => {
       }
     );
 
-    expect(runtime.calls.map((call) => [call.file, ...call.args])).toEqual(
-      expect.arrayContaining([
-        ['ssh', '-p', '2222', '-i', '/Users/demo/.ssh/id_syncskill', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', 'deploy@alpha.example.com', 'env', 'SYNCSKILL_NODE_BIN=node', 'sh', '-s', '--', '"$HOME/.syncskill"'],
-        [
-          'ssh',
-          '-p',
-          '2222',
-          '-i',
-          '/Users/demo/.ssh/id_syncskill',
-          '-o',
-          'BatchMode=yes',
-          '-o',
-          'ConnectTimeout=15',
-          'deploy@alpha.example.com',
-          'sh',
-          '-lc',
-          "'cat > \"$HOME/.syncskill/sync_receiver.mjs\"'"
-        ],
-        [
-          'ssh',
-          '-p',
-          '2222',
-          '-i',
-          '/Users/demo/.ssh/id_syncskill',
-          '-o',
-          'BatchMode=yes',
-          '-o',
-          'ConnectTimeout=15',
-          'deploy@alpha.example.com',
-          'sh',
-          '-lc',
-          "'cat > \"$HOME/.syncskill/receiver_config.json\"'"
-        ]
-      ])
-    );
-    expect(runtime.calls.find((call) => call.file === 'ssh' && call.args.at(-1) === "'cat > \"$HOME/.syncskill/receiver_config.json\"'")).toMatchObject({
-      stdin: expect.stringContaining('"links"')
-    });
+    const ssh = ['ssh', '-p', '2222', '-i', '/Users/demo/.ssh/id_syncskill', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', 'deploy@alpha.example.com'];
+    const config = `${JSON.stringify({ remote_agents: { claude: '~/.claude/skills' }, links: { welcome: ['claude'] } }, null, 2)}\n`;
+    const receiver = await readFile(receiverPath, 'utf8');
+    const publisher = expect.stringMatching(/^'.+'$/);
+    expect(runtime.calls.map((call) => [call.file, ...call.args]).slice(1)).toEqual([
+      [...ssh, 'env', 'SYNCSKILL_NODE_BIN=node', 'sh', '-s', '--', '"$HOME/.syncskill"'],
+      [...ssh, 'node', '-e', publisher, '--', '"$HOME/.syncskill/sync_receiver.mjs"', String(Buffer.byteLength(receiver))],
+      [...ssh, 'node', '-e', publisher, '--', '"$HOME/.syncskill/receiver_config.json"', String(Buffer.byteLength(config))]
+    ]);
+    expect(runtime.calls[2].stdin).toBe(receiver);
+    expect(runtime.calls[3].stdin).toBe(config);
   });
 
   // Ruling: human approved rewriting necessary criteria (Orca session 74135111, 2026-12-03)
@@ -259,8 +232,12 @@ describe('transport', () => {
       }
     );
 
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === "'cat > \"$HOME/.syncskill/receiver_config.json\"'" && call.stdin?.includes('"links"'))).toBe(true);
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.at(-1) === 'apply-links-only')).toBe(true);
+    const [publication, linkApply] = runtime.calls.slice(-2);
+    expect(publication).toMatchObject({
+      file: 'ssh', stdin: expect.stringContaining('"links"')
+    });
+    expect(publication.args.slice(-3)).toEqual(['--', '"$HOME/.syncskill/receiver_config.json"', String(Buffer.byteLength(publication.stdin!))]);
+    expect(linkApply.args.at(-1)).toBe('apply-links-only');
   });
 
   it('refuses a link-only reply that has no acknowledgement, even when ssh succeeds', async () => {
@@ -641,7 +618,9 @@ describe('transport', () => {
         }
       }
     });
-    const receiverCommands = runtime.calls.filter((call) => call.file === 'ssh' && call.args.includes('node')).map((call) => call.args.at(-1));
+    const receiverCommands = runtime.calls
+      .filter(({ file, args }) => file === 'ssh' && args.at(-3) === 'node' && args.at(-2) === '"$HOME/.syncskill/sync_receiver.mjs"')
+      .map(({ args }) => args.at(-1));
     expect(receiverCommands).toEqual(['scan-skills', 'write-manifest']);
   });
 

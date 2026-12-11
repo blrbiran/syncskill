@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
-import { createFakeSshBin } from '../helpers/fake-ssh.js';
+import { createFakeSshBin, remoteFilePublishTarget } from '../helpers/fake-ssh.js';
 import { saveConfig } from '../../src/config/config.js';
 import { saveServerManifest, type ManifestSkillState } from '../../src/core/manifest.js';
 import { createProgram } from '../../src/index.js';
@@ -182,7 +182,7 @@ describe('--plan (#484)', () => {
   }
 
   async function writeCalls(): Promise<string[]> {
-    return (await readFile(sshLog, 'utf8')).split('\n').filter((call) => WRITE_VERBS.some((verb) => call.includes(verb)));
+    return (await readFile(sshLog, 'utf8')).split('\n').filter((call) => WRITE_VERBS.some((verb) => call.includes(verb)) || remoteFilePublishTarget(call) !== undefined);
   }
 
   it.each([['push'], ['pull'], ['sync']])('--plan on %s runs as a dry run: no write verb is ever sent', async (command) => {
