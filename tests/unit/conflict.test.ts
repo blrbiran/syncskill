@@ -289,6 +289,17 @@ describe('applyResolution', () => {
     );
   });
 
+  it('refuses to replace the baseline when there is no local version to keep', () => {
+    const manifest: ServerManifest = {
+      ...createEmptyManifest('dev'),
+      skills: {
+        welcome: { local_hash: null, remote_hash: 'remote', recorded_hash: 'base', direction: 'conflict', status: 'conflict' }
+      }
+    };
+
+    expect(() => applyResolution(manifest, 'welcome', 'local', '2026-05-01T01:00:00.000Z')).toThrow('E_CONFLICT: welcome');
+  });
+
   it('taking local sets recorded_hash to remote_hash and results in push local-changed', () => {
     const manifest: ServerManifest = {
       version: 1,

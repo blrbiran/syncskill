@@ -113,6 +113,10 @@ export function getDiffRows(manifest: ServerManifest): StatusRow[] {
   return getStatusRows(manifest).filter((row) => row.direction !== 'skip' || row.status === 'missing-local');
 }
 
+export function keepLocalRefusal(skill: string, server: string): string {
+  return `${skill} has no usable local content to keep. Restore the local copy or run \`syncskill resolve ${skill} --remote\` then \`syncskill pull ${server}\`.`;
+}
+
 export function applyResolution(
   manifest: ServerManifest,
   skill: string,
@@ -130,6 +134,10 @@ export function applyResolution(
 
   if (resolvedCurrent.direction !== 'conflict') {
     throw new Error(`Skill is not in conflict: ${skill}`);
+  }
+
+  if (take === 'local' && resolvedCurrent.local_hash === null) {
+    throw new Error(`E_CONFLICT: ${keepLocalRefusal(skill, manifest.server)}`);
   }
 
   const nextRecordedHash = take === 'local' ? resolvedCurrent.remote_hash : resolvedCurrent.local_hash;

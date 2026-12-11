@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { getConfiguredServer, getSyncPaths, loadConfig, type ConfiguredServer, type ConflictResolution } from '../config/config.js';
 import type { SyncSkillConfig } from '../config/types.js';
 import { buildSkillsRegistry } from '../source.js';
-import { applyResolution, reconcileManifest } from './conflict.js';
+import { applyResolution, keepLocalRefusal, reconcileManifest } from './conflict.js';
 import {
   applyRemoteSnapshot,
   collectRemoteHistoryEntries,
@@ -37,7 +37,7 @@ import {
 } from './transport.js';
 import { buildReceiverConfigPayload, createEmptyReceiverBackup, loadReceiverBackupIfExists, mergeConfiguredLinksIntoReceiverBackup, saveReceiverBackup } from './server.js';
 import { backupSkillBeforePull } from '../utils/backup.js';
-import { buildLocalState, isSourceBacked, presenceOf, type ResolvedLocalSkills } from './local-skills.js';
+import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, type ResolvedLocalSkills } from './local-skills.js';
 import { planPush } from './push-plan.js';
 
 export interface SyncEngineOptions {
@@ -135,7 +135,9 @@ export interface PushWarning {
     | 'pull-source-backed'
     | 'local-skill-vanished'
     | 'remote-unverifiable'
-    | 'destructive-not-confirmed';
+    | 'destructive-not-confirmed'
+    | 'keep-local-no-local-content'
+    | 'remote-changed-kept';
   detail: string;
 }
 
@@ -306,24 +308,6 @@ function mergeSkillMaps(
   }
 
   return merged.size > 0 ? Object.fromEntries(merged) : undefined;
-}
-
-function resolvePreferredLocalSkills(
-  manifest: ServerManifest,
-  skills: string[],
-  updatedAt: string
-): ServerManifest {
-  let current = reconcileManifest(manifest);
-
-  for (const skill of uniqueSorted(skills)) {
-    if (!current.skills[skill] || current.skills[skill]?.direction !== 'conflict') {
-      continue;
-    }
-
-    current = applyResolution(current, skill, 'local', updatedAt);
-  }
-
-  return current;
 }
 
 function parseCrossServerPolicy(
@@ -581,15 +565,11 @@ async function pushToServer(
       });
     }
     if (updated.remoteUnknown) includeWarnings.push({ code: 'remote-state-unknown', detail: `no syncskill receiver on ${serverName}; a dry run does not install one` });
-    let manifest = applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt);
+    const manifest = await applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt, updated.resolved,
+      options.preferLocalSkillsByServer?.[serverName] ?? [], includeWarnings);
     // Tester #490: a skill this push would carry but the server pins `pull` is named, not silently left out.
     includeWarnings.push(...Object.keys(manifest.skills).filter((skill) => inPushSet(skill) && direction(skill) === 'pull').sort()
       .map((skill) => ({ code: 'direction-pull' as const, detail: skill })));
-
-    const preferredLocalSkills = options.preferLocalSkillsByServer?.[serverName] ?? [];
-    if (preferredLocalSkills.length > 0) {
-      manifest = resolvePreferredLocalSkills(manifest, preferredLocalSkills, updated.updatedAt);
-    }
 
     const conflictedSkills = listSkillsByDirection(manifest, 'conflict').filter(included);
     const pullSkills = listSkillsByDirection(manifest, 'pull').filter(included);
@@ -605,43 +585,34 @@ async function pushToServer(
       }
     }
 
-    // Orca #644 (push round-trips spec §7): the `--no-refresh` "safety net" that force-pushed a skip skill missing from
-    // an `ls` is gone. The plan and the listing are now the same scan, so no skip skill can be missing from it; before,
-    // only a remote change between the scan and the `ls` (a race) could reach it.
-    // Spec 2026-12-02 §5.4: one plan for the dry run and the real run. Content is only what is present here; deletions
-    // are the orphans (a missing-local skill is one), and none at all while a source cannot be read.
-    const keepForPull = (skill: string) => direction(skill) === 'pull';
-    const makePlan = (remoteSkills: string[]) => {
-      const plan = planPush({
-        manifest,
-        sourcesComplete: updated.resolved.sourcesComplete,
-        unreadableSources: updated.resolved.unreadableSources,
-        included,
-        includeState,
-        preserveRemoteSkills,
-        remoteSkills,
-        remoteUnreadable: options.dryRun
-          ? Object.keys(manifest.skills).filter((skill) => manifest.skills[skill]?.remote_presence === 'unverifiable')
-          : updated.remoteUnreadable,
-        keep: keepForPull
-      });
-      includeWarnings.push(...plan.warnings.filter((warning) => !includeWarnings.some((w) => w.code === warning.code && w.detail === warning.detail)));
-      return plan;
-    };
+    const useLiveScan = options.dryRun !== true || updated.remoteState?.source === 'remote';
+    const remoteSkills = useLiveScan ? updated.remoteListing : uniqueSorted([
+      ...Object.entries(updated.previousManifest.skills)
+        .filter(([, state]) => state.remote_hash !== null)
+        .map(([skill]) => skill),
+      ...Object.keys(savedReceiverBackup?.links ?? {})
+    ]);
+    const pushPlan = planPush({
+      manifest,
+      sourcesComplete: updated.resolved.sourcesComplete,
+      unreadableSources: updated.resolved.unreadableSources,
+      included,
+      includeState,
+      preserveRemoteSkills,
+      remoteSkills,
+      remoteUnreadable: useLiveScan
+        ? updated.remoteUnreadable
+        : Object.keys(manifest.skills).filter((skill) => manifest.skills[skill]?.remote_presence === 'unverifiable'),
+      keep: (skill) => direction(skill) === 'pull',
+      preserveObservedEdit: (skill) => {
+        const recordedHash = updated.previousManifest.skills[skill]?.recorded_hash;
+        const observedHash = updated.manifest.skills[skill]?.remote_hash;
+        return useLiveScan && recordedHash != null && observedHash != null && recordedHash !== observedHash;
+      }
+    });
+    includeWarnings.push(...pushPlan.warnings);
 
-    // Dry-run mode: show what would happen without executing
     if (options.dryRun) {
-      // Tester #449: the cleanup below deletes remote skills, and this branch used to return before it ran, so a plan
-      // that would remove half the remote skills printed `(no changes)`. The orphan set is computed here the same way.
-      const cachedRemoteSkills = uniqueSorted([
-        ...Object.entries(updated.previousManifest.skills)
-          .filter(([, state]) => state.remote_hash !== null)
-          .map(([skill]) => skill),
-        ...Object.keys(savedReceiverBackup?.links ?? {})
-      ]);
-      // Tester #477: the plan is the result. The human lines below and the --json summary are both rendered from it, so
-      // they cannot disagree: planned pushes (content), and ONE deletion set.
-      const pushPlan = makePlan(cachedRemoteSkills);
       const plan: PushResult = {
         server: serverName,
         pushed_skills: pushPlan.content,
@@ -660,11 +631,6 @@ async function pushToServer(
       }
       return plan;
     }
-
-    // Cleanup's view of the remote, read before any upload (tester #456 follow-up): a listing that fails aborts the
-    // push with nothing written, as CHANGELOG says, instead of after the skills were already sent.
-    const remoteSkillsForCleanup = updated.remoteListing;
-    const pushPlan = makePlan(remoteSkillsForCleanup);
 
     // #623: a directory that vanished since the plan is skipped by name, and one skill's transport failure is recorded
     // while the rest are still sent; rsync is never pointed at a missing source.
@@ -762,16 +728,15 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const runtime = options.runtime ?? createTransportRuntime();
   const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
   if (updated.remoteUnknown && options.json !== true) console.log(`  warning: remote-state-unknown: no syncskill receiver on ${serverName}; a dry run does not install one`);
-  let manifest = applyConflictPolicy(
+  const pullWarnings: PushWarning[] = [];
+  let manifest = await applyConflictPolicy(
     updated.manifest,
     resolveSingleServerConflictPolicy(config.conflict_resolution, options.onConflict),
-    updated.updatedAt
+    updated.updatedAt,
+    updated.resolved,
+    options.preferLocalSkillsByServer?.[serverName] ?? [],
+    pullWarnings
   );
-
-  const preferredLocalSkills = options.preferLocalSkillsByServer?.[serverName] ?? [];
-  if (preferredLocalSkills.length > 0) {
-    manifest = resolvePreferredLocalSkills(manifest, preferredLocalSkills, updated.updatedAt);
-  }
 
   const conflictedSkills = listSkillsByDirection(manifest, 'conflict');
   if (options.onConflict === 'abort' && conflictedSkills.length > 0) {
@@ -800,10 +765,10 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     const before = updated.manifest.skills[skill];
     if (before) manifest = { ...manifest, skills: { ...manifest.skills, [skill]: before } };
   }
-  const pullWarnings: PushWarning[] = [
+  pullWarnings.push(
     ...sourceBackedSkills.map((skill) => ({ code: 'pull-source-backed' as const, detail: skill })),
     ...unverifiableSkills.map((skill) => ({ code: 'remote-unverifiable' as const, detail: skill }))
-  ];
+  );
   const pulledSkillsForExecution = selectedPullSkills.filter((skill) => !sourceBackedSkills.includes(skill) && !unverifiableSkills.includes(skill));
   const remoteDeletionCandidates = pulledSkillsForExecution.filter((skill) => isRemoteDeletionState(manifest.skills[skill]));
   const pulledContentSkills = pulledSkillsForExecution.filter((skill) => !remoteDeletionCandidates.includes(skill));
@@ -1126,29 +1091,28 @@ async function fetchRemoteState(server: ConfiguredServer, runtime: TransportRunt
   return { remoteHashes: scan.remoteHashes, unreadable: scan.unreadable };
 }
 
-function applyConflictPolicy(
+async function applyConflictPolicy(
   manifest: ServerManifest,
   policy: ConflictResolution,
-  updatedAt: string
-): ServerManifest {
-  if (policy === 'keep-local') {
-    return resolveConflicts(manifest, 'local', updatedAt);
-  }
-
-  if (policy === 'keep-remote') {
-    return resolveConflicts(manifest, 'remote', updatedAt);
-  }
-
-  return reconcileManifest(manifest);
-}
-
-function resolveConflicts(manifest: ServerManifest, take: 'local' | 'remote', updatedAt: string): ServerManifest {
+  updatedAt: string,
+  resolved: ResolvedLocalSkills,
+  preferredLocal: string[],
+  warnings: PushWarning[]
+): Promise<ServerManifest> {
   let current = reconcileManifest(manifest);
-
-  for (const skill of listSkillsByDirection(current, 'conflict')) {
-    current = applyResolution(current, skill, take, updatedAt);
+  const preferred = new Set(preferredLocal);
+  for (const [skill, state] of Object.entries(current.skills)) {
+    if (state.direction !== 'conflict') continue;
+    if (policy === 'keep-remote') {
+      current = applyResolution(current, skill, 'remote', updatedAt);
+    } else if (policy === 'keep-local' || preferred.has(skill)) {
+      if (state.local_hash === null || !(await hasReadableSkillFile(resolved, skill))) {
+        warnings.push({ code: 'keep-local-no-local-content', detail: keepLocalRefusal(skill, manifest.server) });
+        continue;
+      }
+      current = applyResolution(current, skill, 'local', updatedAt);
+    }
   }
-
   return current;
 }
 

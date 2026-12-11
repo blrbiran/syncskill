@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTempDirs } from '../helpers/temp-dir.js';
 
-const { mockCheckbox, mockConfirm } = vi.hoisted(() => ({
+const { mockCheckbox, mockConfirm, mockSelect } = vi.hoisted(() => ({
   mockCheckbox: vi.fn(),
   mockConfirm: vi.fn(),
+  mockSelect: vi.fn(),
 }));
 
 vi.mock('@inquirer/prompts', async () => {
@@ -15,12 +16,13 @@ vi.mock('@inquirer/prompts', async () => {
     ...actual,
     checkbox: mockCheckbox,
     confirm: mockConfirm,
+    select: mockSelect,
   };
 });
 
 import { createDefaultConfig, loadConfig, saveConfig } from '../../src/config/config.js';
 import { getSyncPaths } from '../../src/config/config.js';
-import { loadServerManifest, saveServerManifest } from '../../src/core/manifest.js';
+import { hashSkillDirectory, loadServerManifest, saveServerManifest } from '../../src/core/manifest.js';
 import { loadReceiverBackupIfExists } from '../../src/core/server.js';
 import * as refreshModule from '../../src/refresh.js';
 import * as transportModule from '../../src/core/transport.js';
@@ -36,6 +38,7 @@ describe('reconciliation CLI', () => {
   beforeEach(() => {
     mockCheckbox.mockReset();
     mockConfirm.mockReset();
+    mockSelect.mockReset();
   });
 
   afterEach(async () => {
@@ -598,6 +601,7 @@ describe('reconciliation CLI', () => {
   it('resolve <skill> --local/--remote resolves only tracked conflicts across servers', async () => {
     const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
     await saveConfig(createDefaultConfig(), homeDir);
+    const localHash = await hashSkillDirectory(await writeLocalSkill(homeDir, 'welcome', '# local welcome\n'));
 
     await saveServerManifest(homeDir, {
       version: 1,
@@ -625,16 +629,16 @@ describe('reconciliation CLI', () => {
       from: 'node'
     });
 
-    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tskip\tmissing-local']]);
+    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tpush\tlocal-changed']]);
 
     await expect(loadServerManifest(homeDir, 'alpha')).resolves.toMatchObject({
       skills: {
         welcome: {
-          local_hash: null,
+          local_hash: localHash,
           remote_hash: 'remote-alpha',
           recorded_hash: 'remote-alpha',
-          direction: 'skip',
-          status: 'missing-local'
+          direction: 'push',
+          status: 'local-changed'
         }
       }
     });
@@ -642,11 +646,11 @@ describe('reconciliation CLI', () => {
     await expect(loadServerManifest(homeDir, 'beta')).resolves.toMatchObject({
       skills: {
         welcome: {
-          local_hash: null,
+          local_hash: localHash,
           remote_hash: 'same',
           recorded_hash: 'same',
-          direction: 'skip',
-          status: 'missing-local'
+          direction: 'push',
+          status: 'local-changed'
         },
         deploy: {
           local_hash: null,
@@ -717,6 +721,7 @@ describe('reconciliation CLI', () => {
   it('resolve <skill> --local resolves conflict with local version', async () => {
     const homeDir = await makeHome(tempDirs, 'syncskill-resolve-local-');
     await saveConfig(createDefaultConfig(), homeDir);
+    const localHash = await hashSkillDirectory(await writeLocalSkill(homeDir, 'welcome', '# local welcome\n'));
 
     await saveServerManifest(homeDir, {
       version: 1,
@@ -733,16 +738,16 @@ describe('reconciliation CLI', () => {
       from: 'node'
     });
 
-    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tskip\tmissing-local']]);
+    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tpush\tlocal-changed']]);
 
     await expect(loadServerManifest(homeDir, 'alpha')).resolves.toMatchObject({
       skills: {
         welcome: {
-          local_hash: null,
+          local_hash: localHash,
           remote_hash: 'remote-alpha',
           recorded_hash: 'remote-alpha',
-          direction: 'skip',
-          status: 'missing-local'
+          direction: 'push',
+          status: 'local-changed'
         }
       }
     });
@@ -859,6 +864,7 @@ describe('reconciliation CLI', () => {
   it('resolve <skill> --local --diff shows diff then resolves with local', async () => {
     const homeDir = await makeHome(tempDirs, 'syncskill-resolve-diff-local-');
     await saveConfig(createDefaultConfig(), homeDir);
+    await writeLocalSkill(homeDir, 'welcome', '# local welcome\n');
 
     await saveServerManifest(homeDir, {
       version: 1,
@@ -889,6 +895,31 @@ describe('reconciliation CLI', () => {
         }
       }
     });
+  });
+
+  it('resolve rechecks the local file after showing the diff and prompting', async () => {
+    const homeDir = await makeHome(tempDirs, 'syncskill-resolve-diff-prompt-');
+    await saveConfig(createDefaultConfig(), homeDir);
+    const skillDir = await writeLocalSkill(homeDir, 'welcome', '# local welcome\n');
+    await saveServerManifest(homeDir, {
+      version: 1,
+      server: 'alpha',
+      updated_at: '2026-05-01T00:00:00.000Z',
+      skills: { welcome: skillState('local-abc', 'remote-def', 'base-xyz', 'conflict', 'conflict') }
+    });
+    const path = join(getSyncPaths(homeDir).manifestsDir, 'alpha.json');
+    const before = await readFile(path, 'utf8');
+    mockSelect.mockResolvedValueOnce('diff').mockImplementationOnce(async () => {
+      await rm(join(skillDir, 'SKILL.md'));
+      return 'local';
+    });
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const exit = vi.fn((code: number) => { throw new Error(`CLI exit ${code}`); });
+
+    await expect(createProgram(homeDir, exit).parseAsync(['--no-refresh', 'resolve', 'welcome'], { from: 'user' }))
+      .rejects.toThrow(`CLI exit ${ExitCode.CONFLICT_UNRESOLVED}`);
+    expect(consoleLog.mock.calls).toEqual([['welcome\talpha\tlocal:local-abc\tremote:remote-def\tbase:base-xyz']]);
+    await expect(readFile(path, 'utf8')).resolves.toBe(before);
   });
 
   it('resolve <skill> --remote --diff shows diff then resolves with remote', async () => {

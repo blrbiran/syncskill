@@ -16,6 +16,8 @@ export interface PlanPushInput {
   remoteUnreadable: string[];
   /** Skills that are never a push orphan (pinned to pull). */
   keep: (skill: string) => boolean;
+  /** A live remote hash differs from this server's baseline from before conflict policy. */
+  preserveObservedEdit: (skill: string) => boolean;
 }
 
 export interface PushPlan {
@@ -70,7 +72,11 @@ export function planPush(input: PlanPushInput): PushPlan {
       input.includeState,
       warnings,
       (skill) => input.keep(skill) || presence(skill) === 'ignored'
-    );
+    ).filter((skill) => {
+      if (!input.preserveObservedEdit(skill)) return true;
+      warnings.push({ code: 'remote-changed-kept', detail: skill });
+      return false;
+    });
   }
 
   return { content, deletions: [...new Set(deletions)].sort(), skipped: skipped.sort(), warnings };

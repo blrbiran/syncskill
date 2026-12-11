@@ -1,3 +1,4 @@
+import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 
 import { getSyncPaths, loadConfig, type SyncSkillConfig } from '../config/config.js';
@@ -41,6 +42,20 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
   for (const name of skills.keys()) ignored.delete(name);
 
   return { skills, ignored, sourcesComplete: unreadableSources.length === 0, unreadableSources };
+}
+
+export async function hasReadableSkillFile(resolved: ResolvedLocalSkills, skill: string): Promise<boolean> {
+  const source = resolved.skills.get(skill);
+  if (!source) return false;
+
+  const path = join(source.path, 'SKILL.md');
+  try {
+    if (!(await stat(path)).isFile()) return false;
+    await readFile(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function presenceOf(resolved: ResolvedLocalSkills, skill: string): LocalPresence {

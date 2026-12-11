@@ -28,6 +28,7 @@ function input(overrides: Partial<PlanPushInput>): PlanPushInput {
     remoteSkills: ['keep', 'gone', 'orph'],
     remoteUnreadable: [],
     keep: () => false,
+    preserveObservedEdit: () => false,
     ...overrides
   };
 }

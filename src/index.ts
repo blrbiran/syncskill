@@ -97,7 +97,7 @@ async function prepareSyncTargetServers(
   return selectTargetServers(Object.keys(config.servers), server, options, action);
 }
 
-import { applyResolution, reconcileManifest } from './core/conflict.js';
+import { applyResolution, keepLocalRefusal, reconcileManifest } from './core/conflict.js';
 import { computeDefaultLinkTargets, ensureSharedSkillsDirectory, listSelectableAgentNames } from './core/private-agents.js';
 import {
   autoDiagnoseConfig,
@@ -131,7 +131,7 @@ import {
 import { initializeRepo } from './repo.js';
 import { getPullBackupDir, getRestorePreBackupDir, restoreSkillFromPullBackup } from './utils/backup.js';
 import { pathExists } from './utils/utils.js';
-import { resolveLocalSkills } from './core/local-skills.js';
+import { hasReadableSkillFile, resolveLocalSkills } from './core/local-skills.js';
 import { checkServer, createTransportRuntime, deployReceiver, pruneRemoteStaging, recoverRemoteBackups, takeOverRemoteSkill, type RemoteBackupRecoverResult, type RemoteStagingPruneResult } from './core/transport.js';
 import {
   autoRefreshManifests,
@@ -3532,10 +3532,6 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           side = 'remote';
         }
 
-        // If only --diff, just show diff and exit
-        const diffOnly = options.diff && !side;
-
-        // Track if user chose to see diff first in interactive mode
         let showDiffThenAsk = false;
 
         // If no options at all, enter interactive mode
@@ -3566,48 +3562,33 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
         if (servers.length === 0) {
           console.error('No tracked servers found. Run "syncskill refresh" first to track server manifests.');
-          getGlobalOutput().exit(1);
+          return getGlobalOutput().exit(1);
         }
 
-        const updatedAt = new Date().toISOString();
-        let resolved = false;
-
-        for (const server of servers) {
-          const manifest = await loadServerManifest(resolvedHomeDir, server);
-          const reconciled = reconcileManifest(manifest);
-          const current = reconciled.skills[skill];
-
-          if (!current || current.direction !== 'conflict') {
-            continue;
+        const loadConflicts = async () => {
+          const conflicts = [];
+          for (const server of servers) {
+            const manifest = reconcileManifest(await loadServerManifest(resolvedHomeDir, server));
+            const current = manifest.skills[skill];
+            if (current?.direction === 'conflict') conflicts.push({ server, manifest, current });
           }
+          return conflicts;
+        };
+        let conflicts = await loadConflicts();
+        if (conflicts.length === 0) {
+          throw new Error(`No tracked conflict found for skill: ${skill}`);
+        }
 
-          // Handle --diff option (show diff)
-          if (options.diff) {
+        if (options.diff) {
+          for (const { server, current } of conflicts) {
             const localHash = current.local_hash ?? '-';
             const remoteHash = current.remote_hash ?? '-';
             const recordedHash = current.recorded_hash ?? '-';
             console.log(`${skill}\t${server}\tlocal:${localHash}\tremote:${remoteHash}\tbase:${recordedHash}`);
-            resolved = true;
-
-            // If diff only (no side specified and not interactive flow), continue to next server
-            if (diffOnly && !showDiffThenAsk) {
-              continue;
-            }
-          }
-
-          // If we have a side, apply resolution
-          if (side) {
-            const updatedManifest = applyResolution(reconciled, skill, side, updatedAt);
-            await saveServerManifest(resolvedHomeDir, updatedManifest);
-
-            const updatedSkill = updatedManifest.skills[skill];
-            console.log(`${skill}\t${server}\t${updatedSkill.direction}\t${updatedSkill.status}`);
-            resolved = true;
           }
         }
 
-        // If user chose "Show diff first" in interactive mode, ask again after showing diff
-        if (showDiffThenAsk && resolved && !side) {
+        if (showDiffThenAsk) {
           if (isNoInteractive(program)) {
             return failForNoInteractive();
           }
@@ -3620,27 +3601,25 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
             ]
           });
           side = answer as 'local' | 'remote';
+          conflicts = await loadConflicts();
+        }
+        if (!side || conflicts.length === 0) return;
 
-          // Apply resolution to all conflicting servers
-          for (const server of servers) {
-            const manifest = await loadServerManifest(resolvedHomeDir, server);
-            const reconciled = reconcileManifest(manifest);
-            const current = reconciled.skills[skill];
-
-            if (!current || current.direction !== 'conflict') {
-              continue;
-            }
-
-            const updatedManifest = applyResolution(reconciled, skill, side, updatedAt);
-            await saveServerManifest(resolvedHomeDir, updatedManifest);
-
-            const updatedSkill = updatedManifest.skills[skill];
-            console.log(`${skill}\t${server}\t${updatedSkill.direction}\t${updatedSkill.status}`);
+        if (side === 'local') {
+          const readable = await resolveLocalSkills(resolvedHomeDir, false)
+            .then((resolved) => hasReadableSkillFile(resolved, skill), () => false);
+          if (!readable) {
+            return failWithOutputError('E_CONFLICT', keepLocalRefusal(skill, conflicts[0]!.server));
           }
         }
 
-        if (!resolved) {
-          throw new Error(`No tracked conflict found for skill: ${skill}`);
+        const chosenSide = side;
+        const updatedAt = new Date().toISOString();
+        const resolutions = conflicts.map(({ manifest }) => applyResolution(manifest, skill, chosenSide, updatedAt));
+        for (const manifest of resolutions) {
+          await saveServerManifest(resolvedHomeDir, manifest);
+          const updatedSkill = manifest.skills[skill];
+          console.log(`${skill}\t${manifest.server}\t${updatedSkill.direction}\t${updatedSkill.status}`);
         }
       }
     );
