@@ -21,12 +21,12 @@ describe('the built package carries the remote receiver', () => {
 
   // #426 follow-up: `shx cp -r src/receiver dist/receiver` nests (dist/receiver/receiver/) when dist/receiver already
   // exists, so every rebuild after the first left the deployed receiver stale. The build must clear the target first.
-  it('npm run build clears dist/receiver before copying, so a rebuild is not a nested copy', () => {
+  // Ruling (#687, 2026-12-12): clean the entire generated output to also remove obsolete compiler files.
+  it('npm run build clears dist before copying the receiver so a rebuild is not a nested copy', () => {
     const build = pkg.scripts.build;
-    const rmAt = build.indexOf('rm -rf dist/receiver');
+    const rmAt = build.indexOf('rm -rf dist &&');
     const cpAt = build.indexOf('cp -r src/receiver dist/receiver');
     expect(rmAt).toBeGreaterThanOrEqual(0);
-    // mutation: drop `rm -rf dist/receiver` -> red
     expect(cpAt).toBeGreaterThan(rmAt);
   });
 

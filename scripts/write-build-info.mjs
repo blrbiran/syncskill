@@ -25,10 +25,12 @@ function treeDigest() {
   if (!existsSync(dist)) return { treeSha256: null, files: 0 };
   const rows = [];
   for (const item of readdirSync(dist, { withFileTypes: true, recursive: true })) {
-    if (!item.isFile() || item.name === "build-info.json") continue;
+    if (!item.isFile()) continue;
     const file = join(item.parentPath, item.name);
+    const path = relative(dist, file);
+    if (path === "build-info.json") continue;
     const bytes = readFileSync(file);
-    rows.push(`${relative(dist, file)}\0${bytes.length}\0${createHash("sha256").update(bytes).digest("hex")}`);
+    rows.push(`${path}\0${bytes.length}\0${createHash("sha256").update(bytes).digest("hex")}`);
   }
   rows.sort();
   if (rows.length === 0) return { treeSha256: null, files: 0 };

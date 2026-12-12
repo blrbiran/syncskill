@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
  * setup rebuilds dist/ whenever its stamp does not match the build's inputs, so every `vitest run` (npm test or npx)
  * tests the current sources. The comparison is by content, not mtime (a checkout resets mtimes).
  */
-export const BUILD_STAMP = '.build-inputs.json';
+export const BUILD_STAMP = '.cache/syncskill-build/.build-inputs.json';
 const INPUT_DIRS = ['src', 'skills'];
-const INPUT_FILES = ['package.json', 'tsconfig.json', 'tsconfig.build.json'];
+const INPUT_FILES = ['package.json', 'tsconfig.json', 'tsconfig.build.json', 'scripts/write-build-info.mjs'];
 
 function filesUnder(root: string, dir: string): string[] {
   const base = join(root, dir);
@@ -30,18 +30,25 @@ export function buildInputsDigest(root: string): string {
   return `sha256:${hash.digest('hex')}`;
 }
 
+function buildIdentityDigest(root: string): string {
+  return createHash('sha256').update(readFileSync(join(root, 'dist', 'build-info.json'))).digest('hex');
+}
+
 export function distIsCurrent(root: string): boolean {
   if (!existsSync(join(root, 'dist', 'index.js'))) return false;
   try {
-    const stamp = JSON.parse(readFileSync(join(root, 'dist', BUILD_STAMP), 'utf8')) as { digest?: unknown };
-    return stamp.digest === buildInputsDigest(root);
+    const stamp = JSON.parse(readFileSync(join(root, BUILD_STAMP), 'utf8')) as { digest?: unknown; identity?: unknown };
+    return stamp.digest === buildInputsDigest(root) && stamp.identity === buildIdentityDigest(root);
   } catch {
     return false;
   }
 }
 
 export function writeBuildStamp(root: string): void {
-  writeFileSync(join(root, 'dist', BUILD_STAMP), `${JSON.stringify({ digest: buildInputsDigest(root) })}\n`);
+  const stamp = join(root, BUILD_STAMP);
+  const record = { digest: buildInputsDigest(root), identity: buildIdentityDigest(root) };
+  mkdirSync(dirname(stamp), { recursive: true });
+  writeFileSync(stamp, `${JSON.stringify(record)}\n`);
 }
 
 export default function setup(): void {

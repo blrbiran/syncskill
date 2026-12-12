@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -33,9 +33,10 @@ describe('the test run builds dist/ from the current sources (#614)', () => {
     expect(distIsCurrent(root)).toBe(false);
     mkdirSync(join(root, 'dist'));
     writeFileSync(join(root, 'dist', 'index.js'), 'built');
+    writeFileSync(join(root, 'dist', 'build-info.json'), 'identity');
     expect(distIsCurrent(root)).toBe(false);
     writeBuildStamp(root);
-    expect(readFileSync(join(root, 'dist', BUILD_STAMP), 'utf8')).toContain(buildInputsDigest(root));
+    expect(readFileSync(join(root, BUILD_STAMP), 'utf8')).toContain(buildInputsDigest(root));
     expect(distIsCurrent(root)).toBe(true);
     // The tester's false green: a guard edited in src/ with dist/ untouched.
     writeFileSync(join(root, 'src', 'config', 'config.ts'), 'export const guard = false;\n');
@@ -43,9 +44,38 @@ describe('the test run builds dist/ from the current sources (#614)', () => {
     expect(distIsCurrent(root)).toBe(false);
   });
 
+  it('updates its stamp without adding a file to the artifact', () => {
+    const root = checkout();
+    mkdirSync(join(root, 'dist'));
+    writeFileSync(join(root, 'dist', 'index.js'), 'built');
+    writeFileSync(join(root, 'dist', 'build-info.json'), 'identity');
+    writeBuildStamp(root);
+    writeBuildStamp(root);
+    expect(readdirSync(join(root, 'dist')).sort()).toEqual(['build-info.json', 'index.js']);
+    expect(readFileSync(join(root, 'dist', 'build-info.json'), 'utf8')).toBe('identity');
+    expect(distIsCurrent(root)).toBe(true);
+    mkdirSync(join(root, 'scripts'));
+    writeFileSync(join(root, 'scripts', 'write-build-info.mjs'), 'new writer');
+    expect(distIsCurrent(root)).toBe(false);
+  });
+
+  it('a separate build invalidates the stamp even after the original inputs are restored', () => {
+    const root = checkout();
+    const dist = join(root, 'dist');
+    mkdirSync(dist);
+    writeFileSync(join(dist, 'index.js'), 'built A');
+    writeFileSync(join(dist, 'build-info.json'), 'identity A');
+    writeBuildStamp(root);
+    expect(distIsCurrent(root)).toBe(true);
+    writeFileSync(join(dist, 'index.js'), 'built B');
+    writeFileSync(join(dist, 'build-info.json'), 'identity B');
+    expect(distIsCurrent(root)).toBe(false);
+  });
+
   it('a missing dist/index.js is not current even with a matching stamp', () => {
     const root = checkout();
     mkdirSync(join(root, 'dist'));
+    writeFileSync(join(root, 'dist', 'build-info.json'), 'identity');
     writeBuildStamp(root);
     expect(distIsCurrent(root)).toBe(false);
   });
