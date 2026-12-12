@@ -11,13 +11,17 @@ v2 adds JSONL output, non-interactive execution, and plan/apply workflows for ag
 - **Declarative linking**: Manage skill links with `link set`, `link add`, `link remove`, `link clear`, and `link build`
 - **Agent automation**: Stream JSONL events, disable prompts, or split install planning from execution with `--json`, `--no-interactive`, `--plan`, `--apply`, and `--resolutions`
 - **Remote sync**: Push and pull skills to/from remote servers via SSH/rsync, with optional `--timeout` control
-- **Conflict resolution**: Three-way merge with manual or automatic resolution
-- **Cross-platform**: Works on macOS, Linux, and Windows
+- **Conflict resolution**: Detect edits on both sides against the last synced version and choose which copy to keep
 
 ## Install from source
 
+Use a supported Node.js LTS release, such as Node.js 22.13+ or 24, for the local CLI. Git sources need Git, and
+remote sync uses OpenSSH and rsync with Node.js 18 or newer on the remote host.
+
 ```bash
-npm install
+git clone https://github.com/blrbiran/syncskill.git
+cd syncskill
+npm ci
 npm run build
 npm link
 syncskill --help
@@ -41,22 +45,15 @@ syncskill
 # Install the syncskill skill (for AI agents)
 syncskill install self
 
-# Preview built-in or external install plans first
-syncskill --plan install self
-syncskill --plan install https://github.com/org/skills-repo
-
-# Show install help when no target is provided
-syncskill install
-# Apply a saved install plan (provide resolutions when required)
-syncskill --apply /tmp/install.plan.json --resolutions /tmp/install.resolutions.json install https://github.com/org/skills-repo
-
-# Link skills to agent directories
-syncskill link                    # Open matrix editor
-syncskill link add my-skill claude
+# Install from a Git source. Replace the URL with your skill repository.
+syncskill install https://github.com/org/skills-repo
+syncskill link list
+# Replace my-skill with a name from the installed source.
 syncskill link set my-skill claude cursor
-syncskill link build              # Reconcile configured links and clean stale symlinks
-syncskill unlink my-skill         # Alias for `syncskill link clear my-skill`
+syncskill link build
 ```
+
+For an install that needs approval before it writes, see the [plan and apply examples](docs/usage-guide.md#ai-agent-integration).
 
 The shared local target `agents` maps to `~/.agents/skills/`.
 Default local linking may use `agents` plus detected `private_agents`, so output can look like `Linked to: agents, claude`.
@@ -174,7 +171,10 @@ What push and pull treat as "the local skill" and "the remote skill":
 - **Remote**: `push`, `pull` and `sync` hash `<remote_repo>/skills/<name>` on the remote disk in the same command (one `scan-skills` call); the remote `manifest.json` is only the baseline. A direct edit on the server is pulled, and an edit on both sides is a conflict. An entry there that is not a real directory is `remote_presence: unverifiable`: kept, never pulled, deleted or replaced. If the scan finds no skills while a manifest lists some, the command stops with `E_REMOTE_SCAN_EMPTY` (exit 8).
 - **`--dry-run` and `status`** send no SSH; their remote state is the cache, said in `--json` `data.remote_state: {"source": "cache", "as_of": …}`, in one line of the plan, and (for text `status`) one `<server>: remote state from cache (as of …)` line per server on stderr.
 - **`--remote` on `status` and on `push`/`pull`/`sync --dry-run`** reads each server's disk once, read-only (one `md5sum` of the receiver and one `scan-skills`; no receiver deploy, no write), so the preview sees a direct edit on the server the way the real run will (`remote_state.source: "remote"`). If the read fails, or the server's receiver is missing or older than this CLI, the preview falls back to the cache and says why (`remote_state.fallback: {code, reason}`), and the command exits with that code's exit code (5 for ssh, 8 for the receiver) after printing the cached plan. A legacy or empty remote stops the preview with the same error the real run would give. `--remote` without `--dry-run` on push/pull/sync is a usage error (a real run already reads the disk), and so is `status --remote --no-refresh`.
-- **Pull never writes into a source directory**: writes, deletions and keep-remote resolutions for a source-backed skill are skipped with `pull-source-backed` (counted as skipped, so a single-server pull exits 6).
+- **Pull** writes to verified managed directories under `~/.syncskill/skills/`. A skill read from a cached Git checkout
+  can be pulled into a managed copy while the checkout stays intact. A skill linked directly to a local source stays
+  where it is, and pull skips it with `pull-source-backed`. If a remote deletion would expose a Git checkout copy,
+  pull keeps the managed copy and reports `pull-git-checkout-kept`.
 - **Push is per skill**: a directory that vanished after planning is skipped (`local-skill-vanished`); one skill's transfer failure is named in `data.failed` and the rest are still sent; the command then exits 5.
 
 #### SSH connection sharing
@@ -245,11 +245,9 @@ npm run build
 npm test
 ```
 
-`npm test` first typechecks `src/` and `tests/` (`npm run typecheck`, `tsconfig.json`); a type error fails the run.
-The integration tests run the compiled CLI (`dist/index.js`). Every `vitest run` (`npm test` or `npx vitest run …`)
-first rebuilds `dist/` when it was not built from the current `src/`, `skills/` and build config
-(`tests/setup/build-dist.ts`, stamp `dist/.build-inputs.json`), so a test never checks a stale build; a failing build
-stops the run with its output.
+`npm test` typechecks the project and runs the unit and integration suites. `npm run test:e2e` runs the local
+end-to-end suite, and `npm run test:e2e:network` runs the network cases.
+The integration tests run the compiled CLI. The Vitest setup rebuilds `dist/` when its build inputs have changed.
 
 ## Docs
 
