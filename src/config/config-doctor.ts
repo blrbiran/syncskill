@@ -43,7 +43,7 @@ async function discoverExistingSkills(
   homeDir: string,
   skillsDir: string,
   sources: Record<string, unknown>
-): Promise<{ names: Set<string>; unreadable: string[] }> {
+) {
   const skills = new Set<string>(await collectManagedLocalSkillNames(skillsDir));
   const discovered = await discoverActiveSourceSkillNamesWithFailures(homeDir, sources);
 
@@ -51,7 +51,7 @@ async function discoverExistingSkills(
     skills.add(skillName);
   }
 
-  return { names: skills, unreadable: discovered.unreadable };
+  return { ...discovered, names: skills };
 }
 
 async function registryExists(homeDir: string): Promise<boolean> {
@@ -146,6 +146,7 @@ export const DiagnosticCode = {
   SKILL_NOT_FOUND: 'SKILL_NOT_FOUND',
   AGENT_NOT_CONFIGURED: 'AGENT_NOT_CONFIGURED',
   SOURCE_PATH_INVALID: 'SOURCE_PATH_INVALID',
+  SOURCE_GIT_PATH_ABSOLUTE: 'SOURCE_GIT_PATH_ABSOLUTE',
   SOURCE_UNREADABLE: 'SOURCE_UNREADABLE',
   REGISTRY_CORRUPT: 'REGISTRY_CORRUPT',
   SKILL_NAME_INVALID: 'SKILL_NAME_INVALID',
@@ -431,6 +432,11 @@ function shellQuote(value: string): string {
   return /^[\w./~@%+=:,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+function escapeDiagnosticValue(value: string): string {
+  return JSON.stringify(value).slice(1, -1)
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 async function checkIncludeVisible(config: SyncSkillConfig, homeDir: string): Promise<DiagnosticItem[]> {
   const servers = Object.entries(config.servers ?? {}).flatMap(([name, server]) => {
     const include = (server as { skills?: { include?: unknown } }).skills?.include;
@@ -442,7 +448,7 @@ async function checkIncludeVisible(config: SyncSkillConfig, homeDir: string): Pr
     const hidden = [...new Set(include)].filter((skill) => !resolved.skills.has(skill)).sort();
     if (hidden.length === 0) return [];
     const shown = hidden.slice(0, 20).join(', ') + (hidden.length > 20 ? ` (+${hidden.length - 20} more)` : '');
-    const incomplete = resolved.sourcesComplete ? '' : ` (source(s) ${resolved.unreadableSources.join(', ')} could not be read, so this list may be incomplete)`;
+    const incomplete = resolved.sourcesComplete ? '' : ` (source(s) ${resolved.unreadableSources.map(escapeDiagnosticValue).join(', ')} could not be read, so this list may be incomplete)`;
     return [{
       code: DiagnosticCode.INCLUDE_NOT_VISIBLE,
       severity: 'warning' as const,
@@ -488,6 +494,17 @@ export async function diagnoseConfig(
   warnings.push(...await checkIncludeVisible(config, homeDir));
 
   for (const name of discovered.unreadable) {
+    const issue = discovered.issues.get(name);
+    if (issue?.kind === 'absolute-git-path') {
+      warnings.push({
+        code: DiagnosticCode.SOURCE_GIT_PATH_ABSOLUTE,
+        severity: 'warning',
+        message: `Git source path "${escapeDiagnosticValue(issue.configuredPath)}" is absolute. The expected checkout root is "${escapeDiagnosticValue(issue.expectedCheckout)}".`,
+        path: `sources.${escapeDiagnosticValue(name)}.path`,
+        suggestion: 'Use "." for the whole checkout, or specify a subdirectory relative to the checkout.'
+      });
+      continue;
+    }
     warnings.push({
       code: DiagnosticCode.SOURCE_UNREADABLE,
       severity: 'warning',
@@ -514,7 +531,7 @@ export function repairConfig(
   const result = structuredClone(config);
   const allItems = [...report.errors, ...report.warnings];
   // Tester #486: while any source is unreadable, "skill not found" is not a fact -- the skill may live in the source
-  // that could not be read. The link survives; the SOURCE_UNREADABLE warning tells the person what to fix first.
+  // that could not be read. Keep the link until the source can be checked.
   const blocked = new Set(report.unreadableSources ?? []);
 
   for (const item of allItems) {

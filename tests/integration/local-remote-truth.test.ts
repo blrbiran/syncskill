@@ -1028,6 +1028,55 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     });
   });
 
+  it('keeps an absolute Git source for manual repair and previews its skill after correction (#626)', async () => {
+    const remote = await fixture();
+    const checkout = await writeGitCheckout(remote, 'gitrepo', { 'skills/s/SKILL.md': '# local edit\n' });
+    const agentPath = '~/.claude/skills';
+    await mkdir(join(remote.syncDir, '.agent-home', '.claude', 'skills'), { recursive: true });
+    const configuredPath = join(remote.root, 'old-checkout', 'skills');
+    const config = { include: ['s'], agents: { claude: agentPath }, links: { s: ['claude'] } };
+    const source = { type: 'git', url: 'https://example.invalid/git-repo.git', path: configuredPath };
+    await writeConfig(remote, { ...config, sources: { gitrepo: source } });
+    const baseline = await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# baseline\n');
+    await writeLocalManifest(remote, { s: row(baseline) });
+    const configPath = join(remote.syncDir, 'config.json');
+    const before = await readFile(configPath, 'utf8');
+
+    const doctor = runCli(remote, ['doctor']);
+    const repair = runCli(remote, ['doctor', '--fix', '-y']);
+    const status = runCli(remote, ['--json', 'status']);
+    const blocked = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+
+    expect(doctor.status, doctor.stdout + doctor.stderr).toBe(0);
+    expect(doctor.stdout.match(/Warning: sources\.gitrepo.*$/gm)).toEqual(['Warning: sources.gitrepo.path']);
+    expect(doctor.stdout).toContain(`"${configuredPath}"`);
+    expect(doctor.stdout).toContain(`"${checkout}"`);
+    expect(repair.status, repair.stdout + repair.stderr).toBe(0);
+    expect(repair.stdout).toContain('Found 0 auto-fixable issues');
+    expect(await readFile(configPath, 'utf8')).toBe(before);
+    expect(resultData(status)?.servers).toEqual([expect.objectContaining({
+      skills: [expect.objectContaining({ name: 's', local_presence: 'unverifiable', action: 'skip' })]
+    })]);
+    expect(resultData(blocked)).toMatchObject({
+      pushed: [], deleted: [],
+      warnings: expect.arrayContaining([expect.objectContaining({
+        code: 'local-presence-unverifiable', detail: expect.stringContaining('gitrepo')
+      })])
+    });
+
+    await writeConfig(remote, { ...config, sources: { gitrepo: { ...source, path: 'skills' } } });
+    const fixedDoctor = runCli(remote, ['--json', 'doctor']);
+    const preview = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+
+    expect(fixedDoctor.events).toContainEqual(expect.objectContaining({
+      type: 'result', ok: true, summary: expect.objectContaining({ errors: [], warnings: [] })
+    }));
+    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+    expect(resultData(preview)).toMatchObject({ pushed: [expect.objectContaining({ skill: 's' })], deleted: [] });
+    expect(await readCalls(remote)).toEqual([]);
+    expect(await readFile(join(remote.remoteRoot, 'skills', 's', 'SKILL.md'), 'utf8')).toBe('# baseline\n');
+  });
+
   it('previews a real two-sided edit as a conflict and leaves both sides intact', async () => {
     const { remote, checkout } = await checkoutFixture();
     await writeFile(join(checkout, 'SKILL.md'), '# local edit\n', 'utf8');
@@ -1260,13 +1309,22 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     });
   });
 
-  it.each(['valid config', 'invalid config'])('refuses managed writes when a rejected checkout alias overlaps the store (%s)', async (mode) => {
+  it.each(['valid config', 'invalid config', 'absolute path'])('refuses managed writes when a rejected checkout alias overlaps the store (%s)', async (mode) => {
     const { remote, checkout } = await pullFixture();
     const managed = join(remote.syncDir, 'skills', 's');
     await writeSkill(managed, '# s v1\n');
     await rename(checkout, `${checkout}.saved`);
     await symlink(managed, checkout);
     if (mode === 'invalid config') await writeConfig(remote, { include: ['s', 'keep'], sources: { mine: { type: 'git', path: '.' } } });
+    if (mode === 'absolute path') {
+      await writeConfig(remote, { include: ['s', 'keep'], sources: { mine: { type: 'git', url: 'https://example.invalid/mine.git', path: managed } } });
+      const doctor = runCli(remote, ['--json', 'doctor']);
+      expect(doctor.events).toContainEqual(expect.objectContaining({
+        type: 'result', ok: true, summary: expect.objectContaining({ warnings: [expect.objectContaining({
+          code: 'SOURCE_GIT_PATH_ABSOLUTE', path: 'sources.mine.path', message: expect.stringContaining(`"${checkout}"`)
+        })] })
+      }));
+    }
     await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# remote edit\n');
     await enableLivePreview(remote);
 

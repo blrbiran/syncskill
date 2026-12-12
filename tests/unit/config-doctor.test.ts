@@ -696,6 +696,36 @@ describe('diagnoseConfig', () => {
     expect(repaired.links['src-skill']).toEqual(['claude']);
   });
 
+  it('explains an absolute Git path even before a checkout exists (#626)', async () => {
+    const name = 'team\ncache';
+    const path = join(testDir, 'old\rcheckout\u001b[1m\u0085\u2028skills');
+    const config = makeConfig({
+      sources: {
+        [name]: { type: 'git', url: 'https://example.invalid/team.git', path },
+        missing: { type: 'git', url: 'https://example.invalid/missing.git', path: '.' }
+      },
+      servers: { alpha: { host: 'alpha.test', skills: { include: ['not-visible'] } } }
+    });
+
+    const report = await diagnoseConfig(config, join(testDir, 'skills'), testDir);
+
+    expect(report.canProceed).toBe(true);
+    expect(report.unreadableSources).toEqual([name, 'missing']);
+    expect(report.warnings).toEqual([
+      expect.objectContaining({ code: DiagnosticCode.INCLUDE_NOT_VISIBLE, message: expect.stringContaining('team\\ncache') }),
+      expect.objectContaining({
+        code: 'SOURCE_GIT_PATH_ABSOLUTE', severity: 'warning', path: 'sources.team\\ncache.path',
+        message: expect.stringContaining('old\\rcheckout\\u001b[1m\\u0085\\u2028skills'),
+        suggestion: expect.stringContaining('"."')
+      }),
+      expect.objectContaining({ code: DiagnosticCode.SOURCE_UNREADABLE, path: 'sources.missing' })
+    ]);
+    const output = formatDiagnosticReport(report);
+    expect(output).toContain(join(testDir, '.syncskill', '.sources', 'team\\ncache', 'checkout'));
+    expect(output).toContain('relative to the checkout');
+    expect(output).not.toMatch(/[\r\u001b\u0085\u2028]|team\ncache/);
+  });
+
   it('keeps links when a nested skill marker cannot be inspected (#486)', async () => {
     const root = join(testDir, 'source');
     const hidden = join(root, 'nested', 'src-skill');

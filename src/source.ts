@@ -2452,9 +2452,16 @@ export function parseGitHubUrl(url: string): GitHubUrlParsed | null {
   return null;
 }
 
+type SourceScanIssue = {
+  kind: 'absolute-git-path';
+  configuredPath: string;
+  expectedCheckout: string;
+};
+
 export interface SourceSkillScan {
   type?: SourceType;
   checkout?: string;
+  issue?: SourceScanIssue;
   entries: DiscoveredSkill[];
   ignored: Set<string>;
   invalidMarkers: Set<string>;
@@ -2473,15 +2480,20 @@ export async function scanSourceSkillEntries(homeDir: string, name: string, sour
   try {
     if (scan.type === 'git') {
       if (!name || name !== basename(name) || name === '.' || name === '..') return scan;
-      scan.checkout = await realpath(getGitCheckoutDir(homeDir, name));
+      const checkout = getGitCheckoutDir(homeDir, name);
+      if (source?.type === 'git' && isAbsolute(source.path)) {
+        scan.issue = { kind: 'absolute-git-path', configuredPath: source.path, expectedCheckout: checkout };
+      }
+      // Pull also uses the observed checkout of a rejected source to guard its destinations.
+      scan.checkout = await realpath(checkout);
     }
-    if (!source) return scan;
+    if (!source || scan.issue) return scan;
     let root = getMaterializedRootPath(homeDir, name, source);
     if (source.type === 'git') {
       const syncDir = getSyncPaths(homeDir).syncDir;
       const checkout = getGitCheckoutDir(homeDir, name);
       const canonicalCheckout = join(await realpath(syncDir), relative(syncDir, checkout));
-      if (scan.checkout !== canonicalCheckout || !(await lstat(checkout)).isDirectory() || isAbsolute(source.path) || !isAgentPathContained(root, checkout)) return scan;
+      if (scan.checkout !== canonicalCheckout || !(await lstat(checkout)).isDirectory() || !isAgentPathContained(root, checkout)) return scan;
       root = await realpath(root);
       if (!isAgentPathContained(root, canonicalCheckout) || relative(canonicalCheckout, root).split(sep).some(isGitMetadata)) return scan;
     }
@@ -2502,10 +2514,15 @@ export async function scanSourceSkills(
   homeDir: string,
   name: string,
   sourceDef: unknown
-): Promise<{ skills: string[]; ignored: string[]; unreadable: boolean }> {
-  const { entries, ignored, unreadable, invalidMarkers } = await scanSourceSkillEntries(homeDir, name, sourceDef);
+): Promise<{ skills: string[]; ignored: string[]; unreadable: boolean; issue?: SourceScanIssue }> {
+  const { entries, ignored, unreadable, invalidMarkers, issue } = await scanSourceSkillEntries(homeDir, name, sourceDef);
   const names = [...new Set(entries.map((entry) => entry.name))].sort();
-  return { skills: names.filter((skill) => !ignored.has(skill)), ignored: names.filter((skill) => ignored.has(skill)), unreadable: unreadable || [...invalidMarkers].some((skill) => !ignored.has(skill)) };
+  return {
+    skills: names.filter((skill) => !ignored.has(skill)),
+    ignored: names.filter((skill) => ignored.has(skill)),
+    unreadable: unreadable || [...invalidMarkers].some((skill) => !ignored.has(skill)),
+    ...(issue ? { issue } : {})
+  };
 }
 
 export async function discoverActiveSourceSkillNames(
@@ -2522,17 +2539,19 @@ export async function discoverActiveSourceSkillNames(
 export async function discoverActiveSourceSkillNamesWithFailures(
   homeDir: string,
   sources: Record<string, unknown>
-): Promise<{ names: Set<string>; unreadable: string[] }> {
+): Promise<{ names: Set<string>; unreadable: string[]; issues: Map<string, SourceScanIssue> }> {
   const skills = new Set<string>();
   const unreadable: string[] = [];
+  const issues = new Map<string, SourceScanIssue>();
 
   for (const [name, sourceDef] of Object.entries(sources)) {
     const scan = await scanSourceSkills(homeDir, name, sourceDef);
     if (scan.unreadable) unreadable.push(name);
+    if (scan.issue) issues.set(name, scan.issue);
     for (const skill of scan.skills) skills.add(skill);
   }
 
-  return { names: skills, unreadable };
+  return { names: skills, unreadable, issues };
 }
 
 export async function discoverAllSkills(
