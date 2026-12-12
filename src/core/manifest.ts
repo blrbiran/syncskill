@@ -47,7 +47,7 @@ export type ManifestDirection = 'push' | 'pull' | 'skip' | 'conflict';
 /** Spec 2026-12-02 §5.2: `missing-local` is a recorded skill with no content anywhere, all sources readable. */
 export type ManifestStatus = 'in-sync' | 'local-changed' | 'remote-changed' | 'conflict' | 'new' | 'missing-local';
 /** Spec 2026-12-02 §5.1. `missing` is the only presence that can become a deletion, and only with every source readable. */
-export type LocalPresence = 'present' | 'missing' | 'ignored';
+export type LocalPresence = 'present' | 'missing' | 'ignored' | 'unverifiable';
 
 export interface ManifestSkillState {
   local_hash: string | null;

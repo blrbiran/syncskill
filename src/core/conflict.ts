@@ -14,7 +14,7 @@ export interface StatusRow {
   skill: string;
   server: string;
   direction: ManifestDirection;
-  status: ManifestStatus;
+  status: ManifestStatus | 'local-unverifiable';
   local_hash: string | null;
   remote_hash: string | null;
   recorded_hash: string | null;
@@ -71,7 +71,9 @@ export function reconcileManifest(manifest: ServerManifest): ServerManifest {
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([skill, state]) => {
         const forcedConflict = state.forced_conflict === true;
-        const classification: SkillDeltaClassification = forcedConflict
+        const classification: SkillDeltaClassification = state.local_presence === 'unverifiable'
+          ? { direction: 'skip', status: 'in-sync' }
+          : forcedConflict
           ? { direction: 'conflict', status: 'conflict' }
           : isMissingLocal(state)
             ? { direction: 'skip', status: 'missing-local' }
@@ -102,7 +104,7 @@ export function getStatusRows(manifest: ServerManifest): StatusRow[] {
     skill,
     server: reconciled.server,
     direction: state.direction,
-    status: state.status,
+    status: state.local_presence === 'unverifiable' ? 'local-unverifiable' : state.status,
     local_hash: state.local_hash,
     remote_hash: state.remote_hash,
     recorded_hash: state.recorded_hash

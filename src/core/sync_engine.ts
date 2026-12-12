@@ -41,7 +41,7 @@ import {
 import { buildReceiverConfigPayload, createEmptyReceiverBackup, loadReceiverBackupIfExists, mergeConfiguredLinksIntoReceiverBackup, saveReceiverBackup } from './server.js';
 import { backupSkillBeforePull } from '../utils/backup.js';
 import { isNotFoundError } from '../utils/utils.js';
-import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, verifyGitSkill, type ResolvedLocalSkills } from './local-skills.js';
+import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, readableGitMarker, verifyGitSkill, type ResolvedLocalSkills } from './local-skills.js';
 import { planPush } from './push-plan.js';
 
 export interface SyncEngineOptions {
@@ -678,7 +678,7 @@ async function pushToServer(
           await cp(source.path, sourceDir, {
             recursive: true, verbatimSymlinks: true, filter: (path) => !isGitMetadata(basename(path))
           });
-          if (await hashSkillDirectory(sourceDir) !== source.hash) {
+          if (!await readableGitMarker(sourceDir) || await hashSkillDirectory(sourceDir) !== source.hash) {
             throw new Error('E_SKILL_PATH_INVALID: Git skill content changed since planning');
           }
           transfers.push({ skill, sourceDir });
@@ -793,7 +793,12 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const reportedConflicts = options.onConflict === 'skip' ? [] : conflictedSkills;
   const direction = directionOf(config, serverName);
   const directionSkipped = new Set<string>();
-  const selectedPullSkills = listSkillsByDirection(manifest, 'pull').filter(
+  const emptyRecovery = (skill: string) => options.onConflict === 'keep-remote' &&
+    updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill) && manifest.skills[skill]?.remote_hash != null;
+  const selectedPullSkills = uniqueSorted([
+    ...listSkillsByDirection(manifest, 'pull'),
+    ...[...updated.resolved.emptyManaged].filter(emptyRecovery)
+  ]).filter(
     (skill) => {
       const selected = !skippedCrossServerSkills.has(skill) && !skippedConflictSkills.includes(skill);
       if (selected && direction(skill) === 'push') directionSkipped.add(skill);
@@ -815,12 +820,13 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
       code = 'remote-unverifiable';
     } else if (isSourceBacked(updated.resolved, skill, homeDir, entry?.type === 'git' ? undefined : entry?.path)) {
       code = 'pull-source-backed';
-    } else if (deletion && updated.resolved.gitFallbacks.has(skill)) {
+    } else if (deletion && (updated.resolved.gitFallbacks.has(skill) || updated.resolved.gitDiscoveryIncomplete)) {
       code = 'pull-git-checkout-kept';
     } else {
       const target = await checkedManagedTarget(homeDir, skill, updated.resolved, syncRoot);
       const unresolved = updated.resolved.unresolved.has(skill) && (deletion || !updated.resolved.skills.has(skill));
-      if (target && !unresolved) {
+      const empty = updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill);
+      if (target && !unresolved && (!empty || emptyRecovery(skill))) {
         targets.set(skill, target);
         continue;
       }

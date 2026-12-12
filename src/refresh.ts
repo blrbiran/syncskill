@@ -158,13 +158,13 @@ export async function refreshStoredManifests(
 
 export interface StatusJsonSkill {
   name: string;
-  status: ManifestStatus;
+  status: ManifestStatus | 'local-unverifiable';
   action: ManifestDirection;
   local_hash: string | null;
   remote_hash: string | null;
   baseline_hash: string | null;
   recorded_hash: string | null;
-  /** Spec 2026-12-02 §5.2: present / missing / ignored, when this run resolved local content. */
+  /** Spec 2026-12-02 §5.2: present / missing / ignored / unverifiable, when this run resolved local content. */
   local_presence?: string;
   /** `--no-refresh`: the row is stored state, not re-read this run. */
   unrefreshed?: true;

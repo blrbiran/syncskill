@@ -188,13 +188,14 @@ function createConcurrencyLimiter(limit: number): <T>(work: () => Promise<T>) =>
  * Recursively scan a directory for skills (directories containing SKILL.md).
  * Returns all discovered skills with their paths.
  */
-export async function scanSkillsInDirectory(baseDir: string, onReadFailure?: () => void): Promise<DiscoveredSkill[]> {
+export async function scanSkillsInDirectory(baseDir: string, onReadFailure?: () => void, includeMarkerLinks = false): Promise<DiscoveredSkill[]> {
   const runLimited = createConcurrencyLimiter(SCAN_CONCURRENCY);
 
   async function hasSkillFile(dir: string): Promise<boolean> {
     return runLimited(async () => {
       try {
-        return (await stat(join(dir, 'SKILL.md'))).isFile();
+        const marker = await (includeMarkerLinks ? lstat : stat)(join(dir, 'SKILL.md'));
+        return marker.isFile() || (includeMarkerLinks && marker.isSymbolicLink());
       } catch (error) {
         if (!isNotFoundError(error)) onReadFailure?.();
         return false;
@@ -244,8 +245,8 @@ export async function scanSkillsInDirectory(baseDir: string, onReadFailure?: () 
  * Recursively scan a source directory for skills (directories containing SKILL.md).
  * Returns all discovered skills sorted by name.
  */
-export async function scanSkillsInSource(sourceDir: string, onReadFailure?: () => void): Promise<DiscoveredSkill[]> {
-  const skills = await scanSkillsInDirectory(sourceDir, onReadFailure);
+export async function scanSkillsInSource(sourceDir: string, onReadFailure?: () => void, includeMarkerLinks = false): Promise<DiscoveredSkill[]> {
+  const skills = await scanSkillsInDirectory(sourceDir, onReadFailure, includeMarkerLinks);
   return skills.sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -276,15 +277,16 @@ export async function discoverMaterializedSkillEntries(
   sourceName: string,
   source: SourceDefinition,
   sourceRoot: string,
-  onReadFailure?: () => void
+  onReadFailure?: () => void,
+  includeMarkerLinks = false
 ): Promise<DiscoveredSkill[]> {
-  const discoveredSkills = await scanSkillsInSource(sourceRoot, onReadFailure);
+  const discoveredSkills = await scanSkillsInSource(sourceRoot, onReadFailure, includeMarkerLinks);
 
-  const rootMarker = await stat(join(sourceRoot, 'SKILL.md')).catch((error: unknown) => {
+  const rootMarker = await (includeMarkerLinks ? lstat : stat)(join(sourceRoot, 'SKILL.md')).catch((error: unknown) => {
     if (!isNotFoundError(error)) onReadFailure?.();
     return null;
   });
-  if (rootMarker?.isFile()) {
+  if (rootMarker && (rootMarker.isFile() || (includeMarkerLinks && rootMarker.isSymbolicLink()))) {
     discoveredSkills.push({
       name: inferRootSkillName(sourceName, source),
       relativePath: '.',
@@ -2427,7 +2429,7 @@ export interface SourceSkillScan {
 export async function scanSourceSkillEntries(homeDir: string, name: string, sourceDef: unknown): Promise<SourceSkillScan> {
   const source = normalizeSourceEntry(name, sourceDef, homeDir)[0];
   const scan: SourceSkillScan = {
-    type: source?.type,
+    type: source?.type ?? (isRecord(sourceDef) && sourceDef.type === 'git' ? 'git' : undefined),
     entries: [],
     ignored: new Set(getConfiguredIgnoredSkills(sourceDef)),
     unreadable: true
@@ -2439,15 +2441,15 @@ export async function scanSourceSkillEntries(homeDir: string, name: string, sour
     if (source.type === 'git') {
       const syncDir = getSyncPaths(homeDir).syncDir;
       const checkout = getGitCheckoutDir(homeDir, name);
-      if (name !== basename(name) || name === '.' || name === '..' || isAbsolute(source.path) || !isAgentPathContained(root, checkout)) return scan;
+      if (name !== basename(name) || name === '.' || name === '..') return scan;
+      scan.checkout = await realpath(checkout);
       const canonicalCheckout = join(await realpath(syncDir), relative(syncDir, checkout));
-      if (await realpath(checkout) !== canonicalCheckout || !(await lstat(checkout)).isDirectory()) return scan;
-      scan.checkout = canonicalCheckout;
+      if (scan.checkout !== canonicalCheckout || !(await lstat(checkout)).isDirectory() || isAbsolute(source.path) || !isAgentPathContained(root, checkout)) return scan;
       root = await realpath(root);
       if (!isAgentPathContained(root, canonicalCheckout) || relative(canonicalCheckout, root).split(sep).some(isGitMetadata)) return scan;
     }
     let incomplete = false;
-    scan.entries = await discoverMaterializedSkillEntries(name, source, root, () => { incomplete = true; });
+    scan.entries = await discoverMaterializedSkillEntries(name, source, root, () => { incomplete = true; }, source.type === 'git');
     scan.unreadable = incomplete;
   } catch {
     // An unavailable cache is not evidence that a skill was removed.
