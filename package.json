@@ -12,7 +12,7 @@
     "skills"
   ],
   "scripts": {
-    "build": "shx rm -rf dist && tsc -p tsconfig.build.json && shx cp -r skills dist/ && shx cp -r src/receiver dist/receiver && node scripts/write-build-info.mjs",
+    "build": "shx rm -rf dist && tsc -p tsconfig.build.json && shx chmod 755 dist/index.js && shx cp -r skills dist/ && shx cp -r src/receiver dist/receiver && node scripts/write-build-info.mjs",
     "dev": "tsx src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run typecheck && vitest run tests/unit tests/integration",

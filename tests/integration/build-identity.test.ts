@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,8 +50,18 @@ describe('final build artifact (Orca #687)', () => {
           files: paths.length, treeSha256: `sha256:${hash.digest('hex')}`,
         });
       };
+      const installedBin = join(fixture, 'bin', 'syncskill');
+      const verifyInstalledBin = () => {
+        const { version } = JSON.parse(readFileSync(join(fixture, 'package.json'), 'utf8'));
+        expect(execFileSync(installedBin, ['--version'], { encoding: 'utf8' }).trim()).toBe(version);
+      };
       build();
       verifyArtifact();
+      if (process.platform !== 'win32') {
+        mkdirSync(dirname(installedBin));
+        symlinkSync(join(dist, 'index.js'), installedBin);
+        verifyInstalledBin();
+      }
       writeFileSync(join(dist, 'obsolete.js'), 'old compiler output');
       writeFileSync(join(dist, '.build-inputs.json'), 'old test stamp');
       writeFileSync(join(fixture, nestedInfo), 'an ordinary runtime asset');
@@ -60,6 +70,7 @@ describe('final build artifact (Orca #687)', () => {
       expect(existsSync(join(dist, '.build-inputs.json'))).toBe(false);
       expect(readFileSync(join(dist, nestedInfo), 'utf8')).toBe('an ordinary runtime asset');
       verifyArtifact();
+      if (process.platform !== 'win32') verifyInstalledBin();
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }
