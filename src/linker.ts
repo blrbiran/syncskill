@@ -571,12 +571,15 @@ export async function unlinkSkillFromAgent(
   }
 }
 
-export async function collectLinkStatus(homeDir: string, configOverride?: SyncSkillConfig): Promise<LinkStatus[]> {
+export async function collectLinkStatus(
+  homeDir: string,
+  configOverride?: SyncSkillConfig,
+  discoveredSkills?: Iterable<string>
+): Promise<LinkStatus[]> {
   const config = configOverride ?? await loadConfig(homeDir);
   const results: LinkStatus[] = [];
-  const localSkills = await listLocalSkills(homeDir);
-  const sourceSkills = [...await discoverActiveSourceSkillNames(homeDir, config.sources)];
-  const skillNames = [...new Set([...localSkills, ...sourceSkills, ...Object.keys(config.links)])].sort();
+  const discovered = discoveredSkills ?? [...await listLocalSkills(homeDir), ...await discoverActiveSourceSkillNames(homeDir, config.sources)];
+  const skillNames = [...new Set([...discovered, ...Object.keys(config.links)])].sort();
   const configuredAgentNames = new Set(Object.keys(config.agents));
   for (const targets of Object.values(config.links)) {
     if (targets.includes('agents')) {

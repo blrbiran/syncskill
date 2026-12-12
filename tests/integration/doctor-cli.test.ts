@@ -1,6 +1,6 @@
 // tests/integration/doctor-cli.test.ts
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readlink, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -149,6 +149,68 @@ describe('syncskill doctor', () => {
       expect(saved.links).toEqual({ demo: ['claude'] });
       expect(saved.sources).toHaveProperty('offline');
     }
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+    { mode: 0o000, label: 'neither listable nor traversable' },
+    { mode: 0o111, label: 'traversable but not listable' },
+    { mode: 0o444, label: 'listable but not traversable' },
+    { mode: undefined, label: 'a symlink to an unavailable directory' }
+  ])(
+    'preserves managed links when the skills directory is $label (#486)',
+    async ({ mode }) => {
+      const agentDir = join(homeDir, '.claude', 'skills');
+      const target = join(skillsDir, 'demo');
+      const link = join(agentDir, 'demo');
+      await mkdir(agentDir, { recursive: true });
+      if (mode === undefined) {
+        await rmdir(skillsDir);
+        await symlink(join(testDir, 'offline'), skillsDir, 'dir');
+      } else {
+        await mkdir(target);
+        await writeFile(join(target, 'SKILL.md'), '# demo');
+        await chmod(skillsDir, mode);
+      }
+      await symlink(target, link, 'dir');
+      const before = JSON.stringify({
+        version: 1, conflict_resolution: 'manual', agents: { claude: agentDir },
+        links: { demo: ['claude'] }, servers: {}, sources: {}
+      });
+      await writeFile(configFile, before);
+
+      try {
+        const report = await runDoctor(['--fix', '--yes']);
+        expect(report.code, report.stderr).toBe(0);
+        await expect(readFile(configFile, 'utf8')).resolves.toBe(before);
+        await expect(readlink(link)).resolves.toBe(target);
+        expect(report.stdout).toContain(`${skillsDir} could not be read`);
+
+        const diagnosis = await runDoctor(['--json']);
+        expect(diagnosis.code, diagnosis.stderr).toBe(3);
+        expect(JSON.parse(diagnosis.stdout)).toMatchObject({
+          summary: { errors: [{ code: 'MANAGED_SKILLS_UNREADABLE', path: skillsDir }], warnings: [] }
+        });
+      } finally {
+        if (mode !== undefined) await chmod(skillsDir, 0o755);
+      }
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')('repairs a dangling link when the managed skills directory is absent (#486)', async () => {
+    const agentDir = join(homeDir, '.claude', 'skills');
+    const link = join(agentDir, 'demo');
+    await mkdir(agentDir, { recursive: true });
+    await rmdir(skillsDir);
+    await symlink(join(skillsDir, 'demo'), link, 'dir');
+    await writeFile(configFile, JSON.stringify({
+      version: 1, conflict_resolution: 'manual', agents: { claude: agentDir },
+      links: { demo: ['claude'] }, servers: {}, sources: {}
+    }));
+
+    const report = await runDoctor(['--fix', '--yes']);
+    expect(report.code, report.stderr).toBe(0);
+    await expect(readlink(link)).rejects.toHaveProperty('code', 'ENOENT');
+    expect(JSON.parse(await readFile(configFile, 'utf8')).links).toEqual({});
   });
 
   it('reports missing skill warning', async () => {

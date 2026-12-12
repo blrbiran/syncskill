@@ -1,10 +1,12 @@
-import { access, copyFile, readFile, readdir, realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, copyFile, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, relative, resolve, isAbsolute } from 'node:path';
 
 import { getSyncPaths, inspectAgentPath, isKnownLinkTarget, loadConfig, type SyncSkillConfig } from './config.js';
 import { rebuildRegistryV2 } from '../core/registry-builder.js';
 import { resolveLocalSkills } from '../core/local-skills.js';
 import { discoverActiveSourceSkillNames, discoverActiveSourceSkillNamesWithFailures, resolveLocalSourceRoot } from '../source.js';
+import { isNotFoundError } from '../utils/utils.js';
 import {
   getSkillsRegistryPath,
   loadSkillsRegistryV2,
@@ -15,15 +17,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function collectManagedLocalSkillNames(root: string): Promise<string[]> {
+async function collectManagedLocalSkillNames(root: string): Promise<string[] | undefined> {
   try {
+    await access(root, constants.X_OK);
     const entries = await readdir(root, { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort();
-  } catch {
-    return [];
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  } catch (error) {
+    if (!isNotFoundError(error)) return undefined;
+    // A dangling root symlink is unavailable, not an empty store.
+    return lstat(root).then(() => undefined, (lookupError) => isNotFoundError(lookupError) ? [] : undefined);
   }
 }
 
@@ -44,14 +46,9 @@ async function discoverExistingSkills(
   skillsDir: string,
   sources: Record<string, unknown>
 ) {
-  const skills = new Set<string>(await collectManagedLocalSkillNames(skillsDir));
+  const managed = await collectManagedLocalSkillNames(skillsDir);
   const discovered = await discoverActiveSourceSkillNamesWithFailures(homeDir, sources);
-
-  for (const skillName of discovered.names) {
-    skills.add(skillName);
-  }
-
-  return { ...discovered, names: skills };
+  return { ...discovered, names: new Set([...managed ?? [], ...discovered.names]), managedReadable: managed !== undefined };
 }
 
 async function registryExists(homeDir: string): Promise<boolean> {
@@ -148,6 +145,7 @@ export const DiagnosticCode = {
   SOURCE_PATH_INVALID: 'SOURCE_PATH_INVALID',
   SOURCE_GIT_PATH_ABSOLUTE: 'SOURCE_GIT_PATH_ABSOLUTE',
   SOURCE_UNREADABLE: 'SOURCE_UNREADABLE',
+  MANAGED_SKILLS_UNREADABLE: 'MANAGED_SKILLS_UNREADABLE',
   REGISTRY_CORRUPT: 'REGISTRY_CORRUPT',
   SKILL_NAME_INVALID: 'SKILL_NAME_INVALID',
   /** Tester #510: the links on disk, not only the config. A dangling target is an error; an existing but unmanaged
@@ -278,7 +276,8 @@ export async function checkAgentPaths(
 
 export function checkSkillReferences(
   links: Record<string, string[]>,
-  existingSkills: Set<string>
+  existingSkills: Set<string>,
+  managedReadable = true
 ): DiagnosticItem[] {
   const items: DiagnosticItem[] = [];
 
@@ -300,7 +299,7 @@ export function checkSkillReferences(
       continue;
     }
 
-    if (!existingSkills.has(skill)) {
+    if (managedReadable && !existingSkills.has(skill)) {
       items.push({
         code: DiagnosticCode.SKILL_NOT_FOUND,
         severity: 'warning',
@@ -380,7 +379,7 @@ export async function checkRegistryHealth(
  * #626/#533: only a dangling link into syncskill's own store or a configured source is an error. One pointing anywhere
  * else (e.g. a deleted test sync dir) syncskill never made: it used to block push, pull and link with exit 3.
  */
-export async function checkLinkTargets(homeDir: string, config?: SyncSkillConfig): Promise<DiagnosticItem[]> {
+export async function checkLinkTargets(homeDir: string, config?: SyncSkillConfig, skillNames?: Iterable<string>): Promise<DiagnosticItem[]> {
   const { collectLinkStatus } = await import('../linker.js');
   const resolvedConfig = config ?? await loadConfig(homeDir);
   const ownedRoots = [
@@ -392,7 +391,7 @@ export async function checkLinkTargets(homeDir: string, config?: SyncSkillConfig
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
   });
   const items: DiagnosticItem[] = [];
-  for (const link of await collectLinkStatus(homeDir, resolvedConfig)) {
+  for (const link of await collectLinkStatus(homeDir, resolvedConfig, skillNames)) {
     if (link.state !== 'broken') continue;
     const path = `agents.${link.agent}/${link.skill}`;
     const at = link.linkPath ?? `${link.agent}/${link.skill}`;
@@ -476,16 +475,22 @@ export async function diagnoseConfig(
     }
   }
 
-  for (const item of await checkLinkTargets(homeDir, config)) {
-    if (item.severity === 'error') {
-      errors.push(item);
-    } else {
-      warnings.push(item);
+  const discovered = await discoverExistingSkills(homeDir, skillsDir, config.sources);
+  if (discovered.managedReadable) {
+    for (const item of await checkLinkTargets(homeDir, config, discovered.names)) {
+      (item.severity === 'error' ? errors : warnings).push(item);
     }
+  } else {
+    errors.push({
+      code: DiagnosticCode.MANAGED_SKILLS_UNREADABLE,
+      severity: 'error',
+      message: `${skillsDir} could not be read; skill presence and on-disk links cannot be verified`,
+      path: skillsDir,
+      suggestion: 'Restore access to the managed skills directory and rerun doctor'
+    });
   }
 
-  const discovered = await discoverExistingSkills(homeDir, skillsDir, config.sources);
-  warnings.push(...checkSkillReferences(config.links, discovered.names));
+  warnings.push(...checkSkillReferences(config.links, discovered.names, discovered.managedReadable));
   warnings.push(...checkAgentReferences(config.links, new Set(Object.keys(config.agents))));
   warnings.push(...await checkSourcePaths(config.sources, homeDir));
 
