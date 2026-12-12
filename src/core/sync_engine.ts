@@ -1,7 +1,8 @@
-import { access, readdir, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { cp, lstat, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 
-import { getConfiguredServer, getSyncPaths, loadConfig, type ConfiguredServer, type ConflictResolution } from '../config/config.js';
+import { getConfiguredServer, getSyncPaths, isAgentPathContained, loadConfig, type ConfiguredServer, type ConflictResolution } from '../config/config.js';
 import type { SyncSkillConfig } from '../config/types.js';
 import { buildSkillsRegistry } from '../source.js';
 import { applyResolution, keepLocalRefusal, reconcileManifest } from './conflict.js';
@@ -10,6 +11,8 @@ import {
   collectRemoteHistoryEntries,
   finalizePulledSkills,
   finalizePushedSkills,
+  hashSkillDirectory,
+  isGitMetadata,
   loadManifestHistory,
   loadServerManifest,
   readStoredManifestUpdatedAt,
@@ -37,7 +40,8 @@ import {
 } from './transport.js';
 import { buildReceiverConfigPayload, createEmptyReceiverBackup, loadReceiverBackupIfExists, mergeConfiguredLinksIntoReceiverBackup, saveReceiverBackup } from './server.js';
 import { backupSkillBeforePull } from '../utils/backup.js';
-import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, type ResolvedLocalSkills } from './local-skills.js';
+import { isNotFoundError } from '../utils/utils.js';
+import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, verifyGitSkill, type ResolvedLocalSkills } from './local-skills.js';
 import { planPush } from './push-plan.js';
 
 export interface SyncEngineOptions {
@@ -133,6 +137,8 @@ export interface PushWarning {
     | 'local-presence-unverifiable'
     | 'source-ignored-kept'
     | 'pull-source-backed'
+    | 'pull-target-unsafe'
+    | 'pull-git-checkout-kept'
     | 'local-skill-vanished'
     | 'remote-unverifiable'
     | 'destructive-not-confirmed'
@@ -223,12 +229,28 @@ function resolvePullBackupEnabled(
   return true;
 }
 
-async function pathExists(path: string): Promise<boolean> {
+async function lstatOptional(path: string) {
+  return lstat(path).catch((error: unknown) => {
+    if (isNotFoundError(error)) return null;
+    throw error;
+  });
+}
+
+async function checkedManagedTarget(homeDir: string, skill: string, resolved: ResolvedLocalSkills, syncRoot: string | null): Promise<string | null> {
+  if (!syncRoot || !/^[a-zA-Z0-9_-]+$/.test(skill)) return null;
+  const { syncDir, skillsDir } = getSyncPaths(homeDir);
   try {
-    await access(path);
-    return true;
+    if (await realpath(syncDir) !== syncRoot) return null;
+    const root = join(syncRoot, basename(skillsDir));
+    const parent = await lstatOptional(skillsDir);
+    if (parent && (!parent.isDirectory() || await realpath(skillsDir) !== root)) return null;
+    if ([...resolved.gitCheckouts].some((checkout) => isAgentPathContained(root, checkout) || isAgentPathContained(checkout, root))) return null;
+    const target = join(root, skill);
+    const entry = await lstatOptional(target);
+    if (entry && (!entry.isDirectory() || await realpath(target) !== target)) return null;
+    return join(skillsDir, skill);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -260,15 +282,13 @@ async function backupPullTargets(
   homeDir: string,
   serverName: string,
   skills: string[],
-  registry: Awaited<ReturnType<typeof buildSkillsRegistry>>
+  targets: Map<string, string>
 ): Promise<PullBackupRecord[]> {
   const backups: PullBackupRecord[] = [];
 
   for (const skill of uniqueSorted(skills)) {
-    const entry = registry.skills[skill];
-    const targetPath = entry?.path ?? join(getSkillsDir(homeDir), skill);
-
-    if (!(await pathExists(targetPath))) {
+    const targetPath = targets.get(skill)!;
+    if (!(await lstatOptional(targetPath))) {
       continue;
     }
 
@@ -635,19 +655,44 @@ async function pushToServer(
     // #623: a directory that vanished since the plan is skipped by name, and one skill's transport failure is recorded
     // while the rest are still sent; rsync is never pointed at a missing source.
     const transfers: Array<{ skill: string; sourceDir: string }> = [];
-    for (const skill of pushPlan.content) {
-      const sourcePath = updated.resolved.skills.get(skill)?.path ?? join(getSkillsDir(homeDir), skill);
-      if (!(await stat(sourcePath).then((entry) => entry.isDirectory(), () => false))) {
-        includeWarnings.push({ code: 'local-skill-vanished', detail: skill });
-        continue;
+    const stagingFailures: Array<{ skill: string; error: unknown }> = [];
+    let stagingRoot: string | undefined;
+    let transferred: Awaited<ReturnType<typeof pushSkillDirectories>>;
+    try {
+      for (const skill of pushPlan.content) {
+        const source = updated.resolved.skills.get(skill);
+        if (source?.origin !== 'git') {
+          if (!source || !(await stat(source.path).then((entry) => entry.isDirectory(), () => false))) {
+            includeWarnings.push({ code: 'local-skill-vanished', detail: skill });
+            continue;
+          }
+          transfers.push({ skill, sourceDir: source.path });
+          continue;
+        }
+        try {
+          if (!/^[a-zA-Z0-9_-]+$/.test(skill) || !await verifyGitSkill(source)) {
+            throw new Error('E_SKILL_PATH_INVALID: Git skill no longer matches its discovered checkout');
+          }
+          stagingRoot ??= await mkdtemp(join(tmpdir(), 'syncskill-git-push-'));
+          const sourceDir = join(stagingRoot, skill);
+          await cp(source.path, sourceDir, {
+            recursive: true, verbatimSymlinks: true, filter: (path) => !isGitMetadata(basename(path))
+          });
+          if (await hashSkillDirectory(sourceDir) !== source.hash) {
+            throw new Error('E_SKILL_PATH_INVALID: Git skill content changed since planning');
+          }
+          transfers.push({ skill, sourceDir });
+        } catch (error) {
+          stagingFailures.push({ skill, error });
+        }
       }
-      transfers.push({ skill, sourceDir: sourcePath });
+      transferred = await pushSkillDirectories(server, transfers, runtime);
+    } finally {
+      if (stagingRoot) await rm(stagingRoot, { recursive: true, force: true });
     }
-    // Orca #644: one batched transfer for the push (spec 2026-12-08); a failure is still recorded per skill (#623).
-    const transferred = await pushSkillDirectories(server, transfers, runtime);
     const pushedSkills = transferred.pushed;
     for (const skill of transferred.vanished) includeWarnings.push({ code: 'local-skill-vanished', detail: skill });
-    const failed: PushFailure[] = transferred.failed.map(({ skill, error }) => {
+    const failed: PushFailure[] = [...stagingFailures, ...transferred.failed].map(({ skill, error }) => {
       const message = error instanceof Error ? error.message : String(error);
       const code = /^(E_[A-Z_]+):\s*/.exec(message);
       return { skill, code: code?.[1] ?? 'E_REMOTE_TRANSPORT', message: code ? message.slice(code[0].length) : message };
@@ -759,17 +804,34 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   // source directory. The gate sits after conflict resolution, so --on-conflict=keep-remote and an earlier
   // `resolve --take remote` reach it as ordinary pulls; the row keeps the state it had before this run's policy.
   const registry = await buildSkillsRegistry(homeDir);
-  const unverifiableSkills = selectedPullSkills.filter((skill) => manifest.skills[skill]?.remote_presence === 'unverifiable');
-  const sourceBackedSkills = selectedPullSkills.filter((skill) => !unverifiableSkills.includes(skill) && isSourceBacked(updated.resolved, skill, homeDir, registry.skills[skill]?.path));
-  for (const skill of sourceBackedSkills) {
+  const syncRoot = await realpath(getSyncPaths(homeDir).syncDir).catch(() => null);
+  const targets = new Map<string, string>();
+  const blocked: string[] = [];
+  for (const skill of selectedPullSkills) {
+    const entry = Object.hasOwn(registry.skills, skill) ? registry.skills[skill] : undefined;
+    const deletion = isRemoteDeletionState(manifest.skills[skill]);
+    let code: PushWarning['code'];
+    if (manifest.skills[skill]?.remote_presence === 'unverifiable') {
+      code = 'remote-unverifiable';
+    } else if (isSourceBacked(updated.resolved, skill, homeDir, entry?.type === 'git' ? undefined : entry?.path)) {
+      code = 'pull-source-backed';
+    } else if (deletion && updated.resolved.gitFallbacks.has(skill)) {
+      code = 'pull-git-checkout-kept';
+    } else {
+      const target = await checkedManagedTarget(homeDir, skill, updated.resolved, syncRoot);
+      const unresolved = updated.resolved.unresolved.has(skill) && (deletion || !updated.resolved.skills.has(skill));
+      if (target && !unresolved) {
+        targets.set(skill, target);
+        continue;
+      }
+      code = 'pull-target-unsafe';
+    }
+    blocked.push(skill);
+    pullWarnings.push({ code, detail: skill });
     const before = updated.manifest.skills[skill];
-    if (before) manifest = { ...manifest, skills: { ...manifest.skills, [skill]: before } };
+    if (before) manifest.skills[skill] = before;
   }
-  pullWarnings.push(
-    ...sourceBackedSkills.map((skill) => ({ code: 'pull-source-backed' as const, detail: skill })),
-    ...unverifiableSkills.map((skill) => ({ code: 'remote-unverifiable' as const, detail: skill }))
-  );
-  const pulledSkillsForExecution = selectedPullSkills.filter((skill) => !sourceBackedSkills.includes(skill) && !unverifiableSkills.includes(skill));
+  const pulledSkillsForExecution = [...targets.keys()];
   const remoteDeletionCandidates = pulledSkillsForExecution.filter((skill) => isRemoteDeletionState(manifest.skills[skill]));
   const pulledContentSkills = pulledSkillsForExecution.filter((skill) => !remoteDeletionCandidates.includes(skill));
   const { deleteSkills: deletedSkillsForExecution, keepLocalSkills: keptLocalDeletionSkills } = await resolvePullDeletionActions(
@@ -781,8 +843,7 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     ...[...skippedCrossServerSkills],
     ...skippedConflictSkills,
     ...[...directionSkipped],
-    ...sourceBackedSkills,
-    ...unverifiableSkills
+    ...blocked
   ]);
 
 
@@ -853,26 +914,29 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     };
   }
 
+  const assertTargets = async (skills: string[]): Promise<void> => {
+    for (const skill of skills) {
+      if (await checkedManagedTarget(homeDir, skill, updated.resolved, syncRoot) !== targets.get(skill)) {
+        throw new Error(`E_SKILL_PATH_INVALID: pull target for ${skill} changed after planning`);
+      }
+    }
+  };
+  const affectedSkills = [...pulledContentSkills, ...deletedSkillsForExecution];
+  await assertTargets(affectedSkills);
   const backups = resolvePullBackupEnabled(config, options)
-    ? await backupPullTargets(homeDir, serverName, [...pulledContentSkills, ...deletedSkillsForExecution], registry)
+    ? await backupPullTargets(homeDir, serverName, affectedSkills, targets)
     : [];
 
-  const pullTransfers: Array<{ skill: string; targetDir: string }> = [];
-  for (const skill of pulledContentSkills) {
-    const entry = registry.skills[skill];
-    const targetPath = entry?.path ?? join(getSkillsDir(homeDir), skill);
-    pullTransfers.push({ skill, targetDir: targetPath });
-  }
-  // Orca #644 R10-E: one rsync for the batch (spec 2026-12-10-pull-batching-design.md); a failure stays per skill.
-  if (pullTransfers.length > 0) {
+  if (pulledContentSkills.length > 0) {
+    await assertTargets(pulledContentSkills);
+    const pullTransfers = pulledContentSkills.map((skill) => ({ skill, targetDir: targets.get(skill)! }));
     const transferred = await pullSkillDirectories(server, pullTransfers, runtime);
     if (transferred.failed.length > 0) throw transferred.failed[0].error;
   }
 
   for (const skill of deletedSkillsForExecution) {
-    const entry = registry.skills[skill];
-    const targetPath = entry?.path ?? join(getSkillsDir(homeDir), skill);
-    await rm(targetPath, { recursive: true, force: true });
+    await assertTargets([skill]);
+    await rm(targets.get(skill)!, { recursive: true, force: true });
   }
 
   const localHashes = pulledContentSkills.length === 0 && deletedSkillsForExecution.length === 0 ? {} : (await buildLocalState(homeDir)).hashes;
@@ -1382,10 +1446,6 @@ export function directionOf(config: SyncSkillConfig, serverName: string): (skill
     const value = raw[skill];
     return value === 'pull' || value === 'push' ? value : fallback;
   };
-}
-
-function getSkillsDir(homeDir: string): string {
-  return getSyncPaths(homeDir).skillsDir;
 }
 
 function finalizeDeletedSkills(manifest: ServerManifest, skills: string[], updatedAt: string): ServerManifest {

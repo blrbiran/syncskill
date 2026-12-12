@@ -1,15 +1,15 @@
-import { cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink } from 'node:fs/promises';
 import process from 'node:process';
 import { createWriteStream } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import { select } from '@inquirer/prompts';
 
 import type { SyncSkillConfig } from './config/config.js';
-import { getSyncPaths, loadConfig, saveConfig } from './config/config.js';
+import { getSyncPaths, isAgentPathContained, loadConfig, saveConfig } from './config/config.js';
 import { ensureDefaultLinkTargets } from './core/private-agents.js';
 import {
   SkillsRegistry,
@@ -19,7 +19,7 @@ import {
   getHttpBaselineV2,
   setHttpBaselineV2,
 } from './core/skills-registry.js';
-import { hashSkillDirectory } from './core/manifest.js';
+import { hashSkillDirectory, isGitMetadata } from './core/manifest.js';
 import { backupDirtySkillsToSidecar, getSidecarBackupDir } from './utils/backup.js';
 import { execFileAsync, isNotFoundError, pathExists, resolveHomePath, writeJsonAtomic } from './utils/utils.js';
 import {
@@ -280,7 +280,11 @@ export async function discoverMaterializedSkillEntries(
 ): Promise<DiscoveredSkill[]> {
   const discoveredSkills = await scanSkillsInSource(sourceRoot, onReadFailure);
 
-  if (await pathExists(join(sourceRoot, 'SKILL.md'))) {
+  const rootMarker = await stat(join(sourceRoot, 'SKILL.md')).catch((error: unknown) => {
+    if (!isNotFoundError(error)) onReadFailure?.();
+    return null;
+  });
+  if (rootMarker?.isFile()) {
     discoveredSkills.push({
       name: inferRootSkillName(sourceName, source),
       relativePath: '.',
@@ -2412,37 +2416,54 @@ export function parseGitHubUrl(url: string): GitHubUrlParsed | null {
   return null;
 }
 
-/** Tester #511: one source's skills, read live from its materialized root (the same scan doctor uses). */
+export interface SourceSkillScan {
+  type?: SourceType;
+  checkout?: string;
+  entries: DiscoveredSkill[];
+  ignored: Set<string>;
+  unreadable: boolean;
+}
+
+export async function scanSourceSkillEntries(homeDir: string, name: string, sourceDef: unknown): Promise<SourceSkillScan> {
+  const source = normalizeSourceEntry(name, sourceDef, homeDir)[0];
+  const scan: SourceSkillScan = {
+    type: source?.type,
+    entries: [],
+    ignored: new Set(getConfiguredIgnoredSkills(sourceDef)),
+    unreadable: true
+  };
+  if (!source) return scan;
+
+  try {
+    let root = getMaterializedRootPath(homeDir, name, source);
+    if (source.type === 'git') {
+      const syncDir = getSyncPaths(homeDir).syncDir;
+      const checkout = getGitCheckoutDir(homeDir, name);
+      if (name !== basename(name) || name === '.' || name === '..' || isAbsolute(source.path) || !isAgentPathContained(root, checkout)) return scan;
+      const canonicalCheckout = join(await realpath(syncDir), relative(syncDir, checkout));
+      if (await realpath(checkout) !== canonicalCheckout || !(await lstat(checkout)).isDirectory()) return scan;
+      scan.checkout = canonicalCheckout;
+      root = await realpath(root);
+      if (!isAgentPathContained(root, canonicalCheckout) || relative(canonicalCheckout, root).split(sep).some(isGitMetadata)) return scan;
+    }
+    let incomplete = false;
+    scan.entries = await discoverMaterializedSkillEntries(name, source, root, () => { incomplete = true; });
+    scan.unreadable = incomplete;
+  } catch {
+    // An unavailable cache is not evidence that a skill was removed.
+  }
+  return scan;
+}
+
+/** Tester #511: one source's skills, read live from its materialized root. */
 export async function scanSourceSkills(
   homeDir: string,
   name: string,
   sourceDef: unknown
 ): Promise<{ skills: string[]; ignored: string[]; unreadable: boolean }> {
-  const sourceEntry = normalizeSourceEntry(name, sourceDef, homeDir)[0];
-  if (!sourceEntry) {
-    return { skills: [], ignored: [], unreadable: true };
-  }
-
-  try {
-    const materializedRoot = getMaterializedRootPath(homeDir, name, sourceEntry);
-    if (!(await pathExists(materializedRoot))) {
-      return { skills: [], ignored: [], unreadable: true };
-    }
-
-    const ignoredNames = new Set(getConfiguredIgnoredSkills(sourceDef));
-    let incomplete = false;
-    const discovered = await discoverMaterializedSkillEntries(name, sourceEntry, materializedRoot, () => {
-      incomplete = true;
-    });
-    const skills: string[] = [];
-    const ignored: string[] = [];
-    for (const skill of discovered) {
-      (ignoredNames.has(skill.name) ? ignored : skills).push(skill.name);
-    }
-    return { skills: [...new Set(skills)].sort(), ignored: [...new Set(ignored)].sort(), unreadable: incomplete };
-  } catch {
-    return { skills: [], ignored: [], unreadable: true };
-  }
+  const { entries, ignored, unreadable } = await scanSourceSkillEntries(homeDir, name, sourceDef);
+  const names = [...new Set(entries.map((entry) => entry.name))].sort();
+  return { skills: names.filter((skill) => !ignored.has(skill)), ignored: names.filter((skill) => ignored.has(skill)), unreadable };
 }
 
 export async function discoverActiveSourceSkillNames(
@@ -2464,34 +2485,9 @@ export async function discoverActiveSourceSkillNamesWithFailures(
   const unreadable: string[] = [];
 
   for (const [name, sourceDef] of Object.entries(sources)) {
-    const sourceEntry = normalizeSourceEntry(name, sourceDef, homeDir)[0];
-    if (!sourceEntry) {
-      unreadable.push(name);
-      continue;
-    }
-
-    try {
-      const materializedRoot = getMaterializedRootPath(homeDir, name, sourceEntry);
-      if (!(await pathExists(materializedRoot))) {
-        unreadable.push(name);
-        continue;
-      }
-
-      const ignored = new Set(getConfiguredIgnoredSkills(sourceDef));
-      let incomplete = false;
-      const discovered = await discoverMaterializedSkillEntries(name, sourceEntry, materializedRoot, () => {
-        incomplete = true;
-      });
-      if (incomplete) unreadable.push(name);
-      for (const skill of discovered) {
-        if (!ignored.has(skill.name)) {
-          skills.add(skill.name);
-        }
-      }
-    } catch {
-      // Skip sources that can't be read -- and remember which, so a caller does not read "absent" as "deleted".
-      unreadable.push(name);
-    }
+    const scan = await scanSourceSkills(homeDir, name, sourceDef);
+    if (scan.unreadable) unreadable.push(name);
+    for (const skill of scan.skills) skills.add(skill);
   }
 
   return { names: skills, unreadable };

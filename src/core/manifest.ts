@@ -27,8 +27,12 @@ export async function listLocalSkillNames(homeDir: string, create = true): Promi
     .sort();
 }
 
-export async function hashSkillDirectory(skillDir: string): Promise<string> {
-  const files = await collectFileEntries(skillDir);
+export function isGitMetadata(name: string): boolean {
+  return name.toLowerCase() === '.git';
+}
+
+export async function hashSkillDirectory(skillDir: string, { excludeGitMetadata = false } = {}): Promise<string> {
+  const files = await collectFileEntries(skillDir, skillDir, excludeGitMetadata);
   const hash = createHash('md5');
 
   for (const file of files) {
@@ -521,11 +525,12 @@ interface FileEntry {
   contents: Buffer;
 }
 
-async function collectFileEntries(rootDir: string, currentDir = rootDir): Promise<FileEntry[]> {
+async function collectFileEntries(rootDir: string, currentDir: string, excludeGitMetadata: boolean): Promise<FileEntry[]> {
   const entries = await readdir(currentDir, { withFileTypes: true });
   const files: FileEntry[] = [];
 
   for (const entry of entries) {
+    if (excludeGitMetadata && isGitMetadata(entry.name)) continue;
     const fullPath = join(currentDir, entry.name);
 
     if (entry.isSymbolicLink()) {
@@ -533,7 +538,7 @@ async function collectFileEntries(rootDir: string, currentDir = rootDir): Promis
     }
 
     if (entry.isDirectory()) {
-      files.push(...(await collectFileEntries(rootDir, fullPath)));
+      files.push(...(await collectFileEntries(rootDir, fullPath, excludeGitMetadata)));
       continue;
     }
 

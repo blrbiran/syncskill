@@ -1,6 +1,6 @@
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -1232,5 +1232,88 @@ describe('INCLUDE_NOT_VISIBLE (spec 2026-12-02 §5.5)', () => {
       names: items[0]?.message.match(/nowhere|sourced|managed/g),
       canProceed: report.canProceed
     }).toEqual({ count: 1, severity: 'warning', names: ['nowhere'], canProceed: true });
+  });
+});
+
+describe('INCLUDE_NOT_VISIBLE follows Git checkout readability (#626/#629)', () => {
+  const testDir = join(tmpdir(), `config-doctor-git-include-${Date.now()}`);
+  const home = join(testDir, 'home');
+  const syncDir = join(home, '.syncskill');
+  const checkout = join(syncDir, '.sources', 'gitrepo', 'checkout');
+
+  async function snapshotTree(root: string): Promise<Record<string, string>> {
+    const entries: Record<string, string> = {};
+    async function walk(dir: string): Promise<void> {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name);
+        const key = relative(root, fullPath);
+        if (entry.isDirectory()) {
+          entries[key] = 'dir';
+          await walk(fullPath);
+        } else {
+          entries[key] = await readFile(fullPath, 'utf8');
+        }
+      }
+    }
+    await walk(root);
+    return entries;
+  }
+
+  afterEach(async () => {
+    await rm(testDir, { recursive: true, force: true });
+  });
+
+  it('counts managed and checkout-only content, and does not write fixture bytes', async () => {
+    await mkdir(join(syncDir, 'skills', 'managed'), { recursive: true });
+    await writeFile(join(syncDir, 'skills', 'managed', 'SKILL.md'), '# managed\n');
+    await mkdir(join(syncDir, 'skills', 'no-content'), { recursive: true });
+    await mkdir(join(checkout, '.git'), { recursive: true });
+    await writeFile(join(checkout, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    await mkdir(join(checkout, 'checkout-only'), { recursive: true });
+    await writeFile(join(checkout, 'checkout-only', 'SKILL.md'), '# checkout only\n');
+    const config = {
+      version: 1,
+      conflict_resolution: 'manual',
+      agents: {},
+      links: {},
+      servers: { alpha: { host: 'alpha.test', remote_agents: {}, skills: { include: ['managed', 'checkout-only', 'no-content', 'absent'] } } },
+      sources: { gitrepo: { type: 'git', url: 'https://example.invalid/git-repo.git', path: '.', branch: 'main' } }
+    } as unknown as SyncSkillConfig;
+    await writeFile(join(syncDir, 'config.json'), JSON.stringify(config));
+    const before = await snapshotTree(home);
+
+    const report = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+
+    const items = [...report.errors, ...report.warnings].filter((item) => item.code === DiagnosticCode.INCLUDE_NOT_VISIBLE);
+    const names = (items[0]?.message.match(/content: ([^(]+)(?: \(|$)/)?.[1] ?? '').trim().split(', ');
+    expect({
+      count: items.length,
+      names,
+      bytes: await snapshotTree(home)
+    }).toEqual({ count: 1, names: ['absent', 'no-content'], bytes: before });
+  });
+
+  it('names an unreadable Git source and still writes nothing', async () => {
+    await mkdir(syncDir, { recursive: true });
+    const config = {
+      version: 1,
+      conflict_resolution: 'manual',
+      agents: {},
+      links: {},
+      servers: { alpha: { host: 'alpha.test', remote_agents: {}, skills: { include: ['nowhere'] } } },
+      sources: { gitrepo: { type: 'git', url: 'https://example.invalid/git-repo.git', path: 'missing', branch: 'main' } }
+    } as unknown as SyncSkillConfig;
+    await writeFile(join(syncDir, 'config.json'), JSON.stringify(config));
+    const before = await snapshotTree(home);
+
+    const report = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+
+    const include = [...report.errors, ...report.warnings].find((item) => item.code === DiagnosticCode.INCLUDE_NOT_VISIBLE);
+    const unreadable = [...report.errors, ...report.warnings].find((item) => item.code === DiagnosticCode.SOURCE_UNREADABLE);
+    expect({
+      includeNamesSource: include?.message.includes('gitrepo') === true,
+      unreadableNamesSource: unreadable?.message.includes('gitrepo') === true,
+      bytes: await snapshotTree(home)
+    }).toEqual({ includeNamesSource: true, unreadableNamesSource: true, bytes: before });
   });
 });

@@ -158,7 +158,7 @@ console.log(createHash('md5').update(readFileSync(process.argv[2])).digest('hex'
     const row = observed.skills.s1;
     observed.skills.s1 = {
       ...row,
-      local_hash: await hashSkillDirectory(local),
+      local_hash: null,
       remote_hash: await hashSkillDirectory(remoteSkill(remote, 's1')),
       direction: 'conflict',
       status: 'conflict'
