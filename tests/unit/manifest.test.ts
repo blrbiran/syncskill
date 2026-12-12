@@ -46,6 +46,20 @@ describe('manifest hashing', () => {
     expect(withSymlink).toBe(withoutSymlink);
   });
 
+  it('rejects a Git path key the legacy JSON maps cannot represent', async () => {
+    const skillDir = await mkdtemp(join(tmpdir(), 'syncskill-manifest-'));
+    tempDirs.push(skillDir);
+    await writeFile(join(skillDir, 'SKILL.md'), '# fixture\n');
+    await writeFile(join(skillDir, 'constructor'), 'ordinary text\n');
+    await mkdir(join(skillDir, 'notes'));
+    await writeFile(join(skillDir, 'notes', '__proto__'), 'ordinary text\n');
+    await expect(hashSkillDirectory(skillDir, { excludeGitMetadata: true })).resolves.toMatch(/^[a-f0-9]{32}$/);
+
+    await writeFile(join(skillDir, '__proto__'), 'ordinary text\n');
+    await expect(hashSkillDirectory(skillDir, { excludeGitMetadata: true })).rejects.toThrow(/filename/);
+    await expect(hashSkillDirectory(skillDir)).resolves.toMatch(/^[a-f0-9]{32}$/);
+  });
+
   it('buildLocalSkillHashes returns hashes for all local skills in name order', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-manifest-'));
     tempDirs.push(homeDir);

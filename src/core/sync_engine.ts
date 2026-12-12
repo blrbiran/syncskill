@@ -1,6 +1,6 @@
 import { cp, lstat, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { getConfiguredServer, getSyncPaths, isAgentPathContained, loadConfig, type ConfiguredServer, type ConflictResolution } from '../config/config.js';
 import type { SyncSkillConfig } from '../config/types.js';
@@ -680,7 +680,7 @@ async function pushToServer(
             recursive: true, verbatimSymlinks: true, filter: (path) => {
               const name = basename(path);
               if (isGitMetadata(name)) return false;
-              if (!isRepresentableGitEntry(name)) throw new Error('E_SKILL_PATH_INVALID: Git payload contains an unsupported filename');
+              if (!isRepresentableGitEntry(name, dirname(path) === source.path)) throw new Error('E_SKILL_PATH_INVALID: Git payload contains an unsupported filename');
               return true;
             }
           });

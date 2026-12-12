@@ -72,7 +72,7 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
   const scans = new Map(await Promise.all(Object.entries(sources).map(async ([name, def]) =>
     [name, await scanSourceSkillEntries(homeDir, name, def)] as const
   )));
-  const bySkill = new Map<string, Array<{ source: string; path: string }>>();
+  const bySkill = new Map<string, Array<{ source: string; path?: string }>>();
   for (const [source, scan] of scans) {
     if (scan.unreadable || [...scan.invalidMarkers].some((skill) => !scan.ignored.has(skill))) unreadable.add(source);
     if (scan.checkout) gitCheckouts.add(scan.checkout);
@@ -80,6 +80,11 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
       const candidates = bySkill.get(entry.name) ?? [];
       candidates.push({ source, path: entry.absolutePath });
       bySkill.set(entry.name, candidates);
+    }
+    for (const name of scan.invalidMarkers) {
+      const candidates = bySkill.get(name) ?? [];
+      candidates.push({ source });
+      bySkill.set(name, candidates);
     }
   }
 
@@ -157,7 +162,7 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
 
     let directLocal = false;
     for (const { source, path } of candidates) {
-      if (scans.get(source)!.type !== 'local') continue;
+      if (path === undefined || scans.get(source)!.type !== 'local') continue;
       if (await readableMarker(path)) {
         const hash = await hashSkillDirectory(path).catch(() => null);
         if (hash !== null) {
@@ -178,10 +183,14 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
     }
     const { source, path } = git[0];
     const scan = scans.get(source)!;
-    const entry = await lstat(path).catch(() => null);
     const uncertainCompetitor = owner === undefined && [...scans].some(([other, candidate]) =>
       other !== source && plausible(other, name) && candidate.type !== 'http' && (candidate.unreadable || candidate.invalidMarkers.has(name)));
-    if (scan.unreadable || uncertainCompetitor || !scan.checkout || !entry) {
+    if (path === undefined || scan.unreadable || uncertainCompetitor || !scan.checkout) {
+      markUnresolved(name, source);
+      continue;
+    }
+    const entry = await lstat(path).catch(() => null);
+    if (!entry) {
       markUnresolved(name, source);
       continue;
     }

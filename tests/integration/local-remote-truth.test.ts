@@ -1385,9 +1385,32 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     expect(resultData(run)?.warnings).toContainEqual(expect.objectContaining({ code: 'local-presence-unverifiable', detail: expect.stringContaining('s') }));
   });
 
-  it('refuses a Git payload with a filename the two transports cannot represent consistently', async () => {
+  it.each(['ignored malformed marker', 'valid and malformed paths with the same name'])('retains the remote for %s', async (mode) => {
     const remote = await fixture();
-    await writeGitCheckout(remote, 'mine', { 's/SKILL.md': '# skill\n', 's/one\\two.txt': '# ordinary text\n' });
+    const ignored = mode === 'ignored malformed marker';
+    const checkout = await writeGitCheckout(remote, 'mine', ignored ? {} : { 'one/s/SKILL.md': '# checkout edit\n' });
+    await mkdir(join(checkout, 'two', 's'), { recursive: true });
+    await symlink('missing.md', join(checkout, 'two', 's', 'SKILL.md'));
+    await writeConfig(remote, {
+      include: ['s'], sources: { mine: { type: 'git', url: 'https://example.invalid/mine.git', path: '.', ...(ignored ? { ignore: ['s'] } : {}) } }
+    });
+    const destination = join(remote.remoteRoot, 'skills', 's');
+    const hash = await writeSkill(destination, '# prior\n');
+    await writeLocalManifest(remote, { s: row(hash) });
+    await writeRemoteManifest(remote, { s: row(hash) });
+
+    const status = runCli(remote, ['--json', 'status']);
+    const rows = (resultData(status)?.servers as Array<{ skills: Array<{ name: string }> }>)[0]?.skills;
+    const push = runCli(remote, ['--json', '--yes-destructive', 'push', 'alpha', '-y']);
+    expect(rows).toContainEqual(expect.objectContaining({ name: 's', local_presence: ignored ? 'ignored' : 'unverifiable', local_hash: null }));
+    expect(resultData(push)).toMatchObject({ pushed: [], deleted: [] });
+    expect(resultData(push)?.warnings).toContainEqual(expect.objectContaining({ code: ignored ? 'source-ignored-kept' : 'local-presence-unverifiable' }));
+    await expect(readFile(join(destination, 'SKILL.md'), 'utf8')).resolves.toBe('# prior\n');
+  });
+
+  it.each(['one\\two.txt', '__proto__'])('refuses a Git payload with an unrepresentable filename (%s)', async (filename) => {
+    const remote = await fixture();
+    await writeGitCheckout(remote, 'mine', { 's/SKILL.md': '# skill\n', [`s/${filename}`]: '# ordinary text\n' });
     await writeConfig(remote, { include: ['s'], sources: { mine: { type: 'git', url: 'https://example.invalid/mine.git', path: '.' } } });
     const run = runCli(remote, ['--json', 'push', 'alpha', '-y']);
     expect(await remoteSkillNames(remote), run.stdout + run.stderr).toEqual([]);

@@ -31,8 +31,9 @@ export function isGitMetadata(name: string): boolean {
   return name.toLowerCase() === '.git';
 }
 
-export function isRepresentableGitEntry(name: string): boolean {
-  return !name.includes('\\');
+export function isRepresentableGitEntry(name: string, atPayloadRoot: boolean): boolean {
+  // The legacy JSON maps assign relative paths as properties on ordinary objects.
+  return !name.includes('\\') && (!atPayloadRoot || name !== '__proto__');
 }
 
 export async function hashSkillDirectory(skillDir: string, { excludeGitMetadata = false } = {}): Promise<string> {
@@ -536,7 +537,7 @@ async function collectFileEntries(rootDir: string, currentDir: string, excludeGi
   for (const entry of entries) {
     if (excludeGitMetadata) {
       if (isGitMetadata(entry.name)) continue;
-      if (!isRepresentableGitEntry(entry.name)) throw new Error('Git payload contains a filename that cannot be transferred consistently');
+      if (!isRepresentableGitEntry(entry.name, currentDir === rootDir)) throw new Error('Git payload contains a filename that cannot be transferred consistently');
     }
     const fullPath = join(currentDir, entry.name);
 
