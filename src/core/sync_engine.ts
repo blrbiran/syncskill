@@ -4,7 +4,7 @@ import { basename, join } from 'node:path';
 
 import { getConfiguredServer, getSyncPaths, isAgentPathContained, loadConfig, type ConfiguredServer, type ConflictResolution } from '../config/config.js';
 import type { SyncSkillConfig } from '../config/types.js';
-import { buildSkillsRegistry } from '../source.js';
+import { buildSkillsRegistry, readableGitMarker } from '../source.js';
 import { applyResolution, keepLocalRefusal, reconcileManifest } from './conflict.js';
 import {
   applyRemoteSnapshot,
@@ -13,6 +13,7 @@ import {
   finalizePushedSkills,
   hashSkillDirectory,
   isGitMetadata,
+  isRepresentableGitEntry,
   loadManifestHistory,
   loadServerManifest,
   readStoredManifestUpdatedAt,
@@ -41,7 +42,7 @@ import {
 import { buildReceiverConfigPayload, createEmptyReceiverBackup, loadReceiverBackupIfExists, mergeConfiguredLinksIntoReceiverBackup, saveReceiverBackup } from './server.js';
 import { backupSkillBeforePull } from '../utils/backup.js';
 import { isNotFoundError } from '../utils/utils.js';
-import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, readableGitMarker, verifyGitSkill, type ResolvedLocalSkills } from './local-skills.js';
+import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, verifyGitSkill, type ResolvedLocalSkills } from './local-skills.js';
 import { planPush } from './push-plan.js';
 
 export interface SyncEngineOptions {
@@ -676,7 +677,12 @@ async function pushToServer(
           stagingRoot ??= await mkdtemp(join(tmpdir(), 'syncskill-git-push-'));
           const sourceDir = join(stagingRoot, skill);
           await cp(source.path, sourceDir, {
-            recursive: true, verbatimSymlinks: true, filter: (path) => !isGitMetadata(basename(path))
+            recursive: true, verbatimSymlinks: true, filter: (path) => {
+              const name = basename(path);
+              if (isGitMetadata(name)) return false;
+              if (!isRepresentableGitEntry(name)) throw new Error('E_SKILL_PATH_INVALID: Git payload contains an unsupported filename');
+              return true;
+            }
           });
           if (!await readableGitMarker(sourceDir) || await hashSkillDirectory(sourceDir) !== source.hash) {
             throw new Error('E_SKILL_PATH_INVALID: Git skill content changed since planning');
@@ -774,9 +780,10 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
   if (updated.remoteUnknown && options.json !== true) console.log(`  warning: remote-state-unknown: no syncskill receiver on ${serverName}; a dry run does not install one`);
   const pullWarnings: PushWarning[] = [];
+  const policy = resolveSingleServerConflictPolicy(config.conflict_resolution, options.onConflict);
   let manifest = await applyConflictPolicy(
     updated.manifest,
-    resolveSingleServerConflictPolicy(config.conflict_resolution, options.onConflict),
+    policy,
     updated.updatedAt,
     updated.resolved,
     options.preferLocalSkillsByServer?.[serverName] ?? [],
@@ -793,11 +800,21 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const reportedConflicts = options.onConflict === 'skip' ? [] : conflictedSkills;
   const direction = directionOf(config, serverName);
   const directionSkipped = new Set<string>();
-  const emptyRecovery = (skill: string) => options.onConflict === 'keep-remote' &&
-    updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill) && manifest.skills[skill]?.remote_hash != null;
+  const emptyRecovery = (skill: string) => {
+    const state = manifest.skills[skill];
+    return updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill) &&
+      state?.local_presence !== 'unverifiable' && state?.remote_hash != null && (state.direction === 'pull' || policy === 'keep-remote');
+  };
+  const emptyDestination = (skill: string) => updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill);
+  const canWriteEmptyDestination = (skill: string, target: string) => !emptyDestination(skill) ||
+    (emptyRecovery(skill) && readdir(target).then((entries) => entries.length === 0, () => false));
+  const unverifiedPulls = Object.entries(manifest.skills).flatMap(([skill, state]) =>
+    state.local_presence === 'unverifiable' && state.remote_hash !== null && state.remote_hash !== state.recorded_hash ? [skill] : []);
+
   const selectedPullSkills = uniqueSorted([
     ...listSkillsByDirection(manifest, 'pull'),
-    ...[...updated.resolved.emptyManaged].filter(emptyRecovery)
+    ...[...updated.resolved.emptyManaged].filter(emptyRecovery),
+    ...unverifiedPulls
   ]).filter(
     (skill) => {
       const selected = !skippedCrossServerSkills.has(skill) && !skippedConflictSkills.includes(skill);
@@ -818,15 +835,16 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     let code: PushWarning['code'];
     if (manifest.skills[skill]?.remote_presence === 'unverifiable') {
       code = 'remote-unverifiable';
+    } else if (manifest.skills[skill]?.local_presence === 'unverifiable') {
+      code = 'local-presence-unverifiable';
     } else if (isSourceBacked(updated.resolved, skill, homeDir, entry?.type === 'git' ? undefined : entry?.path)) {
       code = 'pull-source-backed';
-    } else if (deletion && (updated.resolved.gitFallbacks.has(skill) || updated.resolved.gitDiscoveryIncomplete)) {
+    } else if (deletion && updated.resolved.mayHaveGitFallback(skill)) {
       code = 'pull-git-checkout-kept';
     } else {
       const target = await checkedManagedTarget(homeDir, skill, updated.resolved, syncRoot);
       const unresolved = updated.resolved.unresolved.has(skill) && (deletion || !updated.resolved.skills.has(skill));
-      const empty = updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill);
-      if (target && !unresolved && (!empty || emptyRecovery(skill))) {
+      if (target && !unresolved && await canWriteEmptyDestination(skill, target)) {
         targets.set(skill, target);
         continue;
       }
@@ -922,7 +940,8 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
 
   const assertTargets = async (skills: string[]): Promise<void> => {
     for (const skill of skills) {
-      if (await checkedManagedTarget(homeDir, skill, updated.resolved, syncRoot) !== targets.get(skill)) {
+      const target = await checkedManagedTarget(homeDir, skill, updated.resolved, syncRoot);
+      if (!target || target !== targets.get(skill) || !await canWriteEmptyDestination(skill, target)) {
         throw new Error(`E_SKILL_PATH_INVALID: pull target for ${skill} changed after planning`);
       }
     }

@@ -31,6 +31,10 @@ export function isGitMetadata(name: string): boolean {
   return name.toLowerCase() === '.git';
 }
 
+export function isRepresentableGitEntry(name: string): boolean {
+  return !name.includes('\\');
+}
+
 export async function hashSkillDirectory(skillDir: string, { excludeGitMetadata = false } = {}): Promise<string> {
   const files = await collectFileEntries(skillDir, skillDir, excludeGitMetadata);
   const hash = createHash('md5');
@@ -530,7 +534,10 @@ async function collectFileEntries(rootDir: string, currentDir: string, excludeGi
   const files: FileEntry[] = [];
 
   for (const entry of entries) {
-    if (excludeGitMetadata && isGitMetadata(entry.name)) continue;
+    if (excludeGitMetadata) {
+      if (isGitMetadata(entry.name)) continue;
+      if (!isRepresentableGitEntry(entry.name)) throw new Error('Git payload contains a filename that cannot be transferred consistently');
+    }
     const fullPath = join(currentDir, entry.name);
 
     if (entry.isSymbolicLink()) {

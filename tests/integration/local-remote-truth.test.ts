@@ -20,12 +20,12 @@ async function writeSkill(dir: string, body: string): Promise<string> {
   return hashSkillDirectory(dir);
 }
 
-async function writeConfig(remote: LocalRemote, extra: { include?: string[]; sources?: Record<string, unknown>; links?: Record<string, string[]> } = {}): Promise<void> {
+async function writeConfig(remote: LocalRemote, extra: { include?: string[]; sources?: Record<string, unknown>; links?: Record<string, string[]>; conflict?: string; agents?: Record<string, string> } = {}): Promise<void> {
   await mkdir(join(remote.root, 'remote', 'agents', 'claude'), { recursive: true });
   const config = {
     version: 1,
-    conflict_resolution: 'manual',
-    agents: {},
+    conflict_resolution: extra.conflict ?? 'manual',
+    agents: extra.agents ?? {},
     links: extra.links ?? {},
     servers: {
       alpha: {
@@ -1260,12 +1260,13 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     });
   });
 
-  it('refuses managed writes when a rejected checkout alias overlaps the store', async () => {
+  it.each(['valid config', 'invalid config'])('refuses managed writes when a rejected checkout alias overlaps the store (%s)', async (mode) => {
     const { remote, checkout } = await pullFixture();
     const managed = join(remote.syncDir, 'skills', 's');
     await writeSkill(managed, '# s v1\n');
     await rename(checkout, `${checkout}.saved`);
     await symlink(managed, checkout);
+    if (mode === 'invalid config') await writeConfig(remote, { include: ['s', 'keep'], sources: { mine: { type: 'git', path: '.' } } });
     await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# remote edit\n');
     await enableLivePreview(remote);
 
@@ -1285,14 +1286,21 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     });
   });
 
-  it('recovers an empty real managed directory with explicit keep-remote', async () => {
+  it.each(['CLI policy', 'configured policy', 'recorded resolution'])('recovers an empty real managed directory with %s', async (mode) => {
     const { remote } = await pullFixture();
-    await writeConfig(remote, { include: ['s', 'keep'] });
+    await writeConfig(remote, { include: ['s', 'keep'], conflict: mode === 'configured policy' ? 'keep-remote' : undefined });
     const target = join(remote.syncDir, 'skills', 's');
     await mkdir(target);
-    await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# recovered\n');
-
-    const run = runCli(remote, ['--json', 'pull', 'alpha', '--on-conflict', 'keep-remote', '-y']);
+    const edited = await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# recovered\n');
+    if (mode === 'recorded resolution') {
+      const localManifest = join(remote.syncDir, 'manifests', 'alpha.json');
+      const manifest = JSON.parse(await readFile(localManifest, 'utf8'));
+      manifest.skills.s.remote_hash = edited;
+      await writeFile(localManifest, JSON.stringify(manifest));
+      const resolve = runCli(remote, ['--json', 'resolve', 's', '--remote']);
+      expect(resolve.status, resolve.stdout + resolve.stderr).toBe(0);
+    }
+    const run = runCli(remote, ['--json', 'pull', 'alpha', ...(mode === 'CLI policy' ? ['--on-conflict', 'keep-remote'] : []), '-y']);
     expect({ status: run.status, pulled: resultData(run)?.pulled, content: await readFile(join(target, 'SKILL.md'), 'utf8').catch(() => null) })
       .toEqual({ status: 0, pulled: [{ skill: 's', server: 'alpha' }], content: '# recovered\n' });
   });
@@ -1320,13 +1328,81 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     }).toEqual({ status: 0, paths: ['linked'], marker: 'content.md', content: '# linked content\n' });
   });
 
-  it.each(['checkout-only', 'managed shadow', 'unavailable checkout'])('retains the baseline and does not re-publish after remote deletion (%s)', async (local) => {
+  it('discovers a nested skill below a dangling parent marker and preserves its config link', async () => {
+    const remote = await fixture();
+    const checkout = await writeGitCheckout(remote, 'mine', { 'parent/nested/SKILL.md': '# nested\n', 'unusual/inner/SKILL.md': '# inner\n' });
+    await symlink('missing.md', join(checkout, 'parent', 'SKILL.md'));
+    await mkdir(join(checkout, 'unusual', 'SKILL.md'));
+    const prior = await writeSkill(join(remote.remoteRoot, 'skills', 'unusual'), '# retained\n');
+    await writeLocalManifest(remote, { unusual: row(prior) });
+    await writeRemoteManifest(remote, { unusual: row(prior) });
+    const agent = join(remote.syncDir, 'agent', 'skills');
+    await mkdir(agent, { recursive: true });
+    await writeConfig(remote, {
+      include: ['parent', 'nested', 'unusual', 'inner'], links: { nested: ['claude'], inner: ['claude'] }, agents: { claude: agent },
+      sources: { mine: { type: 'git', url: 'https://example.invalid/mine.git', path: '.' } }
+    });
+
+    const doctor = runCli(remote, ['doctor', '--fix', '-y']);
+    const config = JSON.parse(await readFile(join(remote.syncDir, 'config.json'), 'utf8'));
+    const push = runCli(remote, ['--json', '--yes-destructive', 'push', 'alpha', '-y']);
+    expect(config.links.nested, doctor.stdout + doctor.stderr).toEqual(['claude']);
+    expect(config.links.inner).toEqual(['claude']);
+    expect(await remoteSkillNames(remote), push.stdout + push.stderr).toEqual(['inner', 'nested', 'unusual']);
+    expect(await readFile(join(remote.remoteRoot, 'skills', 'unusual', 'SKILL.md'), 'utf8')).toBe('# retained\n');
+    expect(doctor.stdout).toContain('mine');
+  });
+
+  it.each(['ignores', 'excluded by owner'] as const)('can pull and delete when an unreadable Git cache %s the skill', async (mode) => {
+    const { remote, checkout } = await pullFixture();
+    await rename(checkout, `${checkout}.saved`);
+    const sources: Record<string, unknown> = { mine: { type: 'git', url: 'https://example.invalid/mine.git', path: '.', ...(mode === 'ignores' ? { ignore: ['s', 'new'] } : {}) } };
+    if (mode === 'excluded by owner') {
+      await writeGitCheckout(remote, 'known', {});
+      sources.known = { type: 'git', url: 'https://example.invalid/known.git', path: '.' };
+      await writeOwnership(remote, { s: 'known' });
+    }
+    await writeConfig(remote, { include: ['s', 'keep', 'new'], sources });
+    const managed = join(remote.syncDir, 'skills');
+    await writeSkill(join(managed, 's'), '# s v1\n');
+    await rm(join(remote.remoteRoot, 'skills', 's'), { recursive: true });
+    if (mode === 'ignores') await writeSkill(join(remote.remoteRoot, 'skills', 'new'), '# new\n');
+
+    const run = runCli(remote, ['--json', 'pull', 'alpha', '--on-deletion', 'delete', '-y']);
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect(resultData(run)?.deleted).toEqual([{ skill: 's', server: 'alpha' }]);
+    await expect(access(join(managed, 's'))).rejects.toMatchObject({ code: 'ENOENT' });
+    if (mode === 'ignores') await expect(readFile(join(managed, 'new', 'SKILL.md'), 'utf8')).resolves.toBe('# new\n');
+  });
+
+  it('names the unverified local skill when an incomplete source prevents a pull', async () => {
+    const { remote, checkout } = await pullFixture();
+    await rename(checkout, `${checkout}.saved`);
+    await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# remote edit\n');
+    const run = runCli(remote, ['--json', 'pull', 'alpha', '-y']);
+    expect(run.status, run.stdout + run.stderr).toBe(6);
+    expect(resultData(run)?.skipped).toEqual([{ skill: 's', server: 'alpha' }]);
+    expect(resultData(run)?.warnings).toContainEqual(expect.objectContaining({ code: 'local-presence-unverifiable', detail: expect.stringContaining('s') }));
+  });
+
+  it('refuses a Git payload with a filename the two transports cannot represent consistently', async () => {
+    const remote = await fixture();
+    await writeGitCheckout(remote, 'mine', { 's/SKILL.md': '# skill\n', 's/one\\two.txt': '# ordinary text\n' });
+    await writeConfig(remote, { include: ['s'], sources: { mine: { type: 'git', url: 'https://example.invalid/mine.git', path: '.' } } });
+    const run = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    expect(await remoteSkillNames(remote), run.stdout + run.stderr).toEqual([]);
+    expect(await readCalls(remote)).not.toContainEqual(expect.stringMatching(/^rsync | import-skill /));
+    expect(resultData(run)?.warnings).toContainEqual(expect.objectContaining({ code: 'local-presence-unverifiable', detail: expect.stringContaining('mine') }));
+  });
+
+  it.each(['checkout-only', 'managed shadow', 'unavailable checkout', 'corrupt ownership'])('retains the baseline and does not re-publish after remote deletion (%s)', async (local) => {
     const { remote, checkout, hash } = await pullFixture();
     const managed = join(remote.syncDir, 'skills', 's');
     const shadow = local !== 'checkout-only';
     const retainedCheckout = local === 'unavailable checkout' ? `${checkout}.saved` : checkout;
     if (retainedCheckout !== checkout) await rename(checkout, retainedCheckout);
     if (shadow) await writeSkill(managed, '# s v1\n');
+    if (local === 'corrupt ownership') await writeFile(join(remote.syncDir, '.sources', 'skills.json'), '{');
     await rm(join(remote.remoteRoot, 'skills', 's'), { recursive: true, force: true });
 
     const pull = runCli(remote, ['--json', 'pull', 'alpha', '--on-deletion', 'delete', '-y']);
@@ -1334,6 +1410,7 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
       skills: Record<string, { local_hash: string | null; remote_hash: string | null; recorded_hash: string | null }>;
     };
     if (retainedCheckout !== checkout) await rename(retainedCheckout, checkout);
+    if (local === 'corrupt ownership') await writeOwnership(remote, { s: 'mine' });
     const push = runCli(remote, ['--json', 'push', 'alpha', '-y']);
 
     expect({

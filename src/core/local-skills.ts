@@ -1,10 +1,10 @@
-import { lstat, mkdir, readFile, readdir, readlink, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { lstat, mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join, relative } from 'node:path';
 
 import { getSyncPaths, isAgentPathContained, loadConfig, type SyncSkillConfig } from '../config/config.js';
-import { loadSkillOwnershipState, scanSourceSkillEntries } from '../source.js';
+import { loadSkillOwnershipState, readableGitMarker, scanSourceSkillEntries } from '../source.js';
 import { isNotFoundError } from '../utils/utils.js';
-import { hashSkillDirectory, isGitMetadata, type LocalPresence } from './manifest.js';
+import { hashSkillDirectory, type LocalPresence } from './manifest.js';
 
 interface GitSkill {
   origin: 'git';
@@ -24,8 +24,8 @@ export interface ResolvedLocalSkills {
   ignored: Set<string>;
   unresolved: Set<string>;
   emptyManaged: Set<string>;
-  sourceDiscoveryIncomplete: boolean;
-  gitDiscoveryIncomplete: boolean;
+  sourceUnverified: (skill: string) => boolean;
+  mayHaveGitFallback: (skill: string) => boolean;
   sourcesComplete: boolean;
   unreadableSources: string[];
 }
@@ -39,41 +39,6 @@ async function readableMarker(path: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export async function readableGitMarker(path: string): Promise<boolean> {
-  let current = path;
-  let components = ['SKILL.md'];
-  let links = 0;
-  try {
-    while (components.length > 0) {
-      const name = components.shift()!;
-      if (name === '' || name === '.') continue;
-      if (name === '..') {
-        if (current === path) return false;
-        current = dirname(current);
-        continue;
-      }
-      if (isGitMetadata(name)) return false;
-      const target = join(current, name);
-      const entry = await lstat(target);
-      if (entry.isSymbolicLink()) {
-        const destination = await readlink(target);
-        if (isAbsolute(destination) || ++links > 40) return false;
-        components = [...destination.split(sep), ...components];
-      } else if (components.length > 0) {
-        if (!entry.isDirectory()) return false;
-        current = target;
-      } else {
-        if (!entry.isFile()) return false;
-        await readFile(target);
-        return true;
-      }
-    }
-  } catch {
-    return false;
-  }
-  return false;
 }
 
 export async function verifyGitSkill(skill: GitSkill): Promise<boolean> {
@@ -94,8 +59,9 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
   const ignored = new Set<string>();
   const unresolved = new Set<string>();
   const emptyManaged = new Set<string>();
-  let sourceDiscoveryIncomplete = false;
-  let gitDiscoveryIncomplete = false;
+  let managedDiscoveryIncomplete = false;
+  let ownershipUnreadable = false;
+  let owners: Record<string, string> = {};
   const unreadable = new Set<string>();
   const markUnresolved = (name: string, source: string) => {
     unresolved.add(name);
@@ -108,11 +74,7 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
   )));
   const bySkill = new Map<string, Array<{ source: string; path: string }>>();
   for (const [source, scan] of scans) {
-    if (scan.unreadable) {
-      sourceDiscoveryIncomplete = true;
-      if (scan.type === 'git') gitDiscoveryIncomplete = true;
-      unreadable.add(source);
-    }
+    if (scan.unreadable || [...scan.invalidMarkers].some((skill) => !scan.ignored.has(skill))) unreadable.add(source);
     if (scan.checkout) gitCheckouts.add(scan.checkout);
     for (const entry of scan.entries) {
       const candidates = bySkill.get(entry.name) ?? [];
@@ -125,7 +87,7 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
     if (isNotFoundError(error)) {
       if (create) await mkdir(skillsDir, { recursive: true });
     } else {
-      sourceDiscoveryIncomplete = true;
+      managedDiscoveryIncomplete = true;
       unreadable.add('managed skills');
     }
     return null;
@@ -133,11 +95,11 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
   if (managedRoot) {
     const root = await realpath(skillsDir).catch(() => null);
     if (!managedRoot.isDirectory() || !root) {
-      sourceDiscoveryIncomplete = true;
+      managedDiscoveryIncomplete = true;
       unreadable.add('managed skills');
     } else {
       const entries = await readdir(root, { withFileTypes: true }).catch(() => {
-        sourceDiscoveryIncomplete = true;
+        managedDiscoveryIncomplete = true;
         unreadable.add('managed skills');
         return [];
       });
@@ -161,16 +123,25 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
     }
   }
 
-  let owners: Record<string, string> = {};
+  const ownerFor = (skill: string) => Object.hasOwn(owners, skill) ? owners[skill] : undefined;
+  const plausible = (source: string, skill: string) => {
+    const owner = ownerFor(skill);
+    return (owner === undefined || owner === source) && !scans.get(source)?.ignored.has(skill);
+  };
+  const sourceUnverified = (skill: string) => managedDiscoveryIncomplete || ownershipUnreadable ||
+    [...scans].some(([source, scan]) => plausible(source, skill) && (scan.unreadable || scan.invalidMarkers.has(skill)));
+  const mayHaveGitFallback = (skill: string) => gitFallbacks.has(skill) || [...scans].some(([source, scan]) =>
+    scan.type === 'git' && plausible(source, skill) &&
+    (scan.unreadable || scan.invalidMarkers.has(skill) || (ownershipUnreadable && bySkill.get(skill)?.some((entry) => entry.source === source))));
   try {
     owners = (await loadSkillOwnershipState(homeDir)).owners;
   } catch {
+    ownershipUnreadable = true;
     unreadable.add('skill ownership');
-    for (const name of bySkill.keys()) if (!skills.has(name)) unresolved.add(name);
-    return { skills, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceDiscoveryIncomplete: true, gitDiscoveryIncomplete, sourcesComplete: false, unreadableSources: [...unreadable].sort() };
+    return { skills, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceUnverified, mayHaveGitFallback, sourcesComplete: false, unreadableSources: [...unreadable].sort() };
   }
   for (const name of new Set([...bySkill.keys(), ...Object.keys(owners)])) {
-    const owner = Object.hasOwn(owners, name) ? owners[name] : undefined;
+    const owner = ownerFor(name);
     const discovered = bySkill.get(name) ?? [];
     const candidates = discovered.filter(({ source }) => (owner === undefined || owner === source) && !scans.get(source)!.ignored.has(name));
     const managed = skills.has(name);
@@ -209,7 +180,7 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
     const scan = scans.get(source)!;
     const entry = await lstat(path).catch(() => null);
     const uncertainCompetitor = owner === undefined && [...scans].some(([other, candidate]) =>
-      other !== source && candidate.unreadable && candidate.type !== 'http' && !candidate.ignored.has(name));
+      other !== source && plausible(other, name) && candidate.type !== 'http' && (candidate.unreadable || candidate.invalidMarkers.has(name)));
     if (scan.unreadable || uncertainCompetitor || !scan.checkout || !entry) {
       markUnresolved(name, source);
       continue;
@@ -225,7 +196,7 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
     unresolved.delete(name);
   }
 
-  return { skills, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceDiscoveryIncomplete, gitDiscoveryIncomplete, sourcesComplete: unreadable.size === 0, unreadableSources: [...unreadable].sort() };
+  return { skills, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceUnverified, mayHaveGitFallback, sourcesComplete: unreadable.size === 0, unreadableSources: [...unreadable].sort() };
 }
 
 export async function hasReadableSkillFile(resolved: ResolvedLocalSkills, skill: string): Promise<boolean> {
@@ -237,7 +208,7 @@ export async function hasReadableSkillFile(resolved: ResolvedLocalSkills, skill:
 export function presenceOf(resolved: ResolvedLocalSkills, skill: string): LocalPresence {
   if (resolved.skills.has(skill)) return 'present';
   if (resolved.ignored.has(skill)) return 'ignored';
-  if (resolved.unresolved.has(skill) || resolved.sourceDiscoveryIncomplete) return 'unverifiable';
+  if (resolved.unresolved.has(skill) || resolved.sourceUnverified(skill)) return 'unverifiable';
   return 'missing';
 }
 

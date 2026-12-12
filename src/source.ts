@@ -184,24 +184,62 @@ function createConcurrencyLimiter(limit: number): <T>(work: () => Promise<T>) =>
   };
 }
 
+export async function readableGitMarker(path: string): Promise<boolean> {
+  let current = path;
+  let components = ['SKILL.md'];
+  let links = 0;
+  try {
+    while (components.length > 0) {
+      const name = components.shift()!;
+      if (name === '' || name === '.') continue;
+      if (name === '..') {
+        if (current === path) return false;
+        current = dirname(current);
+        continue;
+      }
+      if (isGitMetadata(name)) return false;
+      const target = join(current, name);
+      const entry = await lstat(target);
+      if (entry.isSymbolicLink()) {
+        const destination = await readlink(target);
+        if (isAbsolute(destination) || ++links > 40) return false;
+        components = [...destination.split(sep), ...components];
+      } else if (components.length > 0) {
+        if (!entry.isDirectory()) return false;
+        current = target;
+      } else {
+        if (!entry.isFile()) return false;
+        await readFile(target);
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+type InvalidGitMarker = (dir: string) => void;
+
+async function hasSkillMarker(dir: string, onReadFailure?: () => void, invalidGitMarker?: InvalidGitMarker): Promise<boolean> {
+  const path = join(dir, 'SKILL.md');
+  try {
+    if (!invalidGitMarker) return (await stat(path)).isFile();
+    await lstat(path);
+    if (await readableGitMarker(dir)) return true;
+    invalidGitMarker(dir);
+  } catch (error) {
+    if (!isNotFoundError(error)) onReadFailure?.();
+  }
+  return false;
+}
+
 /**
  * Recursively scan a directory for skills (directories containing SKILL.md).
  * Returns all discovered skills with their paths.
  */
-export async function scanSkillsInDirectory(baseDir: string, onReadFailure?: () => void, includeMarkerLinks = false): Promise<DiscoveredSkill[]> {
+export async function scanSkillsInDirectory(baseDir: string, onReadFailure?: () => void, invalidGitMarker?: InvalidGitMarker): Promise<DiscoveredSkill[]> {
   const runLimited = createConcurrencyLimiter(SCAN_CONCURRENCY);
-
-  async function hasSkillFile(dir: string): Promise<boolean> {
-    return runLimited(async () => {
-      try {
-        const marker = await (includeMarkerLinks ? lstat : stat)(join(dir, 'SKILL.md'));
-        return marker.isFile() || (includeMarkerLinks && marker.isSymbolicLink());
-      } catch (error) {
-        if (!isNotFoundError(error)) onReadFailure?.();
-        return false;
-      }
-    });
-  }
 
   async function scanDir(dir: string, relPath: string = ''): Promise<DiscoveredSkill[]> {
     const entries = await runLimited(() => readdir(dir, { withFileTypes: true })).catch(() => {
@@ -221,7 +259,7 @@ export async function scanSkillsInDirectory(baseDir: string, onReadFailure?: () 
         const fullPath = join(dir, entry.name);
         const relativePath = relPath ? `${relPath}/${entry.name}` : entry.name;
 
-        if (await hasSkillFile(fullPath)) {
+        if (await runLimited(() => hasSkillMarker(fullPath, onReadFailure, invalidGitMarker))) {
           return [{
             name: entry.name,
             relativePath,
@@ -245,8 +283,8 @@ export async function scanSkillsInDirectory(baseDir: string, onReadFailure?: () 
  * Recursively scan a source directory for skills (directories containing SKILL.md).
  * Returns all discovered skills sorted by name.
  */
-export async function scanSkillsInSource(sourceDir: string, onReadFailure?: () => void, includeMarkerLinks = false): Promise<DiscoveredSkill[]> {
-  const skills = await scanSkillsInDirectory(sourceDir, onReadFailure, includeMarkerLinks);
+export async function scanSkillsInSource(sourceDir: string, onReadFailure?: () => void, invalidGitMarker?: InvalidGitMarker): Promise<DiscoveredSkill[]> {
+  const skills = await scanSkillsInDirectory(sourceDir, onReadFailure, invalidGitMarker);
   return skills.sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -278,15 +316,11 @@ export async function discoverMaterializedSkillEntries(
   source: SourceDefinition,
   sourceRoot: string,
   onReadFailure?: () => void,
-  includeMarkerLinks = false
+  invalidGitMarker?: InvalidGitMarker
 ): Promise<DiscoveredSkill[]> {
-  const discoveredSkills = await scanSkillsInSource(sourceRoot, onReadFailure, includeMarkerLinks);
+  const discoveredSkills = await scanSkillsInSource(sourceRoot, onReadFailure, invalidGitMarker);
 
-  const rootMarker = await (includeMarkerLinks ? lstat : stat)(join(sourceRoot, 'SKILL.md')).catch((error: unknown) => {
-    if (!isNotFoundError(error)) onReadFailure?.();
-    return null;
-  });
-  if (rootMarker && (rootMarker.isFile() || (includeMarkerLinks && rootMarker.isSymbolicLink()))) {
+  if (await hasSkillMarker(sourceRoot, onReadFailure, invalidGitMarker)) {
     discoveredSkills.push({
       name: inferRootSkillName(sourceName, source),
       relativePath: '.',
@@ -2423,6 +2457,7 @@ export interface SourceSkillScan {
   checkout?: string;
   entries: DiscoveredSkill[];
   ignored: Set<string>;
+  invalidMarkers: Set<string>;
   unreadable: boolean;
 }
 
@@ -2432,24 +2467,29 @@ export async function scanSourceSkillEntries(homeDir: string, name: string, sour
     type: source?.type ?? (isRecord(sourceDef) && sourceDef.type === 'git' ? 'git' : undefined),
     entries: [],
     ignored: new Set(getConfiguredIgnoredSkills(sourceDef)),
+    invalidMarkers: new Set(),
     unreadable: true
   };
-  if (!source) return scan;
-
   try {
+    if (scan.type === 'git') {
+      if (!name || name !== basename(name) || name === '.' || name === '..') return scan;
+      scan.checkout = await realpath(getGitCheckoutDir(homeDir, name));
+    }
+    if (!source) return scan;
     let root = getMaterializedRootPath(homeDir, name, source);
     if (source.type === 'git') {
       const syncDir = getSyncPaths(homeDir).syncDir;
       const checkout = getGitCheckoutDir(homeDir, name);
-      if (name !== basename(name) || name === '.' || name === '..') return scan;
-      scan.checkout = await realpath(checkout);
       const canonicalCheckout = join(await realpath(syncDir), relative(syncDir, checkout));
       if (scan.checkout !== canonicalCheckout || !(await lstat(checkout)).isDirectory() || isAbsolute(source.path) || !isAgentPathContained(root, checkout)) return scan;
       root = await realpath(root);
       if (!isAgentPathContained(root, canonicalCheckout) || relative(canonicalCheckout, root).split(sep).some(isGitMetadata)) return scan;
     }
     let incomplete = false;
-    scan.entries = await discoverMaterializedSkillEntries(name, source, root, () => { incomplete = true; }, source.type === 'git');
+    const invalidGitMarker: InvalidGitMarker | undefined = source.type === 'git' ? (dir) => {
+      scan.invalidMarkers.add(dir === root ? inferRootSkillName(name, source) : basename(dir));
+    } : undefined;
+    scan.entries = await discoverMaterializedSkillEntries(name, source, root, () => { incomplete = true; }, invalidGitMarker);
     scan.unreadable = incomplete;
   } catch {
     // An unavailable cache is not evidence that a skill was removed.
@@ -2463,9 +2503,9 @@ export async function scanSourceSkills(
   name: string,
   sourceDef: unknown
 ): Promise<{ skills: string[]; ignored: string[]; unreadable: boolean }> {
-  const { entries, ignored, unreadable } = await scanSourceSkillEntries(homeDir, name, sourceDef);
+  const { entries, ignored, unreadable, invalidMarkers } = await scanSourceSkillEntries(homeDir, name, sourceDef);
   const names = [...new Set(entries.map((entry) => entry.name))].sort();
-  return { skills: names.filter((skill) => !ignored.has(skill)), ignored: names.filter((skill) => ignored.has(skill)), unreadable };
+  return { skills: names.filter((skill) => !ignored.has(skill)), ignored: names.filter((skill) => ignored.has(skill)), unreadable: unreadable || [...invalidMarkers].some((skill) => !ignored.has(skill)) };
 }
 
 export async function discoverActiveSourceSkillNames(
