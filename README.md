@@ -6,6 +6,13 @@ Syncskill is a CLI for managing AI agent skills. Keep a skill in one place, link
 
 Use Syncskill if you maintain skills across multiple agent directories, such as those used by Claude Code, Codex, or Hermes. The CLI runs on its own. If you use Orca, it can call Syncskill to give each run its own skill snapshot.
 
+## For agents and automation
+
+Start with the [Automation guide](docs/automation.md): use `--no-interactive`, parse JSONL on supported commands, and
+check the exit code as well as the final result. Review `--plan install` output before applying the saved plan with
+`--apply`. The [isolated plan → snapshot example](docs/automation.md#plan-and-apply) verifies the copied bundled skill
+and its lock file under a temporary root, without linking into your usual agent directories or connecting over SSH.
+
 ## Install from source
 
 Use Node.js 22.13+ in the 22.x LTS line, or Node.js 24 LTS. With Git and npm installed, run:

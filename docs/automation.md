@@ -4,14 +4,42 @@ Use Syncskill in scripts and agent workflows with `--no-interactive` and `--json
 
 ## Plan and apply
 
-Use `--plan` with `install` to review what would change. Save the plan for `--apply` when execution follows approval or happens in a separate run.
+Use `--plan` with `install` to review what would change. Save the plan for `--apply` when execution follows approval or
+happens in a separate run. Run both commands against the same runtime root.
+
+From a [built source checkout](../README.md#install-from-source), make a fresh store for the bundled skill. The plan is
+one JSON document, not the JSONL event stream described below. Run the next block only if planning succeeds and you
+approve the plan.
 
 ```bash
-plan_dir=$(mktemp -d "${TMPDIR:-/tmp}/syncskill-plan.XXXXXXXX")
-syncskill --plan install self > "$plan_dir/install.json"
-# After reviewing the plan
-syncskill --apply "$plan_dir/install.json" install self
+ss() { env -u SYNCSKILL_CONFIG node dist/index.js --no-interactive --sync-dir "${work:?Create a temporary root first}/store" "$@"; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/syncskill-plan.XXXXXXXX") &&
+  ss init --skip-scan --skip-self &&
+  ss --plan install self > "$work/install.json" &&
+  cat "$work/install.json"
 ```
+
+In the same shell, apply the reviewed plan, then copy the installed skill to a fresh target and verify the output:
+
+```bash
+ss --apply "$work/install.json" install self &&
+  ss inject --skills syncskill --target "$work/snapshot" &&
+  cmp skills/syncskill/SKILL.md "$work/snapshot/syncskill/SKILL.md" &&
+  node -e '
+    const assert = require("node:assert/strict");
+    const { skills } = require(process.argv[1]);
+    assert.equal(skills.length, 1);
+    const [skill] = skills;
+    assert.equal(skill.name, "syncskill");
+    assert.match(skill.content_md5, /^[a-f0-9]{32}$/);
+    assert.equal(skill.source, null);
+    assert.equal(skill.resolved_commit, null);
+  ' "$work/snapshot/syncskill-lock.json"
+```
+
+Exit `0` confirms the copied `SKILL.md` matches and the lock records the bundled skill with a content digest and no Git
+source. No SSH or external skill source is needed. See [profiles and injection](usage-guide.md#profiles-and-injection)
+for named skill sets and snapshot rules.
 
 Use the same flags with `install <url-or-path>` for external sources. If the plan contains an unresolved skill selection, provide the choices using `--resolutions <path>`. Both `--apply` and `--resolutions` accept `-` to read from stdin.
 
