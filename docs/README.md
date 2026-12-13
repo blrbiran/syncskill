@@ -7,7 +7,8 @@ Documentation for the syncskill CLI tool.
 | Guide | Description |
 |-------|-------------|
 | [Usage Guide](usage-guide.md) | CLI commands, workflows, and examples |
-| [Configuration Guide](config-guide.md) | config.json reference and directory structure |
+| [Configuration Guide](config-guide.md) | `config.json`, runtime paths, and environment variables |
+| [Automation Guide](automation.md) | Plan and apply, JSONL output, and exit codes |
 | [Design Guide](design-guide.md) | Architecture, module responsibilities, and sync protocol |
 
 ## Quick Links

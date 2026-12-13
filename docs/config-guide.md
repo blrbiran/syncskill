@@ -2,41 +2,26 @@
 
 `syncskill` stores its runtime state under `~/.syncskill/` by default. The main configuration file is `~/.syncskill/config.json`.
 
-You can override these locations with environment variables:
+## Runtime paths
 
-- `SYNCSKILL_DIR` - override the runtime directory root
-- `SYNCSKILL_CONFIG` - override the config file path
+Pass `--sync-dir <absolute-directory>` or set `SYNCSKILL_DIR` to relocate the runtime directory. The flag takes precedence. The CLI also uses `<sync-dir>/.agent-home` to resolve local `~`-relative agent directories, including `.agents/skills/`. Configured agent paths that resolve outside the relocated runtime directory are refused.
 
-Note: v2 uses JSON-only config. If you still have an older `config.yaml`, any config write operation automatically migrates it to `config.json` and removes the legacy YAML file.
+For compatibility, `--config <path>` and `SYNCSKILL_CONFIG` accept paths named `config.json` or `config.yaml` and use their parent directory as the runtime root. Other filenames, or a config path and sync directory pointing to different roots, are refused with `E_USAGE_CONFIG_PATH` (exit `2`). Syncskill reads legacy YAML when JSON is absent and migrates it to `config.json` on the next config write.
 
-## AI Agent Integration
+## Environment variables
 
-For automation and agent handoff workflows, combine the JSON config format with the v2 global execution flags:
+| Variable | Effect |
+| --- | --- |
+| `SYNCSKILL_DIR` | Relocate the runtime directory and local agent home. |
+| `SYNCSKILL_CONFIG` | Set the compatibility config path described above. |
+| `SYNCSKILL_JSON=1` | Enable JSONL output. |
+| `SYNCSKILL_NO_INTERACTIVE=1` | Disable interactive prompts. |
+| `SYNCSKILL_STRICT=1` | Treat supported partial skip results as exit code `6`. |
+| `SYNCSKILL_PULL_BACKUP=0` or `1` | Disable or force [pre-pull backups](#pull_backup). |
+| `SYNCSKILL_SSH_CONTROL_DIR` | Set the [SSH control socket directory](#ssh_defaults). |
+| `SYNCSKILL_SSH_MULTIPLEX=0` | Disable Syncskill's [SSH connection sharing](#ssh_defaults). |
 
-```bash
-# Stream machine-readable events
-syncskill --json status
-
-# Refuse prompts in CI or agent runs
-syncskill --no-interactive link build
-
-# Generate a plan, save it, and execute it
-syncskill --plan install self > /tmp/syncskill.plan.json
-syncskill --plan install https://github.com/org/skills-repo > /tmp/external-install.plan.json
-
-# Execute saved plans later
-syncskill --apply /tmp/syncskill.plan.json install self
-syncskill --apply /tmp/external-install.plan.json --resolutions /tmp/install.resolutions.json install https://github.com/org/skills-repo
-```
-
-Use `--resolutions <path>` when a generated plan contains unresolved items that should be answered by another agent or approval step. External installs can produce unresolved skill-selection items that must be resolved before `--apply` executes.
-
-Environment variables also support automation:
-
-- `SYNCSKILL_JSON` - enable JSONL output mode
-- `SYNCSKILL_NO_INTERACTIVE` - disable prompts
-- `SYNCSKILL_STRICT` - treat partial skip results as exit code 6 when set to `1`
-- `SYNCSKILL_PULL_BACKUP` - disable (`0`) or force (`1`) local pre-pull backups for `pull` / `sync`
+Use the [automation guide](automation.md) for plan/apply examples, JSONL output, and exit codes.
 
 ## Directory Structure
 
@@ -63,7 +48,7 @@ Default layout:
 └── .tmp/                          # Temporary files (auto-cleaned)
 ```
 
-If `SYNCSKILL_DIR` is set, the same structure is created under that directory instead.
+With `--sync-dir` or `SYNCSKILL_DIR`, this structure lives under the override directory alongside `.agent-home` if local agent directories have been created there.
 
 Backup notes:
 
@@ -72,6 +57,8 @@ Backup notes:
 - `~/.syncskill/.backups/skills/<skill-name>/pre-restore/` stores the current local skill state immediately before `restore <skill>` replays the latest pre-pull backup.
 
 ## Configuration Shape
+
+Inspect the runtime config with `syncskill config show`. Use `syncskill config set <key> <value>` to edit it and `syncskill config set --show-paths` to list accepted paths. An unknown path such as `servers.alpha.skill.include`, or a path under an unconfigured server, fails with `E_USAGE_CONFIG_KEY` (exit `2`) without writing the config.
 
 The config model includes these top-level keys:
 
@@ -82,6 +69,9 @@ The config model includes these top-level keys:
 - `links` - Skill to agent link mappings
 - `servers` - Remote server configurations
 - `sources` - External skill sources
+- `profiles` - Named skill sets for injection
+- `pull_backup` - Local pre-pull backups
+- `ssh_defaults` - Shared SSH connection settings
 
 `config.sources[*].path` stores the relative source-root subdirectory currently managed for that source.
 
@@ -147,7 +137,7 @@ Supported values:
 
 ### `agents`
 
-Maps local agent names to their skill directories. `syncskill init` auto-detects known agent homes:
+Maps local agent names to their skill directories. `syncskill init` auto-detects known agent directories under your home by default. With a runtime override, the same paths are relative to `<sync-dir>/.agent-home`.
 
 - `claude` -> `~/.claude/skills`
 - `agents` -> `~/.agents/skills`
@@ -229,9 +219,7 @@ A skill can target the shared directory, one or more named agents, or both. For 
 
 #### Config vs Actual Symlinks
 
-The `links` configuration defines *desired* state, not actual symlinks. Modifying `config.links` (via `link set`, `link add`, `link remove`, `link clear`, or the matrix editor) only updates `config.json` — it does not create or remove symlinks immediately.
-
-To synchronize actual symlinks with the configuration, run the `link build` subcommand:
+The `links` field records desired assignments. Link commands such as `link set` and `link remove` also apply the change to the relevant skill when they run. If you edit `config.json` directly or need to reconcile all configured links, run `link build`.
 
 ```bash
 # Reconcile all links
@@ -261,17 +249,28 @@ syncskill link build -y
 Example workflow:
 
 ```bash
-# 1. Update desired links in config.json
-syncskill link set my-skill claude
-
-# 2. Preview the reconciliation
+# After editing links in config.json, preview the reconciliation
 syncskill link build --dry-run
 # Output: Would remove stale link: /Users/alice/.qoder/skills/my-skill
 
-# 3. Apply the change
+# Apply the change
 syncskill link build
 # Prompts: Remove stale link /Users/alice/.qoder/skills/my-skill? [y/N]
 ```
+
+### `profiles`
+
+Maps profile names to arrays of skill names. Use `syncskill profile set <name> <skills...>` to define a profile and `syncskill inject --profile <name> --target <dir>` to copy its skills into a project. See [profiles and injection](usage-guide.md#profiles-and-injection).
+
+### `pull_backup`
+
+Set `pull_backup` to `false` to disable the local snapshot normally saved before `pull` or `sync` overwrites a managed skill. `SYNCSKILL_PULL_BACKUP=0` disables the backup, and `SYNCSKILL_PULL_BACKUP=1` forces it. Backups live under `.backups/skills/<skill>/pre-pull/` in the runtime directory.
+
+### `ssh_defaults`
+
+Set `port` or `identity_file` to provide defaults for servers that omit those fields. Set `multiplex` to `false` with `syncskill config set ssh_defaults.multiplex false`, or set `SYNCSKILL_SSH_MULTIPLEX=0`, to leave multiplexing settings to OpenSSH. Syncskill does not use its multiplexing options on Windows.
+
+On supported platforms, Syncskill defaults to `/tmp/syncskill-<uid>/%C` for the control socket path and sets a `ControlPersist` of 60 seconds. Use `SYNCSKILL_SSH_CONTROL_DIR` to change the directory. Syncskill creates the socket directory with mode `0700`. It falls back to separate connections if the directory is a symlink, is owned by another user, permits access by other users, or would cause the socket path to exceed the 104-byte limit.
 
 ### `servers`
 
@@ -435,30 +434,14 @@ The `recorded_hash` serves as a 3-way merge base:
 
 This design handles external operations (like `git checkout`) correctly: even if local files are reverted, `recorded_hash` remains unchanged, so the system detects the local change.
 
-## Exit Codes
-
-CLI commands use the following exit codes:
-
-| Code | Meaning |
-|------|---------|
-| `0` | Success |
-| `1` | Unclassified error (for example `E_UNEXPECTED`, `E_RESTORE_FAILED`) |
-| `2` | Usage error: bad arguments, or a named skill, source, profile, agent or remote that does not exist |
-| `3` | Config error: corrupt config or manifest history, a path outside the sync dir, no servers configured, or `doctor` found an error |
-| `4` | Needs input that `--no-interactive` cannot give |
-| `5` | Network or SSH error, timeout |
-| `6` | Dirty source or safety protection skipped the operation |
-| `7` | Unresolved conflict, or the target is already occupied |
-| `8` | Remote inconsistent: the remote Node.js is missing or too old, the receiver is outdated, or the remote root cannot be created |
-
-The error code behind each exit code is listed in [design-guide.md](design-guide.md#exit-codes).
+See the [automation guide](automation.md#exit-codes) for process exit codes.
 
 ## Install from Source
 
 To install from source during local development:
 
 ```bash
-npm install
+npm ci
 npm run build
 npm link
 syncskill --help

@@ -12,28 +12,11 @@ syncskill scan
 syncskill link build
 ```
 
-After `init`, local state lives under `~/.syncskill/` by default, including the managed skill tree, manifests, and `config.json`. Set `SYNCSKILL_DIR` (or `--sync-dir`) to an absolute path to relocate the whole runtime directory; agent skill directories still resolve under `HOME`. `--config` / `SYNCSKILL_CONFIG` are kept for scripts written against the mature CLI: a path whose file name is `config.json` or `config.yaml` is treated as `--sync-dir <its directory>`; any other file name is refused with `E_USAGE_CONFIG_PATH` and the `--sync-dir` alternative.
+After `init`, local state lives under `~/.syncskill/` by default. To try the CLI in isolation, follow the [first snapshot walkthrough](../README.md#create-your-first-skill-snapshot).
 
-## AI Agent Integration
+Pass an absolute path to `--sync-dir` or set `SYNCSKILL_DIR` to relocate the runtime directory. Local agent paths relative to `~` resolve under `<sync-dir>/.agent-home`, including the shared target at `<sync-dir>/.agent-home/.agents/skills/`. The CLI refuses configured agent paths that resolve outside the relocated runtime directory. See [runtime paths](config-guide.md#runtime-paths) for the `--config` compatibility alias.
 
-v2 adds automation-friendly global flags and environment variables so AI agents can separate planning from execution and avoid hanging on prompts.
-
-```bash
-# Preview the plan without changing files
-syncskill --plan install self
-syncskill --plan install https://github.com/org/skills-repo
-
-# Save the plan, then execute it
-syncskill --plan install https://github.com/org/skills-repo > /tmp/install.plan.json
-
-# Execute a previously generated plan
-syncskill --apply /tmp/install.plan.json --resolutions /tmp/install.resolutions.json install https://github.com/org/skills-repo
-
-# Non-interactive JSON mode for agents and scripts
-syncskill --json --no-interactive link list
-```
-
-Prefer `--json` for machine-readable output and `--no-interactive` when a command must fail instead of prompting. Use `--plan`, `--apply`, and `--resolutions <path>` when your workflow needs approval or handoff between one agent that plans and another that executes. External installs may require `--resolutions` when the generated plan contains unresolved skill selection.
+For scripts that need to preview or approve installs before writing, see [plan and apply](automation.md#plan-and-apply).
 
 ### Init Options
 
@@ -120,8 +103,8 @@ Link subcommands:
 | `link list` | Show realized on-disk link status for all managed skills |
 | `link edit [skill]` | Open the interactive matrix editor |
 | `link set <skill> <agents...>` | Replace the configured agents for one skill |
-| `link add <skill> <agent>` | Add one configured agent for one skill |
-| `link remove <skill> <agent>` | Remove one configured agent for one skill |
+| `link add <skill> <agents...>` | Add configured agents for one skill |
+| `link remove <skill> <agents...>` | Remove configured agents for one skill |
 | `link clear <skill>` | Remove all configured agents for one skill |
 | `link build` | Reconcile configured links into agent directories |
 | `unlink <skill>` | Alias for `link clear <skill>` |
@@ -135,7 +118,6 @@ Link command options:
 | `-v, --verbose` | `link list` | Show text status instead of symbols |
 | `--no-interactive` | global | Disable prompts for automation |
 | `--json` | global | Emit JSON output for script-friendly commands |
-```
 
 Note: `link edit` requires an interactive terminal. If you pass `--no-interactive`, use `link set`, `link add`, or `link remove` instead.
 
@@ -158,14 +140,14 @@ Remove my-skill from hermes, qoder? (no longer in config) [Y/n] y
 ✓ Removed
 ```
 
+With the default runtime paths, the shared `agents` target maps to `~/.agents/skills/`. New installs can link there when the directory already exists, as well as to detected private agents. If the skill is linked to `agents` and `claude`, `syncskill link remove welcome agents` removes just the shared link for `welcome`.
+
 For batch operations:
 
 ```bash
 $ syncskill link build
 
 ✓ Linked 5 skills
-
-Default local linking may produce output like `Linked to: agents, claude` when a skill targets the shared directory plus a private agent. You can remove the shared link explicitly with `syncskill link remove <skill> agents`.
 
 Links to remove (no longer in config):
   my-repo:
@@ -275,19 +257,19 @@ Install options:
 `syncskill install` with no target shows help. Use `install self` for the built-in skill or `install <url-or-path>` for external sources.
 Repeated installs from the same git or HTTP source reuse the existing source entry. If the new request widens the scope, syncskill expands the recorded `path` and writes unrelated skills to `config.sources[*].ignore[]` instead of creating duplicate source records. If the requested skills are already present, syncskill reports them as already installed instead of treating the install as a silent no-op.
 
-For v2 plan-then-execute workflows, both `install self` and `install <url-or-path>` support the global `--plan`, `--apply`, and `--resolutions` flags. Save the generated plan with shell redirection when needed. This is the supported way to preview or hand off built-in and external installs before making changes.
+To preview or hand off either kind of install, see [plan and apply](automation.md#plan-and-apply).
 
 ### Profiles and Injection
 
 ```bash
 syncskill profile set review alpha beta
-syncskill profile ls [name]
+syncskill profile ls review
 syncskill profile rm review
 syncskill inject --profile review --target ./out
-syncskill inject --skills alpha,beta --target ./out
+syncskill inject --skills alpha,beta --target ./out-ad-hoc
 ```
 
-`inject` copies a snapshot of the selected skills into `<dir>` (symlinks are dereferenced), refuses a target that is already occupied (exit 7), and writes `syncskill-lock.json` in the target recording each skill's source, `resolved_commit` and `content_md5`. It never touches agent skill directories or `config.links`. Unsafe skill names, unknown profiles, and invalid selector combinations exit 2.
+`inject` copies a snapshot of the selected skills into `<dir>` (symlinks are dereferenced), refuses a target that is already occupied (exit 7), and writes `syncskill-lock.json` in the target recording each skill's name, source, `resolved_commit`, and `content_md5`. For the bundled skill, `source` and `resolved_commit` are `null`. It never touches agent skill directories or `config.links`. Unsafe skill names, unknown profiles, and invalid selector combinations exit 2.
 
 ### Typical Loop
 
@@ -345,7 +327,7 @@ Recommended flow:
 
 ## Remote Lifecycle Workflow
 
-Use remote lifecycle commands to manage configured remotes and inspect the local receiver backup that syncskill uses for remote receiver operations.
+Remote sync uses OpenSSH and rsync, with Node.js 18 or newer on the remote host. Use the lifecycle commands to configure servers and inspect their local receiver backups.
 
 ```bash
 # List configured remotes
@@ -370,9 +352,7 @@ Recommended flow:
 5. Use `syncskill remote` / `syncskill config remote` to edit skill → server intent in the matrix UI when needed; this updates `config.json` and the next `push` seeds missing per-server backup links for included skills.
 6. Run `syncskill pull alpha` when you want to materialize remote skill contents locally.
 
-With `--json`, `refresh` ends with a `result` event whose `summary.data.servers` contains the refreshed status rows. A refresh can also emit `info` events with suggested remote agents.
-
-Note: `server probe` was removed in v2.
+A push to a server with no configured remote agents copies skills without creating agent links and warns `no-remote-agents`. See [JSONL output](automation.md#reading-jsonl-output) for scripted discovery of remote agents.
 
 If you need to validate connectivity, use your normal SSH command path first, then run `refresh`, `pull`, or `push` from syncskill.
 
@@ -381,7 +361,33 @@ ssh -i ~/.ssh/id_ed25519 user@example.com
 syncskill refresh --remote alpha
 ```
 
-Expected configuration now lives in `~/.syncskill/config.json`.
+### Remote commands
+
+| Command | Description |
+|---------|-------------|
+| `syncskill remote` | Open skill → remote sync matrix editor |
+| `syncskill remote add <name> [--host <host>] [--user <user> --port <port> --identity-file <path> --remote-repo <path> --node-bin <path>]` | Add a configured remote endpoint, or amend an existing one (`--host` is required only for a new remote; fields not given are kept) |
+| `syncskill remote rm <name>` | Remove a configured remote endpoint |
+| `syncskill remote list` / `syncskill remote ls` | List configured remotes |
+| `syncskill remote show <name>` | Show the local receiver backup for one remote |
+| `syncskill remote check <name>` | Check a remote without changing it: ssh reachability, `node_bin` runs and is Node.js 18+, the remote receiver matches this CLI (md5), the remote manifest version. Exit 5 when ssh fails, 8 when node or the manifest is unusable ([exit codes](automation.md#exit-codes)); a stale receiver is only a warning |
+| `syncskill remote upgrade <name>` | Install this CLI's receiver on the remote without pushing any skill; the remote `receiver_config.json` (agents and links) is kept. Use it when `prune`, `remote check` or a `--remote` preview says the receiver is older than this CLI |
+| `syncskill remote include list <server>` / `syncskill remote include add\|rm <server> <skills...>` | Edit `servers.<server>.skills.include`, the skills a remote carries. `add` warns `include-not-local` for a name with no local content (it is still added); removing the last name leaves `[]`, which means "carries no skills" and deletes nothing |
+| `syncskill remote agent ls <server>` / `syncskill remote agent add <server> <name> <path>` / `syncskill remote agent rm <server> <name>` | Inspect or edit remote agent paths in the local receiver backup |
+| `syncskill remote link ls <server>` / `syncskill remote link add <server> <skill> <agent>` / `syncskill remote link rm <server> <skill> [agent]` | Inspect or edit remote skill links in the local receiver backup |
+| `syncskill remote takeover <server> <skill>` | Replace remote directories with syncskill-managed symlinks |
+
+To change the connection for an existing remote, use `syncskill remote add <name> --host <host>`. It changes only the options you supply, keeping the skill scope (`skills.include`) and agent mappings.
+
+Use `syncskill remote rm <name>` followed by `syncskill remote add <name> --host <host>` only to intentionally reset the endpoint's configuration. Removing the entry drops its configured skill scope and agent settings. Before pushing, restore the intended scope and agent mappings, verify them with `syncskill remote include list <name>` and `syncskill remote agent ls <name>`, then review `syncskill push <name> --dry-run`. Add `--remote` to check the remote disk instead of the local cache.
+
+When remote Node.js is installed by nvm, fnm, or volta and is missing from the non-interactive SSH `PATH`, set `node_bin` to its path on the remote host: absolute, or `~/…` for the remote home. Quote it in single quotes so your local shell does not expand `~` or `$HOME` to the local home. The same binary is checked during bootstrap and runs the receiver:
+
+```bash
+syncskill remote add alpha --host alpha.example.com --node-bin '~/.nvm/versions/node/v22.23.4/bin/node'
+```
+
+A `node_bin` pinned to an nvm version path stops working when nvm removes that version. `syncskill remote check alpha` finds this without a push and without writing to the server. When a push, pull or check finds `node_bin` missing (`E_RECEIVER_NODE_NOT_FOUND`, exit 8), it lists the node binaries that do exist on the server (under `~/.nvm/versions/node/*`, `~/.volta/bin`, fnm's `node-versions`, and the login `PATH`) with a ready `syncskill remote add <server> --node-bin '<path>'` for each; `remote add` on an existing remote changes only the fields given.
 
 ## Remote Sync Workflow
 
@@ -420,18 +426,16 @@ Remote sync options:
 |--------|----------|-------------|
 | `--timeout <seconds>` | `push`, `pull`, `sync` | Override the default SSH/rsync timeout |
 | `--cross-server-policy <policy>` | `pull`, `sync` | Resolve cross-server conflicts with `first-wins`, `last-wins`, `abort`, `prompt`, or `server:<name>` |
-| `--on-conflict <policy>` | `pull`, `sync` | Resolve per-server conflicts with `keep-local`, `keep-remote`, `skip`, or `abort` |
+| `--on-conflict <policy>` | `push`, `pull`, `sync` | Resolve per-server conflicts with `keep-local`, `keep-remote`, `skip`, or `abort` |
 | `--on-remote-deletion <policy>` | `pull`, `sync` | Handle remote deletions with `keep-local`, `delete`, or `prompt` |
 
 Use `--timeout` when a remote server is slow to respond or you want the command to fail faster than the system SSH defaults. Use `--on-remote-deletion` when you need to choose how remote deletions affect local skills.
 
 For unattended remote cleanup during `push` or `sync`, pass both `-y` (or `--yes`) and `--yes-destructive`. For example, use `syncskill push alpha -y --yes-destructive` after reviewing the deletion candidates with `--dry-run`. Without a terminal, a lone `--yes-destructive` is refused before any sync work. When an ordinary JSON push keeps eligible deletions because cleanup was unconfirmed, `summary.data.warnings` includes `destructive-not-confirmed` with the server and affected skills.
 
-A `--dry-run` preview only reads: it refreshes local manifest state in memory and writes nothing under `~/.syncskill`, so two previews in a row give the same answer. Its plan lists planned pushes, one deletion set (local deletions and remote skills no longer in local config) and every warning as `warning: <code>: <detail>`; `--json` reports the same plan, with the warnings in `summary.data.warnings`.
+A `--dry-run` preview refreshes local manifest state in memory without writing it to disk. A push preview lists planned transfers and a deletion set covering local deletions and skills outside the server’s configured scope. Text output prints warnings as `warning: <code>: <detail>`. JSON puts them in `summary.data.warnings`.
 
-Local pre-pull backups for `pull` / `sync` are controlled by `config.pull_backup` and `SYNCSKILL_PULL_BACKUP`; `--no-pull-backup` is no longer a public CLI flag.
-
-Set `SYNCSKILL_STRICT=1` when automation should treat partial skip outcomes as exit code 6.
+See [pre-pull backups](config-guide.md#pull_backup) for backup settings and the [automation guide](automation.md#exit-codes) for partial skips and other exit codes.
 
 Example timeout failure:
 
@@ -445,13 +449,6 @@ Check network connectivity or increase --timeout value.
 syncskill sync alpha --timeout 120
 ```
 
-```bash
-# Preview changes without executing
-syncskill push --dry-run
-syncskill pull --dry-run
-syncskill sync --dry-run
-```
-
 Typical remote flow:
 
 1. Configure servers in `~/.syncskill/config.json`
@@ -460,6 +457,34 @@ Typical remote flow:
 4. Run `syncskill push alpha` to publish local changes
 5. Run `syncskill pull alpha` to fetch remote changes
 6. Run `syncskill sync --all` for full pull-then-push orchestration
+
+### What push and pull compare
+
+- **Local**: a managed directory under `~/.syncskill/skills/<name>`, or else the skill a configured source provides (the same lookup `link build` uses). A skill whose content lives in `sources.<s>.path` is hashed and pushed from there; it is never planned as a deletion. A recorded skill with no content anywhere shows as `missing-local` in `status`, and only that state can become a remote deletion. While any source cannot be read, push deletes nothing on that server (`local-presence-unverifiable`); a name a source ignores is kept (`source-ignored-kept`).
+- **Remote**: `push`, `pull` and `sync` hash `<remote_repo>/skills/<name>` on the remote disk. The remote `manifest.json` provides the comparison baseline. A remote-only edit is eligible for pull. Diverging edits on both sides produce a conflict. An entry there that is not a real directory is `remote_presence: unverifiable`: kept, never pulled, deleted or replaced. If the scan finds no skills while a manifest lists some, the command stops with `E_REMOTE_SCAN_EMPTY` (exit 8).
+- **Pull** writes to verified managed directories under `~/.syncskill/skills/`. A skill read from a cached Git checkout
+  can be pulled into a managed copy while the checkout stays intact. A skill linked directly to a local source stays
+  where it is, and pull skips it with `pull-source-backed`. If a remote deletion would expose a Git checkout copy,
+  pull keeps the managed copy and reports `pull-git-checkout-kept`.
+- **Push failures**: a directory that disappears after planning is skipped (`local-skill-vanished`). Transfer failures are reported by skill in `summary.data.failed` and the command exits 5.
+
+### Cached and live remote state
+
+```bash
+syncskill status --remote
+syncskill push alpha --dry-run --remote
+syncskill pull alpha --dry-run --remote
+syncskill sync alpha --dry-run --remote
+```
+
+- **`status` and sync previews without `--remote`** use the local cache and make no SSH connection. The source and timestamp appear in JSON as `summary.data.remote_state: {"source": "cache", "as_of": …}`, in one line of the plan, and (for text `status`) one `<server>: remote state from cache (as of …)` line per server on stderr.
+- **`--remote` on `status` and on `push`/`pull`/`sync --dry-run`** reads from the remote disk without deploying the receiver or writing to the server, so the preview sees a direct edit on the server the way the real run will (`remote_state.source: "remote"`). If the read fails, or the server's receiver is missing or older than this CLI, the preview falls back to the cache and says why (`remote_state.fallback: {code, reason}`), and the command exits 5 for SSH failures or 8 for receiver failures after printing the cached plan. A legacy or empty remote stops the preview with the same error the real run would give. `--remote` without `--dry-run` on push/pull/sync is a usage error (a real run already reads the disk), and so is `status --remote --no-refresh`.
+
+### SSH connection sharing
+
+Syncskill reuses an OpenSSH connection per server for SSH and rsync when multiplexing is enabled. The connection stays open for 60 seconds after its last use. The CLI stores the control socket in a private directory and falls back to separate connections if it cannot safely use that directory. See [SSH defaults](config-guide.md#ssh_defaults) for settings and how to let `~/.ssh/config` control multiplexing.
+
+When each SSH connection produces the OpenSSH 10.x warning about key exchange without post-quantum protection, reusing the connection reduces duplicate warnings. To suppress that warning for a host, add `WarnWeakCrypto no-pq-kex` in the host's `~/.ssh/config` block. This changes warning output only.
 
 ### Stale staging cleanup
 
@@ -513,7 +538,7 @@ syncskill remote list
 syncskill remote show alpha
 ```
 
-Note: `syncskill remote` with no subcommand opens the remote matrix editor. Use `syncskill config remote` for the same UI entrypoint.
+The [configuration guide](config-guide.md#fields) describes each field and how `config set` handles unknown paths. `syncskill remote` and `syncskill config remote` open the same remote matrix editor.
 
 ## Diagnostics
 
@@ -548,52 +573,20 @@ The doctor command checks for:
 | `--apply <path>` | Execute a previously generated plan file |
 | `--resolutions <path>` | Provide a resolutions file for unresolved plan items |
 | `--no-refresh` | Skip automatic manifest refresh before commands |
+| `--sync-dir <path>` | Relocate the runtime directory and local agent home |
+| `--config <path>` | Compatibility alias for `--sync-dir` when the filename is `config.json` or `config.yaml` |
 | `-y, --yes` | Skip confirmation prompts |
 | `--yes-destructive` | Allow destructive actions in non-interactive mode |
 | `--dry-run` | Preview changes without executing (only on commands that declare it; elsewhere refused with `E_USAGE_GLOBAL_FLAG`) |
 | `--force` | Skip confirmation prompts (only on commands that declare it) |
 | `--quiet` | Not supported: use `--json` or redirect stdout |
 
-Global environment variable equivalents:
-
-| Variable | Description |
-|----------|-------------|
-| `SYNCSKILL_DIR` | Override the default `~/.syncskill` runtime directory (absolute path; `--sync-dir` wins) |
-| `SYNCSKILL_CONFIG` | Alias for `SYNCSKILL_DIR` when it names `config.json` / `config.yaml`; otherwise `E_USAGE_CONFIG_PATH` |
-| `SYNCSKILL_JSON` | Enable JSON mode (same as `--json`) |
-| `SYNCSKILL_NO_INTERACTIVE` | Disable interactive prompts |
-| `SYNCSKILL_STRICT` | Exit with code 6 on partial skip results when set to `1` |
-| `SYNCSKILL_PULL_BACKUP` | Disable (`0`) or force (`1`) local pre-pull backups for `pull` / `sync` |
-
-Common automation examples:
-
-```bash
-syncskill --json status
-syncskill --no-interactive link build
-syncskill --json link list
-SYNCSKILL_JSON=1 SYNCSKILL_NO_INTERACTIVE=1 syncskill status
-```
-
-JSON mode emits JSONL events, which makes it easier to stream progress and parse command output incrementally.
-
-## Exit Codes
-
-| Code | Meaning |
-|------|---------|
-| `0` | Success |
-| `1` | General error |
-| `2` | Invalid arguments |
-| `3` | Config or registry corruption |
-| `4` | Permission error |
-| `5` | Sync conflict |
-| `6` | Source dirty |
-| `7` | Network error |
-| `8` | User abort |
+See [environment variables](config-guide.md#environment-variables) for defaults and [automation](automation.md) for JSONL examples and exit codes.
 
 ## Install from Source
 
 ```bash
-npm install
+npm ci
 npm run build
 npm link
 syncskill --help
@@ -618,7 +611,8 @@ Additional suites:
 
 ```bash
 npm run test:integration
-npm run test:end2end
+npm run test:e2e
+npm run test:e2e:network
 ```
 
 Built CLI sanity:

@@ -9,7 +9,7 @@ const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 describe('ship-readiness docs', () => {
   // #518: node_bin names a path on the remote host. An example the local shell expands (`"$HOME/…"`, a bare `~/…`)
   // stores the local home, which the remote does not have.
-  it.each(['README.md', 'docs/usage-guide.md', 'docs/config-guide.md'])('%s never shows a --node-bin the local shell expands', async (file) => {
+  it.each(['docs/usage-guide.md', 'docs/config-guide.md'])('%s never shows a --node-bin the local shell expands', async (file) => {
     const text = await readFile(join(rootDir, file), 'utf8');
     const values = [...text.matchAll(/--node-bin\s+(\S+)/g)].map((match) => match[1]!).filter((value) => !value.startsWith('<'));
 
@@ -17,67 +17,46 @@ describe('ship-readiness docs', () => {
     for (const value of values) expect(value).toMatch(/^(?:'[^'$]*'|\/[^$~'"`]*)[`.]*$/);
   });
 
-  it.each(['Verification', 'Docs'])('README has exactly one %s section', async (heading) => {
+  it('leads with a snapshot of the bundled skill in a relocated runtime', async () => {
     const readme = await readFile(join(rootDir, 'README.md'), 'utf8');
-    const headings = readme.split(/\r?\n/).filter((line) => line.trimEnd() === `## ${heading}`);
+    const example = readme.split('## Create your first skill snapshot')[1]?.split('\n## ')[0] ?? '';
+    const commands = example.match(/^node dist\/index\.js .+$/gm) ?? [];
 
-    expect(headings).toHaveLength(1);
+    expect(commands).toEqual([
+      expect.stringMatching(/init .*--skip-scan .*--skip-self .*--sync-dir/),
+      expect.stringMatching(/install self .*--sync-dir/),
+      expect.stringMatching(/inject .*--skills syncskill .*--target .*--sync-dir/),
+    ]);
+    expect(example).toContain('syncskill/SKILL.md');
+    expect(example).toContain('syncskill-lock.json');
+    expect(example).not.toMatch(/https?:\/\/|^ssh /m);
   });
 
   it('top-level docs exist and link the expected entrypoints', async () => {
-    const [readme, docsReadme, configGuide, usageGuide, designGuide, skillDoc] = await Promise.all([
+    const [readme, docsReadme, configGuide, usageGuide, automation, designGuide, skillDoc] = await Promise.all([
       readFile(join(rootDir, 'README.md'), 'utf8'),
       readFile(join(rootDir, 'docs', 'README.md'), 'utf8'),
       readFile(join(rootDir, 'docs', 'config-guide.md'), 'utf8'),
       readFile(join(rootDir, 'docs', 'usage-guide.md'), 'utf8'),
+      readFile(join(rootDir, 'docs', 'automation.md'), 'utf8'),
       readFile(join(rootDir, 'docs', 'design-guide.md'), 'utf8'),
       readFile(join(rootDir, 'skills', 'syncskill', 'SKILL.md'), 'utf8')
     ]);
 
     expect(readme).toContain('# syncskill');
     expect(readme).toContain('## Install from source');
-    expect(readme).toContain('npm link');
-    expect(readme).toContain('syncskill --help');
     expect(readme).toContain('node dist/index.js --help');
     expect(readme).toContain('docs/config-guide.md');
     expect(readme).toContain('docs/usage-guide.md');
+    expect(readme).toContain('docs/automation.md');
     expect(readme).toContain('docs/design-guide.md');
-    expect(readme).toContain('syncskill init');
-    expect(readme).toContain('push');
-    expect(readme).toContain('pull');
-    expect(readme).toContain('sync');
-    expect(readme).toContain('remote list');
-    expect(readme).toContain('refresh --remote <server>');
-    expect(readme).toContain('--json');
-    expect(readme).toContain('--no-interactive');
-    expect(readme).toContain('--yes-destructive');
-    expect(readme).toContain('Show install help with no target');
-    expect(readme).toContain('--remote-repo');
-    expect(readme).toContain('--node-bin <path>');
-    expect(readme).toContain('node_bin');
-    expect(readme).toContain('nvm, fnm, or volta');
-    expect(readme).toContain('optional `remote_repo`');
-    expect(readme).toContain('SYNCSKILL_STRICT=1');
-    expect(readme).toContain('SYNCSKILL_PULL_BACKUP');
-    expect(readme).toContain('--on-remote-deletion');
-    expect(readme).toContain('link set');
-    expect(readme).toContain('link build');
-    expect(readme).toContain('syncskill install <url-or-path> [--path <dir>] [--type <type>]');
-    expect(readme).toContain('repo-relative skills subdirectory inside the source checkout');
-    expect(readme).toContain('`--skill-subdir` is an alias for `--path`');
-    expect(readme).toContain('Repeated installs from the same git or HTTP source reuse the existing source entry');
-    expect(readme).toContain('syncskill restore <skill>');
-    expect(readme).toContain('latest pre-pull backup');
-    expect(readme).toContain('pre-restore snapshot');
-    expect(readme).toContain('The shared local target `agents` maps to `~/.agents/skills/`.');
-    expect(readme).toContain('Default local linking may use `agents` plus detected `private_agents`, so output can look like `Linked to: agents, claude`.');
-    expect(readme).toContain('syncskill link remove welcome agents');
-    expect(readme).toContain('If multiple configured agents resolve to the same underlying skills directory, `syncskill doctor` warns instead of assuming they are independent.');
-    expect(readme).toContain('`syncskill doctor --fix` does not auto-remove duplicate-directory agent mappings.');
-    expect(readme).toContain('Auto-repair all auto-fixable issues');
-    expect(readme).toContain('syncskill inject --profile');
-    expect(readme).toContain('syncskill profile set');
 
+    expect(automation).toContain('## Reading JSONL output');
+    expect(automation).toContain('## Exit Codes');
+    expect(automation).toContain('`5` | Network');
+    expect(automation).toContain('`7` | Unresolved conflict');
+
+    expect(docsReadme).toContain('(automation.md)');
     expect(docsReadme).toContain('syncskill link build');
     expect(docsReadme).toContain('remove stale symlinks');
     expect(docsReadme).toContain('Remote Lifecycle Workflow');
@@ -145,8 +124,11 @@ describe('ship-readiness docs', () => {
     expect(usageGuide).toContain('--yes-destructive');
     expect(usageGuide).toContain('optional `remote_repo`');
     expect(usageGuide).toContain('syncskill install` with no target shows help');
-    expect(usageGuide).toContain('SYNCSKILL_STRICT');
-    expect(usageGuide).toContain('SYNCSKILL_PULL_BACKUP');
+    expect(usageGuide).toContain('<sync-dir>/.agent-home');
+    expect(usageGuide).toContain('status --remote');
+    expect(usageGuide).toContain('push alpha --dry-run --remote');
+    expect(usageGuide).toContain('remote upgrade <name>');
+    expect(usageGuide).toContain('syncskill link remove welcome agents');
     expect(usageGuide).toContain('--on-remote-deletion');
     expect(usageGuide).toContain('link set');
     expect(usageGuide).toContain('link build');
