@@ -2509,13 +2509,21 @@ export async function scanSourceSkillEntries(homeDir: string, name: string, sour
   return scan;
 }
 
-/** Tester #511: one source's skills, read live from its materialized root. */
-export async function scanSourceSkills(
+export async function scanConfiguredSourceSkills(
   homeDir: string,
-  name: string,
-  sourceDef: unknown
-): Promise<{ skills: string[]; ignored: string[]; unreadable: boolean; issue?: SourceScanIssue }> {
-  const { entries, ignored, unreadable, invalidMarkers, issue } = await scanSourceSkillEntries(homeDir, name, sourceDef);
+  sources: Record<string, unknown>
+): Promise<Map<string, SourceSkillScan>> {
+  return new Map(await Promise.all(Object.entries(sources).map(async ([name, sourceDef]) =>
+    [name, await scanSourceSkillEntries(homeDir, name, sourceDef)] as const
+  )));
+}
+
+/** Tester #511: one source's skills, read live from its materialized root. */
+export async function scanSourceSkills(homeDir: string, name: string, sourceDef: unknown) {
+  return summarizeSourceSkillScan(await scanSourceSkillEntries(homeDir, name, sourceDef));
+}
+
+function summarizeSourceSkillScan({ entries, ignored, unreadable, invalidMarkers, issue }: SourceSkillScan) {
   const names = [...new Set(entries.map((entry) => entry.name))].sort();
   return {
     skills: names.filter((skill) => !ignored.has(skill)),
@@ -2527,9 +2535,10 @@ export async function scanSourceSkills(
 
 export async function discoverActiveSourceSkillNames(
   homeDir: string,
-  sources: Record<string, unknown>
+  sources: Record<string, unknown>,
+  scans?: ReadonlyMap<string, SourceSkillScan>
 ): Promise<Set<string>> {
-  return (await discoverActiveSourceSkillNamesWithFailures(homeDir, sources)).names;
+  return (await discoverActiveSourceSkillNamesWithFailures(homeDir, sources, scans)).names;
 }
 
 /**
@@ -2538,14 +2547,15 @@ export async function discoverActiveSourceSkillNames(
  */
 export async function discoverActiveSourceSkillNamesWithFailures(
   homeDir: string,
-  sources: Record<string, unknown>
+  sources: Record<string, unknown>,
+  scans?: ReadonlyMap<string, SourceSkillScan>
 ): Promise<{ names: Set<string>; unreadable: string[]; issues: Map<string, SourceScanIssue> }> {
   const skills = new Set<string>();
   const unreadable: string[] = [];
   const issues = new Map<string, SourceScanIssue>();
 
   for (const [name, sourceDef] of Object.entries(sources)) {
-    const scan = await scanSourceSkills(homeDir, name, sourceDef);
+    const scan = summarizeSourceSkillScan(scans?.get(name) ?? await scanSourceSkillEntries(homeDir, name, sourceDef));
     if (scan.unreadable) unreadable.push(name);
     if (scan.issue) issues.set(name, scan.issue);
     for (const skill of scan.skills) skills.add(skill);

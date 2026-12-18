@@ -1,8 +1,16 @@
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as localSkills from '../../src/core/local-skills.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readdir: vi.fn(actual.readdir) };
+});
 
 import type { SyncSkillConfig } from '../../src/config/config.js';
 import { setAgentContainmentBoundary } from '../../src/config/config.js';
@@ -77,6 +85,66 @@ describe('checkLinkTargets (#510)', () => {
     const dead = items.find((item) => item.path === 'agents.claude/dead')!;
     expect(dead.message).toContain(join(agentDir, 'dead'));
     expect(dead.message).toContain(deadTarget);
+  });
+
+  it('prints link commands whose shell words round-trip exactly, and a static hint when quoting cannot help', async () => {
+    const ownedAgent = agentDir;
+    const unmanagedAgent = join(testDir, 'other-agent');
+    const foreignAgent = join(testDir, 'foreign-agent');
+    const configuredAgents = { claude: ownedAgent, codex: unmanagedAgent, cursor: foreignAgent };
+    const safeSkill = 'safe-1.2';
+    const unsafeSkills = ['~', '~root', '-flag', '=node', 'with space', 'semi;colon', '$value', '`value`', "a'b", 'a"b',
+      'wild*card', 'plus+sign', 'line\n', 'esc\u001b', 'bidi\u202e', 'tag\u{E0001}', 'é', 'nested/skill'];
+    const skills = [safeSkill, ...unsafeSkills];
+    const unmanagedTarget = join(testDir, 'present-target');
+    const missingTarget = join(testDir, 'missing-target');
+    await mkdir(unmanagedTarget, { recursive: true });
+    await writeFile(join(unmanagedTarget, 'sentinel'), 'keep');
+    await writeFile(join(syncDir, 'config.json'), JSON.stringify({
+      version: 1, conflict_resolution: 'manual', agents: configuredAgents,
+      links: Object.fromEntries(skills.map((skill) => [skill, Object.keys(configuredAgents)])), servers: {}, sources: {}
+    }));
+    for (const [agent, target] of [[ownedAgent, undefined], [unmanagedAgent, unmanagedTarget], [foreignAgent, missingTarget]] as const) {
+      for (const skill of skills) {
+        const linkPath = join(agent, skill);
+        await mkdir(dirname(linkPath), { recursive: true });
+        await symlink(target ?? join(syncDir, 'skills', skill), linkPath);
+      }
+    }
+
+    const items = await checkLinkTargets(testDir);
+    const byPath = (agent: string, skill: string) => items.find((item) => item.path === `agents.${agent}/${skill}`)!;
+    expect(byPath('claude', safeSkill).suggestion).toBe(`Remove the dangling link: syncskill link clear ${safeSkill} (or rebuild it with syncskill link build)`);
+    expect(byPath('codex', safeSkill).suggestion).toBe(`Re-link it with syncskill link build, or remove it with syncskill link clear ${safeSkill}`);
+    expect(byPath('cursor', safeSkill).suggestion).toBe(`rm ${join(foreignAgent, safeSkill)}`);
+    // A printed command is only useful if the shell hands the exact value back: run each word through printf in sh and
+    // zsh (zsh expands a bare leading `=`); nothing in the suggestion itself is executed.
+    const shells = ['/bin/sh', '/bin/zsh'].filter((shell) => existsSync(shell));
+    const shellRoundTrip = (word: string) => shells.map((shell) => execFileSync(shell, ['-c', `printf '%s' ${word}`], { encoding: 'utf8' }));
+    const controlBearing = /[\p{Cc}\p{Cf}]/u;
+    for (const skill of unsafeSkills) {
+      const linkPath = join(foreignAgent, skill);
+      const dangling = byPath('claude', skill).suggestion!;
+      const unmanaged = byPath('codex', skill).suggestion!;
+      const foreign = byPath('cursor', skill).suggestion!;
+      if (controlBearing.test(skill) || skill.startsWith('-')) {
+        expect.soft(dangling, skill).toBe('Inspect the dangling symlink and remove only the link entry after verifying it.');
+        expect.soft(unmanaged, skill).toBe('Inspect the unmanaged symlink and remove only the link entry if it is no longer needed.');
+      } else {
+        const fromDangling = dangling.match(/^Remove the dangling link: syncskill link clear (.+) \(or rebuild it with syncskill link build\)$/)?.[1];
+        const fromUnmanaged = unmanaged.match(/^Re-link it with syncskill link build, or remove it with syncskill link clear (.+)$/)?.[1];
+        expect.soft(fromDangling, skill).toBe(fromUnmanaged);
+        expect.soft(shellRoundTrip(fromDangling!), skill).toEqual(shells.map(() => skill));
+      }
+      if (controlBearing.test(skill)) {
+        expect.soft(foreign, skill).toBe('Inspect the unmanaged symlink and remove only the link entry if it is no longer needed.');
+      } else {
+        // The rm argument is the symlink entry, not its (missing) target.
+        const word = foreign.match(/^rm (.+)$/)?.[1];
+        expect.soft(shellRoundTrip(word!), skill).toEqual(shells.map(() => linkPath));
+      }
+    }
+    expect(await readFile(join(unmanagedTarget, 'sentinel'), 'utf8')).toBe('keep');
   });
 
   // #626 / #533 residual: a test run's leftover link (target in a deleted temp sync dir) is not syncskill's. As an error it
@@ -398,6 +466,20 @@ describe('checkSourcePaths', () => {
     expect(items).toEqual([]);
   });
 
+  it('escapes invalid source paths in the human diagnostic while preserving the structured locator', async () => {
+    const name = 'a\n\u001b\u007f\u0085"\\\u202e\u2028\u{E0001}';
+    const config = makeConfig({ sources: { [name]: { type: 'local', path: join(testDir, name, 'missing') } } });
+    const report = await diagnoseConfig(config, join(testDir, 'skills'), testDir);
+    const item = report.warnings.find(({ code }) => code === DiagnosticCode.SOURCE_PATH_INVALID)!;
+    const output = formatDiagnosticReport(report);
+    expect(item.path).toBe(`sources.${name}`);
+    expect(item.message).toBe(`Path does not exist: ${join(testDir, name, 'missing')}`);
+    expect(item.suggestion).toBe(`Remove "${name}" from sources`);
+    expect(output).toContain(String.raw`Warning: sources.a\u000a\u001b\u007f\u0085"\\u202e\u2028\udb40\udc01`);
+    expect(output).toContain(String.raw`Path does not exist: ` + join(testDir, String.raw`a\u000a\u001b\u007f\u0085"\\u202e\u2028\udb40\udc01`, 'missing'));
+    expect(output).not.toContain(name);
+  });
+
   it('returns warning for invalid local source path', async () => {
     const sources = {
       'my-source': { type: 'local', path: join(testDir, 'nonexistent') }
@@ -696,9 +778,30 @@ describe('diagnoseConfig', () => {
     expect(repaired.links['src-skill']).toEqual(['claude']);
   });
 
+  it('preserves raw unreadable source fields and escapes only their human display', async () => {
+    const name = 'broken\nsource\u001b\u202e';
+    const fileRoot = join(testDir, 'unreadable-source-file');
+    await writeFile(fileRoot, 'not a directory');
+    const report = await diagnoseConfig(
+      makeConfig({ sources: { [name]: { type: 'local', path: fileRoot } } }),
+      join(testDir, 'skills'),
+      testDir
+    );
+    const item = report.warnings.find(({ code }) => code === DiagnosticCode.SOURCE_UNREADABLE)!;
+
+    expect(item).toMatchObject({
+      path: `sources.${name}`,
+      message: `Source "${name}" could not be read; skills it provides cannot be verified`,
+      suggestion: `Fix or remove "${name}" from sources (no link is removed while a source is unreadable)`
+    });
+    const output = formatDiagnosticReport(report);
+    expect(output).toContain(String.raw`Source "broken\u000asource\u001b\u202e" could not be read`);
+    expect(output).not.toContain(name);
+  });
+
   it('explains an absolute Git path even before a checkout exists (#626)', async () => {
-    const name = 'team\ncache';
-    const path = join(testDir, 'old\rcheckout\u001b[1m\u0085\u2028skills');
+    const name = 'team\ncache\u202e\u{E0001}';
+    const path = join(testDir, 'old\rcheckout\u001b[1m\u0085\u2028skills\u202e\u{E0001}');
     const config = makeConfig({
       sources: {
         [name]: { type: 'git', url: 'https://example.invalid/team.git', path },
@@ -711,19 +814,23 @@ describe('diagnoseConfig', () => {
 
     expect(report.canProceed).toBe(true);
     expect(report.unreadableSources).toEqual([name, 'missing']);
-    expect(report.warnings).toEqual([
-      expect.objectContaining({ code: DiagnosticCode.INCLUDE_NOT_VISIBLE, message: expect.stringContaining('team\\ncache') }),
-      expect.objectContaining({
-        code: 'SOURCE_GIT_PATH_ABSOLUTE', severity: 'warning', path: 'sources.team\\ncache.path',
-        message: expect.stringContaining('old\\rcheckout\\u001b[1m\\u0085\\u2028skills'),
-        suggestion: expect.stringContaining('"."')
-      }),
+    // #626: stored fields are raw (JSON encodes them once); only the human text escapes, exactly once.
+    const checkoutRoot = join(testDir, '.syncskill', '.sources', name, 'checkout');
+    expect(JSON.parse(JSON.stringify(report.warnings))).toEqual([
+      expect.objectContaining({ code: DiagnosticCode.INCLUDE_NOT_VISIBLE, message: expect.stringContaining(name) }),
+      {
+        code: 'SOURCE_GIT_PATH_ABSOLUTE', severity: 'warning', path: `sources.${name}.path`,
+        message: `Git source path "${path}" is absolute. The expected checkout root is "${checkoutRoot}".`,
+        suggestion: 'Use "." for the whole checkout, or specify a subdirectory relative to the checkout.'
+      },
       expect.objectContaining({ code: DiagnosticCode.SOURCE_UNREADABLE, path: 'sources.missing' })
     ]);
     const output = formatDiagnosticReport(report);
-    expect(output).toContain(join(testDir, '.syncskill', '.sources', 'team\\ncache', 'checkout'));
+    expect(output).toContain(String.raw`Warning: sources.team\u000acache\u202e\udb40\udc01.path`);
+    expect(output).toContain(join(testDir, '.syncskill', '.sources', String.raw`team\u000acache\u202e\udb40\udc01`, 'checkout'));
+    expect(output).toContain(String.raw`old\u000dcheckout\u001b[1m\u0085\u2028skills\u202e\udb40\udc01`);
     expect(output).toContain('relative to the checkout');
-    expect(output).not.toMatch(/[\r\u001b\u0085\u2028]|team\ncache/);
+    expect(output).not.toMatch(/[\r\u001b\u0085\u2028\u202e\u{E0001}]|team\ncache/u);
   });
 
   it('keeps links when a nested skill marker cannot be inspected (#486)', async () => {
@@ -1108,6 +1215,88 @@ describe('formatDiagnosticReport', () => {
     expect(output).toContain('1 warning');
   });
 
+  it('renders every dynamic diagnostic on one line without mutating stored values', () => {
+    const dynamic = 'value\n\u001b\u007f\u0085\u202e\u2028\u{E0001}';
+    const escaped = String.raw`value\u000a\u001b\u007f\u0085\u202e\u2028\udb40\udc01`;
+    const report: DiagnosticReport = {
+      errors: [{
+        code: DiagnosticCode.MANAGED_SKILLS_UNREADABLE,
+        severity: 'error',
+        message: `${dynamic} store unavailable`,
+        path: `skills/${dynamic}`,
+        suggestion: `Restore ${dynamic}`
+      }, {
+        code: DiagnosticCode.LINK_DANGLING,
+        severity: 'error',
+        message: `Missing link for ${dynamic}`,
+        path: `agents.${dynamic}/skill`,
+        suggestion: `syncskill link clear ${dynamic}`
+      }],
+      warnings: [
+        ...[DiagnosticCode.AGENT_PATH_INVALID, DiagnosticCode.AGENT_PATH_ESCAPE, DiagnosticCode.AGENT_PATH_DUPLICATE,
+          DiagnosticCode.SKILL_NOT_FOUND, DiagnosticCode.AGENT_NOT_CONFIGURED, DiagnosticCode.SKILL_NAME_INVALID,
+          DiagnosticCode.LINK_UNMANAGED].map((code) => ({
+          code,
+          severity: 'warning' as const,
+          message: `Configured value ${dynamic}`,
+          path: `config.${dynamic}`,
+          suggestion: `Check ${dynamic}`
+        })),
+        {
+          code: DiagnosticCode.LINK_DANGLING_UNMANAGED,
+          severity: 'warning',
+          message: `Dangling path ${dynamic}`,
+          path: `links.${dynamic}`,
+          suggestion: `rm '/tmp/${dynamic}'`
+        },
+        {
+          code: DiagnosticCode.INCLUDE_NOT_VISIBLE,
+          severity: 'warning',
+          message: `Include names missing: "${dynamic}"`,
+          path: `servers.${dynamic}.skills.include`,
+          suggestion: 'Restore the skill locally'
+        },
+        {
+          code: DiagnosticCode.SOURCE_PATH_INVALID,
+          severity: 'warning',
+          message: `Path does not exist: /tmp/${dynamic}`,
+          path: `sources.${dynamic}`,
+          suggestion: `Remove "${dynamic}" from sources`
+        },
+        {
+          code: DiagnosticCode.SOURCE_UNREADABLE,
+          severity: 'warning',
+          message: `Source "${dynamic}" could not be read`,
+          path: `sources.${dynamic}`,
+          suggestion: `Fix "${dynamic}"`
+        },
+        {
+          code: DiagnosticCode.SOURCE_GIT_PATH_ABSOLUTE,
+          severity: 'warning',
+          message: `Git path "${dynamic}" is absolute`,
+          path: `sources.${dynamic}.path`,
+          suggestion: 'Use a relative path'
+        }
+      ],
+      isHealthy: false,
+      canProceed: false
+    };
+    const before = structuredClone(report);
+
+    const output = formatDiagnosticReport(report);
+
+    const lines = output.split('\n');
+    expect(lines.every((line) => !/[\r\u001b\u007f-\u009f\u2028\u2029\u202e\u{E0001}]/u.test(line))).toBe(true);
+    expect(output).toContain(`skills/${escaped}`);
+    expect(output).toContain(`Include names missing: "${escaped}"`);
+    expect(output).toContain(`Git path "${escaped}" is absolute`);
+    expect(output).toContain(`Warning: sources.${escaped}.path`);
+    expect(output).toContain(`Fix: rm '/tmp/${escaped}'`);
+    // Escaped exactly once: no escape sequence is itself escaped again.
+    expect(output).not.toContain(String.raw`\\u`);
+    expect(report).toEqual(before);
+  });
+
   // #626: the suggestion was built for every item and printed by none, so doctor named problems but never the fix.
   it('prints each item\'s suggestion under it', () => {
     const output = formatDiagnosticReport({
@@ -1315,7 +1504,7 @@ describe('INCLUDE_NOT_VISIBLE follows Git checkout readability (#626/#629)', () 
     const report = await diagnoseConfig(config, join(syncDir, 'skills'), home);
 
     const items = [...report.errors, ...report.warnings].filter((item) => item.code === DiagnosticCode.INCLUDE_NOT_VISIBLE);
-    const names = (items[0]?.message.match(/content: ([^(]+)(?: \(|$)/)?.[1] ?? '').trim().split(', ');
+    const names = items[0]?.message.match(/"(?:absent|no-content|managed|checkout-only)"/g)?.map((name) => JSON.parse(name));
     expect({
       count: items.length,
       names,
@@ -1345,5 +1534,173 @@ describe('INCLUDE_NOT_VISIBLE follows Git checkout readability (#626/#629)', () 
       unreadableNamesSource: unreadable?.message.includes('gitrepo') === true,
       bytes: await snapshotTree(home)
     }).toEqual({ includeNamesSource: true, unreadableNamesSource: true, bytes: before });
+  });
+
+  it('explains each reason while a bad owned Git marker leaves other names independently classifiable', async () => {
+    const direct = join(testDir, 'direct');
+    const entries = [
+      [checkout, 'git-present'], [direct, 'ignored-local'], [direct, 'ignored-but-managed'],
+      [join(syncDir, 'skills'), 'ignored-but-managed']
+    ];
+    for (const [root, skill] of entries) {
+      await mkdir(join(root, skill), { recursive: true });
+      await writeFile(join(root, skill, 'SKILL.md'), '# Skill');
+    }
+    await mkdir(join(checkout, 'owned-broken'));
+    await symlink('unavailable.md', join(checkout, 'owned-broken', 'SKILL.md'));
+    await writeFile(join(syncDir, '.sources', 'skills.json'), JSON.stringify({ owners: { 'owned-broken': 'gitrepo' } }));
+    const config = makeConfig({
+      servers: {
+        alpha: { skills: { include: ['owned-broken', 'ignored-local', 'absent', 'absent', 'git-present', 'ignored-but-managed'] } },
+        beta: { skills: { include: ['owned-broken'] } }
+      },
+      sources: {
+        gitrepo: { type: 'git', path: '.', url: 'https://example.invalid/git-repo.git' },
+        direct: { type: 'local', path: direct, ignore: ['ignored-local', 'ignored-but-managed'] }
+      }
+    });
+    const report = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+    const include = report.warnings.filter((item) => item.code === DiagnosticCode.INCLUDE_NOT_VISIBLE);
+    expect(include.map(({ code, severity, path }) => ({ code, severity, path }))).toEqual([
+      { code: 'INCLUDE_NOT_VISIBLE', severity: 'warning', path: 'servers.alpha.skills.include' },
+      { code: 'INCLUDE_NOT_VISIBLE', severity: 'warning', path: 'servers.beta.skills.include' }
+    ]);
+    expect(include[0]?.message).toMatch(/ignored \(1\): "ignored-local".*unverifiable \(1\): "owned-broken".*missing \(1\): "absent"/);
+    expect(include[0]?.message).not.toMatch(/git-present|ignored-but-managed/);
+    expect(include[0]?.suggestion).toMatch(/ignore.*rerun doctor.*restore/);
+    expect(include.map(({ message }) => message.includes('gitrepo'))).toEqual([true, false]);
+    expect(include.every(({ suggestion }) => !suggestion?.match(/remov|delet/i))).toBe(true);
+    expect(report).toMatchObject({ canProceed: true, errors: [], unreadableSources: ['gitrepo'] });
+  });
+
+  it('counts every non-present skill even when its reason has no example within the first 20', async () => {
+    const direct = join(testDir, 'direct');
+    await mkdir(join(direct, 'z-ignored'), { recursive: true });
+    await writeFile(join(direct, 'z-ignored', 'SKILL.md'), '# Ignored');
+    const absent = Array.from({ length: 22 }, (_, i) => `a-${String(i).padStart(2, '0')}`);
+    const config = makeConfig({
+      servers: { alpha: { skills: { include: ['z-ignored', ...[...absent].reverse(), 'a-00'] } } },
+      sources: { direct: { type: 'local', path: direct, ignore: ['z-ignored'] } }
+    });
+    const report = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+    const include = report.warnings.find((item) => item.code === DiagnosticCode.INCLUDE_NOT_VISIBLE);
+    expect(include?.message).toContain('ignored (1)');
+    expect(include?.message).toContain('missing (22)');
+    expect(include?.message).toMatch(/missing \(22\): .*"a-19"; 3 more not shown$/);
+    expect(include?.message.match(/"a-\d\d"/g)).toEqual(absent.slice(0, 20).map((skill) => `"${skill}"`));
+    expect(include?.message).not.toContain('z-ignored');
+    expect(include?.suggestion).toMatch(/ignore.*restore/);
+  });
+
+  it('uses only active HTTP skills when sharing source scans with other source types', async () => {
+    const http = join(testDir, 'http');
+    const local = join(testDir, 'local');
+    for (const [root, skill] of [[http, 'http-active'], [http, 'http-ignored'], [local, 'local-only']]) {
+      await mkdir(join(root, skill), { recursive: true });
+      await writeFile(join(root, skill, 'SKILL.md'), '# Skill');
+    }
+    const registryFile = join(syncDir, 'skills-registry.json');
+    await mkdir(join(syncDir, 'skills'), { recursive: true });
+    const config = makeConfig({
+      agents: {}, links: {}, servers: {},
+      sources: {
+        remote: { type: 'http', path: http, url: 'https://example.invalid/archive.tar.gz', ignore: ['http-ignored'] },
+        local: { type: 'local', path: local }
+      }
+    });
+    await writeFile(registryFile, JSON.stringify({ version: 2, http_baselines: { 'http-active': { hash: 'a', source: 'remote' } } }));
+
+    const healthy = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+    expect(healthy.warnings.some(({ code }) => code === DiagnosticCode.REGISTRY_CORRUPT)).toBe(false);
+
+    await writeFile(registryFile, JSON.stringify({ version: 2, http_baselines: {
+      'http-active': { hash: 'a', source: 'remote' }, 'local-only': { hash: 'b', source: 'local' }
+    } }));
+    const stale = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+    expect(stale.warnings).toContainEqual(expect.objectContaining({ code: DiagnosticCode.REGISTRY_CORRUPT }));
+  });
+
+  it('reads each source root once including HTTP baselines, and classifies shared names once', async () => {
+    const direct = join(testDir, 'direct');
+    const http = join(testDir, 'http');
+    for (const [root, skill] of [[checkout, 'git-present'], [direct, 'direct-present'], [http, 'needs-baseline']]) {
+      await mkdir(join(root, skill), { recursive: true });
+      await writeFile(join(root, skill, 'SKILL.md'), '# Skill');
+    }
+    await writeFile(join(syncDir, 'skills-registry.json'), JSON.stringify({ version: 2, http_baselines: {} }));
+    const config = makeConfig({
+      servers: {
+        alpha: { skills: { include: ['absent', 'git-present', 'direct-present', 'absent'] } },
+        beta: { skills: { include: ['absent', 'direct-present'] } }
+      },
+      sources: {
+        gitrepo: { type: 'git', path: '.', url: 'https://example.invalid/git-repo.git' },
+        direct: { type: 'local', path: direct },
+        http: { type: 'http', path: http, url: 'https://example.invalid/archive.tar.gz' }
+      }
+    });
+    const roots = [await realpath(checkout), direct, http];
+    vi.mocked(readdir).mockClear();
+    const classify = vi.spyOn(localSkills, 'presenceOf');
+    try {
+      const report = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+      expect(report.warnings.map(({ code }) => code)).toEqual(['REGISTRY_CORRUPT', 'INCLUDE_NOT_VISIBLE', 'INCLUDE_NOT_VISIBLE']);
+      expect(roots.map((root) => vi.mocked(readdir).mock.calls.filter(([path]) => path === root).length)).toEqual([1, 1, 1]);
+      expect(classify.mock.calls.map(([, skill]) => skill).sort()).toEqual(['absent', 'direct-present', 'git-present']);
+    } finally {
+      classify.mockRestore();
+    }
+  });
+
+  it('keeps ownership uncertainty out of the source-failure repair guard', async () => {
+    const agent = join(testDir, 'agent');
+    await mkdir(agent, { recursive: true });
+    await mkdir(join(syncDir, '.sources'), { recursive: true });
+    await writeFile(join(syncDir, '.sources', 'skills.json'), '{');
+    const config = makeConfig({
+      agents: { valid: agent }, links: { absent: ['valid'] },
+      servers: { alpha: { skills: { include: ['absent'] } } }
+    });
+
+    const report = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+    expect(report.warnings).toContainEqual(expect.objectContaining({
+      code: DiagnosticCode.INCLUDE_NOT_VISIBLE,
+      message: expect.stringMatching(/unverifiable \(1\): "absent".*"skill ownership"/)
+    }));
+    expect(report.unreadableSources).toBeUndefined();
+    expect(report.warnings.some(({ code }) => code === DiagnosticCode.SOURCE_UNREADABLE)).toBe(false);
+    expect(repairConfig(config, report, {
+      removeInvalidSkillLinks: true, removeInvalidAgentLinks: false,
+      removeInvalidAgents: false, removeInvalidSources: false
+    }).links).toEqual({});
+    expect(config.links).toEqual({ absent: ['valid'] });
+  });
+
+  it.each([
+    ['null server', null],
+    ['unset', { host: 'unset.example.invalid' }],
+    ['malformed', { skills: { include: 'missing' } }],
+    ['empty', { skills: { include: [false, null, 7] } }]
+  ])('does not add include work for %s lists', async (_shape, server) => {
+    const sourceRoot = join(testDir, 'malformed-source');
+    await mkdir(join(sourceRoot, 'visible'), { recursive: true });
+    await writeFile(join(sourceRoot, 'visible', 'SKILL.md'), '# Visible');
+    const config = makeConfig({
+      servers: { alpha: server },
+      sources: { direct: { type: 'local', path: sourceRoot } }
+    });
+    vi.mocked(readdir).mockClear();
+    const resolveLocal = vi.spyOn(localSkills, 'resolveLocalSkills');
+    const classify = vi.spyOn(localSkills, 'presenceOf');
+    try {
+      const report = await diagnoseConfig(config, join(syncDir, 'skills'), home);
+      expect(report).toMatchObject({ warnings: [], errors: [], isHealthy: true });
+      expect(resolveLocal).not.toHaveBeenCalled();
+      expect(classify).not.toHaveBeenCalled();
+      expect(vi.mocked(readdir).mock.calls.filter(([path]) => path === sourceRoot)).toHaveLength(1);
+    } finally {
+      resolveLocal.mockRestore();
+      classify.mockRestore();
+    }
   });
 });

@@ -2,7 +2,7 @@ import { lstat, mkdir, readFile, readdir, realpath, stat } from 'node:fs/promise
 import { isAbsolute, join, relative } from 'node:path';
 
 import { getSyncPaths, isAgentPathContained, loadConfig, type SyncSkillConfig } from '../config/config.js';
-import { loadSkillOwnershipState, readableGitMarker, scanSourceSkillEntries } from '../source.js';
+import { loadSkillOwnershipState, readableGitMarker, scanSourceSkillEntries, type SourceSkillScan } from '../source.js';
 import { isNotFoundError } from '../utils/utils.js';
 import { hashSkillDirectory, type LocalPresence } from './manifest.js';
 
@@ -51,7 +51,12 @@ export async function verifyGitSkill(skill: GitSkill): Promise<boolean> {
   }
 }
 
-export async function resolveLocalSkills(homeDir: string, create = true, config?: SyncSkillConfig | null): Promise<ResolvedLocalSkills> {
+export async function resolveLocalSkills(
+  homeDir: string,
+  create = true,
+  config?: SyncSkillConfig | null,
+  sourceScans?: ReadonlyMap<string, SourceSkillScan>
+): Promise<ResolvedLocalSkills> {
   const { skillsDir } = getSyncPaths(homeDir);
   const skills = new Map<string, LocalSkill>();
   const gitFallbacks = new Set<string>();
@@ -69,7 +74,7 @@ export async function resolveLocalSkills(homeDir: string, create = true, config?
   };
 
   const sources = (config === undefined ? await loadConfig(homeDir).catch(() => null) : config)?.sources ?? {};
-  const scans = new Map(await Promise.all(Object.entries(sources).map(async ([name, def]) =>
+  const scans = sourceScans ?? new Map(await Promise.all(Object.entries(sources).map(async ([name, def]) =>
     [name, await scanSourceSkillEntries(homeDir, name, def)] as const
   )));
   const bySkill = new Map<string, Array<{ source: string; path?: string }>>();

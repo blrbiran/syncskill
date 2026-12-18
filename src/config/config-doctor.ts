@@ -4,8 +4,11 @@ import { dirname, relative, resolve, isAbsolute } from 'node:path';
 
 import { getSyncPaths, inspectAgentPath, isKnownLinkTarget, loadConfig, type SyncSkillConfig } from './config.js';
 import { rebuildRegistryV2 } from '../core/registry-builder.js';
-import { resolveLocalSkills } from '../core/local-skills.js';
-import { discoverActiveSourceSkillNames, discoverActiveSourceSkillNamesWithFailures, resolveLocalSourceRoot } from '../source.js';
+import { presenceOf, resolveLocalSkills } from '../core/local-skills.js';
+import {
+  discoverActiveSourceSkillNames, discoverActiveSourceSkillNamesWithFailures, resolveLocalSourceRoot,
+  scanConfiguredSourceSkills, type SourceSkillScan
+} from '../source.js';
 import { isNotFoundError } from '../utils/utils.js';
 import {
   getSkillsRegistryPath,
@@ -29,7 +32,11 @@ async function collectManagedLocalSkillNames(root: string): Promise<string[] | u
   }
 }
 
-async function discoverExpectedHttpSkills(homeDir: string, sources: Record<string, unknown>): Promise<Set<string>> {
+async function discoverExpectedHttpSkills(
+  homeDir: string,
+  sources: Record<string, unknown>,
+  scans?: ReadonlyMap<string, SourceSkillScan>
+): Promise<Set<string>> {
   const httpSources: Record<string, unknown> = {};
 
   for (const [name, sourceRaw] of Object.entries(sources)) {
@@ -38,16 +45,17 @@ async function discoverExpectedHttpSkills(homeDir: string, sources: Record<strin
     }
   }
 
-  return discoverActiveSourceSkillNames(homeDir, httpSources);
+  return discoverActiveSourceSkillNames(homeDir, httpSources, scans);
 }
 
 async function discoverExistingSkills(
   homeDir: string,
   skillsDir: string,
-  sources: Record<string, unknown>
+  sources: Record<string, unknown>,
+  scans: ReadonlyMap<string, SourceSkillScan>
 ) {
   const managed = await collectManagedLocalSkillNames(skillsDir);
-  const discovered = await discoverActiveSourceSkillNamesWithFailures(homeDir, sources);
+  const discovered = await discoverActiveSourceSkillNamesWithFailures(homeDir, sources, scans);
   return { ...discovered, names: new Set([...managed ?? [], ...discovered.names]), managedReadable: managed !== undefined };
 }
 
@@ -91,9 +99,10 @@ async function loadValidatedRegistryV2(homeDir: string): Promise<void> {
 
 async function checkRegistryBaselineCoverage(
   homeDir: string,
-  config: SyncSkillConfig
+  config: SyncSkillConfig,
+  scans?: ReadonlyMap<string, SourceSkillScan>
 ): Promise<DiagnosticItem[]> {
-  const expectedSkills = await discoverExpectedHttpSkills(homeDir, config.sources);
+  const expectedSkills = await discoverExpectedHttpSkills(homeDir, config.sources, scans);
   const registry = await loadSkillsRegistryV2(homeDir);
   const actualSkills = new Set(Object.keys(registry.http_baselines));
 
@@ -115,7 +124,8 @@ async function checkRegistryBaselineCoverage(
 
 async function checkRegistryIntegrity(
   homeDir: string,
-  config: SyncSkillConfig
+  config: SyncSkillConfig,
+  scans?: ReadonlyMap<string, SourceSkillScan>
 ): Promise<DiagnosticItem[]> {
   if (!(await registryExists(homeDir))) {
     return [];
@@ -133,7 +143,7 @@ async function checkRegistryIntegrity(
     }];
   }
 
-  return checkRegistryBaselineCoverage(homeDir, config);
+  return checkRegistryBaselineCoverage(homeDir, config, scans);
 }
 
 export const DiagnosticCode = {
@@ -372,6 +382,8 @@ export async function checkRegistryHealth(
   return checkRegistryIntegrity(homeDir, config);
 }
 
+const UNMANAGED_LINK_MANUAL = 'Inspect the unmanaged symlink and remove only the link entry if it is no longer needed.';
+
 /**
  * Tester #510: doctor used to read only the config, while `link list` reads the disk -- so 5 symlinks pointing at deleted
  * directories were reported healthy. The same `collectLinkStatus` the list uses is the one fact this reads; a dangling
@@ -395,15 +407,18 @@ export async function checkLinkTargets(homeDir: string, config?: SyncSkillConfig
     if (link.state !== 'broken') continue;
     const path = `agents.${link.agent}/${link.skill}`;
     const at = link.linkPath ?? `${link.agent}/${link.skill}`;
+    const skill = shellWord(link.skill);
     if (link.brokenReason === 'dangling') {
       const resolvedTarget = link.target === undefined ? undefined : resolve(dirname(at), link.target);
       if (resolvedTarget !== undefined && !isOwned(resolvedTarget)) {
+        // The rm argument is the inspected symlink entry itself, never its target.
+        const entry = link.linkPath === undefined ? undefined : shellWord(link.linkPath);
         items.push({
           code: DiagnosticCode.LINK_DANGLING_UNMANAGED,
           severity: 'warning',
           message: `${at} points at ${link.target}, which does not exist. syncskill did not create this link (its target is outside the store ${ownedRoots[0]} and every configured source); it may be left over from a test run or another tool, and doctor --fix leaves it alone`,
           path,
-          suggestion: `rm ${shellQuote(at)}`
+          suggestion: entry === undefined ? UNMANAGED_LINK_MANUAL : `rm ${entry}`
         });
         continue;
       }
@@ -412,7 +427,9 @@ export async function checkLinkTargets(homeDir: string, config?: SyncSkillConfig
         severity: 'error',
         message: `${at} (skill "${link.skill}", agent "${link.agent}") points at ${link.target ?? 'a target'}, which does not exist`,
         path,
-        suggestion: `Remove the dangling link: syncskill link clear ${link.skill} (or rebuild it with syncskill link build)`
+        suggestion: skill === undefined
+          ? 'Inspect the dangling symlink and remove only the link entry after verifying it.'
+          : `Remove the dangling link: syncskill link clear ${skill} (or rebuild it with syncskill link build)`
       });
     } else {
       items.push({
@@ -420,42 +437,107 @@ export async function checkLinkTargets(homeDir: string, config?: SyncSkillConfig
         severity: 'warning',
         message: `Skill link "${link.skill}" for agent "${link.agent}" points outside the managed skills${link.target ? `: ${link.target}` : ''}`,
         path,
-        suggestion: `Re-link it with syncskill link build, or remove it with syncskill link clear ${link.skill}`
+        suggestion: skill === undefined
+          ? UNMANAGED_LINK_MANUAL
+          : `Re-link it with syncskill link build, or remove it with syncskill link clear ${skill}`
       });
     }
   }
   return items;
 }
 
-function shellQuote(value: string): string {
-  return /^[\w./~@%+=:,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+const TERMINAL_CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\p{Cf}]/u;
+const TERMINAL_CONTROLS = new RegExp(TERMINAL_CONTROL.source, 'gu');
+
+/**
+ * #626: a shell word a person can paste, or undefined when quoting cannot make it inert. Single quotes neutralise every
+ * shell metacharacter (including a leading `~` or `=`), but not a leading `-` (option parsing) and not terminal control
+ * or format characters, which would also corrupt the line the person copies from.
+ */
+function shellWord(value: string): string | undefined {
+  if (value === '' || value.startsWith('-') || TERMINAL_CONTROL.test(value)) return undefined;
+  return /^[\w./@%+:,][\w./@%+=:,-]*$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function escapeDiagnosticValue(value: string): string {
-  return JSON.stringify(value).slice(1, -1)
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+/** Human text only: every Cc/Zl/Zp/Cf code unit becomes a visible \uXXXX escape, so one item stays one line. */
+function escapeTerminalText(value: string): string {
+  return value.replace(TERMINAL_CONTROLS, (char) =>
+    char.split('').map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
 }
 
-async function checkIncludeVisible(config: SyncSkillConfig, homeDir: string): Promise<DiagnosticItem[]> {
+/**
+ * #626: the one human-text projection of a diagnostic. Stored fields stay raw for JSON, repair and sync; every text
+ * consumer (report, doctor --fix, preflight refusal) renders through this, so each value is escaped exactly once.
+ */
+export function formatDiagnosticItem(item: DiagnosticItem): { path: string; message: string; suggestion?: string } {
+  return {
+    path: escapeTerminalText(item.path),
+    message: escapeTerminalText(item.message),
+    ...(item.suggestion === undefined ? {} : { suggestion: escapeTerminalText(item.suggestion) })
+  };
+}
+
+const INCLUDE_RECOVERY = {
+  ignored: 'If the ignore is not intentional, review your source ignore settings.',
+  unverifiable: 'Check source and managed-store access or skill ownership, then rerun doctor.',
+  missing: 'Check the spelling or restore these skills from their source or in the managed store.'
+} satisfies Record<Exclude<ReturnType<typeof presenceOf>, 'present'>, string>;
+
+async function checkIncludeVisible(
+  config: SyncSkillConfig,
+  homeDir: string,
+  scans: ReadonlyMap<string, SourceSkillScan>
+): Promise<DiagnosticItem[]> {
   const servers = Object.entries(config.servers ?? {}).flatMap(([name, server]) => {
-    const include = (server as { skills?: { include?: unknown } }).skills?.include;
-    return Array.isArray(include) ? [{ name, include: include.filter((skill): skill is string => typeof skill === 'string') }] : [];
+    const settings = isRecord(server) && isRecord(server.skills) ? server.skills : undefined;
+    if (!Array.isArray(settings?.include)) return [];
+    const include = new Set(settings.include.filter((skill): skill is string => typeof skill === 'string'));
+    return include.size ? [{ name, include }] : [];
   });
   if (servers.length === 0) return [];
-  const resolved = await resolveLocalSkills(homeDir, false, config);
-  return servers.flatMap(({ name, include }) => {
-    const hidden = [...new Set(include)].filter((skill) => !resolved.skills.has(skill)).sort();
-    if (hidden.length === 0) return [];
-    const shown = hidden.slice(0, 20).join(', ') + (hidden.length > 20 ? ` (+${hidden.length - 20} more)` : '');
-    const incomplete = resolved.sourcesComplete ? '' : ` (source(s) ${resolved.unreadableSources.map(escapeDiagnosticValue).join(', ')} could not be read, so this list may be incomplete)`;
-    return [{
+
+  const resolved = await resolveLocalSkills(homeDir, false, config, scans);
+  const presenceByName = new Map<string, ReturnType<typeof presenceOf>>();
+  const items: DiagnosticItem[] = [];
+  let reportedIncomplete = false;
+  for (const { name, include } of servers) {
+    const counts = { ignored: 0, unverifiable: 0, missing: 0 };
+    const hidden: string[] = [];
+    for (const skill of include) {
+      let presence = presenceByName.get(skill);
+      if (presence === undefined) {
+        presence = presenceOf(resolved, skill);
+        presenceByName.set(skill, presence);
+      }
+      if (presence === 'present') continue;
+      counts[presence]++;
+      hidden.push(skill);
+    }
+    if (!hidden.length) continue;
+
+    const examples: Record<keyof typeof counts, string[]> = { ignored: [], unverifiable: [], missing: [] };
+    for (const skill of hidden.sort().slice(0, 20)) {
+      const reason = presenceByName.get(skill);
+      if (reason && reason !== 'present') examples[reason].push(`"${skill}"`);
+    }
+    const reasons = (Object.keys(counts) as Array<keyof typeof counts>).filter((reason) => counts[reason] > 0);
+    const groups = reasons.map((reason) => `${reason} (${counts[reason]})${examples[reason].length ? `: ${examples[reason].join(', ')}` : ''}`);
+    const omitted = hidden.length > 20 ? `; ${hidden.length - 20} more not shown` : '';
+    let incomplete = '';
+    if (counts.unverifiable && !resolved.sourcesComplete && !reportedIncomplete) {
+      const labels = resolved.unreadableSources.map((label) => `"${label}"`).join(', ');
+      incomplete = `. Local inventory could not be verified for: ${labels}`;
+      reportedIncomplete = true;
+    }
+    items.push({
       code: DiagnosticCode.INCLUDE_NOT_VISIBLE,
-      severity: 'warning' as const,
-      message: `servers.${name}.skills.include names ${hidden.length} skill(s) with no local content: ${shown}${incomplete}`,
+      severity: 'warning',
+      message: `${hidden.length} included skill(s) are not available to send from this machine: ${groups.join('; ')}${omitted}${incomplete}`,
       path: `servers.${name}.skills.include`,
-      suggestion: `add their source, restore them under skills/, or remove them from servers.${name}.skills.include; push will not send them`
-    }];
-  });
+      suggestion: reasons.map((reason) => INCLUDE_RECOVERY[reason]).join(' ')
+    });
+  }
+  return items;
 }
 
 export async function diagnoseConfig(
@@ -475,7 +557,8 @@ export async function diagnoseConfig(
     }
   }
 
-  const discovered = await discoverExistingSkills(homeDir, skillsDir, config.sources);
+  const scans = await scanConfiguredSourceSkills(homeDir, config.sources);
+  const discovered = await discoverExistingSkills(homeDir, skillsDir, config.sources, scans);
   if (discovered.managedReadable) {
     for (const item of await checkLinkTargets(homeDir, config, discovered.names)) {
       (item.severity === 'error' ? errors : warnings).push(item);
@@ -494,9 +577,9 @@ export async function diagnoseConfig(
   warnings.push(...checkAgentReferences(config.links, new Set(Object.keys(config.agents))));
   warnings.push(...await checkSourcePaths(config.sources, homeDir));
 
-  warnings.push(...await checkRegistryHealth(homeDir, config, skillsDir));
+  warnings.push(...await checkRegistryIntegrity(homeDir, config, scans));
 
-  warnings.push(...await checkIncludeVisible(config, homeDir));
+  warnings.push(...await checkIncludeVisible(config, homeDir, scans));
 
   for (const name of discovered.unreadable) {
     const issue = discovered.issues.get(name);
@@ -504,8 +587,8 @@ export async function diagnoseConfig(
       warnings.push({
         code: DiagnosticCode.SOURCE_GIT_PATH_ABSOLUTE,
         severity: 'warning',
-        message: `Git source path "${escapeDiagnosticValue(issue.configuredPath)}" is absolute. The expected checkout root is "${escapeDiagnosticValue(issue.expectedCheckout)}".`,
-        path: `sources.${escapeDiagnosticValue(name)}.path`,
+        message: `Git source path "${issue.configuredPath}" is absolute. The expected checkout root is "${issue.expectedCheckout}".`,
+        path: `sources.${name}.path`,
         suggestion: 'Use "." for the whole checkout, or specify a subdirectory relative to the checkout.'
       });
       continue;
@@ -614,16 +697,18 @@ export function formatDiagnosticReport(report: DiagnosticReport): string {
 
   // #626: the suggestion (the command that fixes the item) used to be built and never printed.
   for (const error of report.errors) {
-    lines.push(`✗ Error: ${error.path}`);
-    lines.push(`  ${error.message}`);
-    if (error.suggestion) lines.push(`  Fix: ${error.suggestion}`);
+    const displayed = formatDiagnosticItem(error);
+    lines.push(`✗ Error: ${displayed.path}`);
+    lines.push(`  ${displayed.message}`);
+    if (displayed.suggestion) lines.push(`  Fix: ${displayed.suggestion}`);
     lines.push('');
   }
 
   for (const warning of report.warnings) {
-    lines.push(`⚠ Warning: ${warning.path}`);
-    lines.push(`  ${warning.message}`);
-    if (warning.suggestion) lines.push(`  Fix: ${warning.suggestion}`);
+    const displayed = formatDiagnosticItem(warning);
+    lines.push(`⚠ Warning: ${displayed.path}`);
+    lines.push(`  ${displayed.message}`);
+    if (displayed.suggestion) lines.push(`  Fix: ${displayed.suggestion}`);
     lines.push('');
   }
 

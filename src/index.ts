@@ -102,10 +102,12 @@ import { computeDefaultLinkTargets, ensureSharedSkillsDirectory, listSelectableA
 import {
   autoDiagnoseConfig,
   diagnoseConfig,
+  formatDiagnosticItem,
   formatDiagnosticReport,
   repairConfig,
   repairRegistry,
   isRegistryDiagnostic,
+  type DiagnosticItem,
   DiagnosticCode,
   type RepairOptions
 } from './config/config-doctor.js';
@@ -228,8 +230,11 @@ async function runCommandPreflight(homeDir: string, json: boolean): Promise<Awai
 }
 
 /** #533/#626: a refused command used to exit 3 with nothing on stdout, so `--json` callers got no envelope at all. */
-function failForUnhealthyConfig(command: string, errors: Array<{ path: string; message: string }>): never {
-  const shown = errors.slice(0, 3).map((item) => `${item.path}: ${item.message}`).join('; ');
+function failForUnhealthyConfig(command: string, errors: DiagnosticItem[], json: boolean): never {
+  const shown = errors.slice(0, 3).map((item) => {
+    const { path, message } = json ? item : formatDiagnosticItem(item);
+    return `${path}: ${message}`;
+  }).join('; ');
   const more = errors.length > 3 ? `; and ${errors.length - 3} more` : '';
   return failWithOutputError(
     'E_CONFIG_UNHEALTHY',
@@ -1654,7 +1659,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         // them before any link is written; they keep skipping the manifest auto-refresh they always skipped.
         const diagnosis = await runCommandPreflight(resolvedHomeDir, mergedConfig.json);
         if (!diagnosis.canProceed) {
-          return failForUnhealthyConfig(commandName, diagnosis.errors);
+          return failForUnhealthyConfig(commandName, diagnosis.errors, mergedConfig.json);
         }
         return;
       }
@@ -1664,7 +1669,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
       const diagnosis = await runCommandPreflight(resolvedHomeDir, mergedConfig.json);
       if (!diagnosis.canProceed && !canRunWithUnhealthyConfig(actionCommand, globalFlags.plan === true)) {
-        return failForUnhealthyConfig(commandName, diagnosis.errors);
+        return failForUnhealthyConfig(commandName, diagnosis.errors, mergedConfig.json);
       }
       // inject copies a snapshot and must not rewrite stored manifests (spec 5.6); many run in parallel.
       // Tester #474: status and every --dry-run are read-only -- they refresh in memory and write nothing.
@@ -4097,6 +4102,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         }
 
         console.log(formatDiagnosticReport(report));
+        if (Object.keys(config.servers).some((name) => {
+          try {
+            getConfiguredServer(config, name);
+            return true;
+          } catch {
+            return false;
+          }
+        })) {
+          console.log('\nDoctor did not check remotes. To check SSH, Node, receiver and manifest, run `syncskill remote check` with a configured server name. Reuse the same config selection (--sync-dir, --config, or environment overrides).');
+        }
         getGlobalOutput().exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
       }
 
@@ -4128,9 +4143,10 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         if (manualItems.length > 0) {
           console.log('Remaining manual issues:');
           for (const item of manualItems) {
-            console.log(`⚠ ${item.path}`);
-            console.log(`  ${item.message}`);
-            if (item.suggestion) console.log(`  Fix: ${item.suggestion}`);
+            const displayed = formatDiagnosticItem(item);
+            console.log(`⚠ ${displayed.path}`);
+            console.log(`  ${displayed.message}`);
+            if (displayed.suggestion) console.log(`  Fix: ${displayed.suggestion}`);
           }
           console.log('');
         }
@@ -4146,9 +4162,10 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       if (manualItems.length > 0) {
         console.log('Manual issues requiring user attention:');
         for (const item of manualItems) {
-          console.log(`⚠ ${item.path}`);
-          console.log(`  ${item.message}`);
-          if (item.suggestion) console.log(`  Fix: ${item.suggestion}`);
+          const displayed = formatDiagnosticItem(item);
+          console.log(`⚠ ${displayed.path}`);
+          console.log(`  ${displayed.message}`);
+          if (displayed.suggestion) console.log(`  Fix: ${displayed.suggestion}`);
         }
         console.log('');
       }
@@ -4158,13 +4175,14 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       let registryChanged = false;
 
       for (const item of autoFixableItems) {
+        const displayed = formatDiagnosticItem(item);
         const shouldFix = options.yes || (await (async () => {
           if (isNoInteractive(program)) {
             return failForNoInteractive();
           }
 
           return confirm({
-            message: `${item.suggestion ?? `Fix ${item.path}`}?`,
+            message: `${displayed.suggestion ?? `Fix ${displayed.path}`}?`,
             default: true
           });
         })());
@@ -4209,9 +4227,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
               configChanged = true;
             }
           }
-          console.log(`✓ Fixed ${item.path}`);
+          console.log(`✓ Fixed ${displayed.path}`);
         } else {
-          console.log(`⊘ Skipped ${item.path}`);
+          console.log(`⊘ Skipped ${displayed.path}`);
         }
       }
 
