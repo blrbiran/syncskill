@@ -1,69 +1,76 @@
 # AGENTS.md
 
-本仓库的 agent 协作约定如下。
+Agent collaboration rules for this repository. This file is the single source of the rules for every agent host; `CLAUDE.md` imports it and adds only Claude Code-specific pointers.
 
-## 数据安全（强制）
+## Data safety (mandatory)
 
-**绝对禁止未经用户明确确认执行以下操作：**
+**Never run any of the following without the user's explicit confirmation:**
 
-- `rm -rf ~/` 或任何针对 home 目录的删除
-- `rm -rf /` 或任何根目录级删除
-- 带递归标志 (`-r`, `-rf`) 和通配符的 `rm` 命令
-- `git clean -fd` 在有未提交工作的目录
-- `git reset --hard` 会丢弃未提交更改时
-- `git checkout -- .` 或 `git restore .` 会丢弃所有更改时
-- 使用 `>` 重定向覆盖文件而不备份
-- `mv` 操作可能覆盖现有文件时
+- `rm -rf ~/` or any deletion targeting the home directory
+- `rm -rf /` or any root-level deletion
+- `rm` with recursive flags (`-r`, `-rf`) combined with wildcards
+- `git clean -fd` in a directory with uncommitted work
+- `git reset --hard` when it would discard uncommitted changes
+- `git checkout -- .` or `git restore .` when it would discard all changes
+- Overwriting a file with a `>` redirect without a backup
+- `mv` when it could overwrite an existing file
 
-**执行任何破坏性操作前必须：**
+**Before any destructive operation you must:**
 
-1. 停下来询问用户
-2. 列出将受影响的具体文件/目录
-3. 建议先创建备份
-4. 等待用户明确同意（YES）后再执行
+1. Stop and ask the user
+2. List the exact files/directories affected
+3. Suggest creating a backup first
+4. Wait for the user's explicit agreement (YES) before running it
 
-**安全实践：**
+**Safe practices:**
 
-- 优先使用 `rm -i`（交互式）而非 `rm -rf`
-- 优先使用 `trash` 或移至回收站而非永久删除
-- 在可能丢失更改的操作前使用 `git stash`
-- 可用时使用 `--dry-run` 预览命令效果
-- 批量操作前创建备份：`cp -r dir dir.bak`
+- Prefer `rm -i` (interactive) over `rm -rf`
+- Prefer `trash` or moving to the trash over permanent deletion
+- Use `git stash` before operations that might lose changes
+- Preview with `--dry-run` when available
+- Back up before bulk operations: `cp -r dir dir.bak`
 
-## 语言与沟通
-- 面向用户的说明、总结、评审意见统一使用中文。
-- 技术术语、命令、代码标识符保持原文。
-- 回复保持简洁，优先给结果与下一步。
+## Language and communication
+- Write user-facing explanations, summaries and review comments in Chinese.
+- Keep technical terms, commands and code identifiers in their original form.
+- Keep replies concise; lead with the result and the next step.
 
-## 实施流程
-- 对于非琐碎功能或 milestone，先写 plan doc，再开始实现。
-- plan doc 放在 `docs/superpowers/plans/YYYY-MM-DD-<topic>.md`。
-- 对已有 plan 的实现，默认使用 subagent-driven 方法按 task 推进。
-- 只有用户明确选择其他执行方式时，才切换出 subagent-driven 方法。
-- 除非被明确阻塞，否则连续推进，不要频繁停下来等待确认。
+## Implementation workflow
+- For a non-trivial feature or milestone, write a plan doc before implementing.
+- Plan docs live in `docs/superpowers/plans/YYYY-MM-DD-<topic>.md`.
+- Implement an existing plan task by task with the subagent-driven method by default.
+- Switch away from the subagent-driven method only when the user explicitly chooses another way.
+- Keep going unless explicitly blocked; do not stop often to wait for confirmation.
 
-## Git 工作方式
-- 每个完成并通过 review 的独立 task 单独提交一个 git commit。
-- 如果 feature 改动涉及 plan doc，feature 提交后再单独提交 plan doc。
-- 每个 milestone 完成后，直接将 feature 分支 fast-forward 合入 `main`。
-- 对应 worktree 在合入 `main` 后应清理。
-- 不要执行破坏性 git 操作，除非用户明确要求。
+## Git workflow
+- Commit each independent task separately once it is complete and has passed review.
+- If a feature change involves a plan doc, commit the plan doc separately after the feature commit.
+- When a milestone is complete, fast-forward the feature branch into `main` directly.
+- Clean up the corresponding worktree after merging into `main`.
+- Do not run destructive git operations unless the user explicitly asks.
 
-## 代码变更原则
-- 只做当前任务需要的最小改动，避免无关重构。
-- 优先修改现有文件，非必要不要新增文件或抽象。
-- 默认不写注释；只有在原因不明显时才写一行短注释。
-- 保持实现安全，避免引入命令注入、路径穿越、XSS、SQL 注入等问题。
+## Code change principles
+- Make only the minimal change the current task needs; avoid unrelated refactors.
+- Prefer editing existing files; add files or abstractions only when necessary.
+- Write no comments by default; add a short one-line comment only when the reason is not obvious.
+- Keep implementations safe; do not introduce command injection, path traversal, XSS, SQL injection and the like.
 
-## 验证要求
-- 测试目录按 `tests/unit`、`tests/integration`、`tests/end2end` 三层组织。
-- 新增测试前，先明确其所属层级。
-- 默认必须通过 `unit test`。
-- 可构建改动必须通过 `npm run build`。
-- `integration test` 不属于每个 task 的默认 gate，但每个 milestone 合入 `main` 前必须通过。
-- `end2end test` 不属于默认 gate。
-- 只有两种情况才运行 `end2end test`：用户明确要求；或当前 plan / 验收步骤明确要求。
+## Verification
+- Tests are organized in three layers: `tests/unit`, `tests/integration`, `tests/end2end`.
+- Before adding a test, decide which layer it belongs to.
+- `unit test` must pass by default.
+- Buildable changes must pass `npm run build`.
+- `integration test` is not a default per-task gate, but must pass before each milestone merges into `main`.
+- `end2end test` is not a default gate.
+- Run `end2end test` only when the user explicitly asks, or the current plan / acceptance steps explicitly require it.
 
-## 输出与收尾
-- 汇报时说明改了什么、验证了什么、下一步是什么。
-- 如果 milestone 已完成，默认继续做合并与 worktree 清理收尾。
+## Testing the CLI locally
+
+```bash
+npm run build && npm link
+syncskills <args>
+```
+
+## Reporting and wrap-up
+- When reporting, state what changed, what was verified and what comes next.
+- When a milestone is complete, continue with the merge and worktree cleanup by default.
