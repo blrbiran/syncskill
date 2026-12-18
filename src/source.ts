@@ -20,6 +20,7 @@ import {
   setHttpBaselineV2,
 } from './core/skills-registry.js';
 import { hashSkillDirectory, isGitMetadata } from './core/manifest.js';
+import { isValidSkillName } from './core/skill-name.js';
 import { backupDirtySkillsToSidecar, getSidecarBackupDir } from './utils/backup.js';
 import { execFileAsync, isNotFoundError, pathExists, resolveHomePath, writeJsonAtomic } from './utils/utils.js';
 import {
@@ -316,7 +317,8 @@ export async function discoverMaterializedSkillEntries(
   source: SourceDefinition,
   sourceRoot: string,
   onReadFailure?: () => void,
-  invalidGitMarker?: InvalidGitMarker
+  invalidGitMarker?: InvalidGitMarker,
+  onInvalidName?: (name: string) => void
 ): Promise<DiscoveredSkill[]> {
   const discoveredSkills = await scanSkillsInSource(sourceRoot, onReadFailure, invalidGitMarker);
 
@@ -330,6 +332,11 @@ export async function discoverMaterializedSkillEntries(
 
   const deduped = new Map<string, DiscoveredSkill>();
   for (const skill of discoveredSkills) {
+    // #626: the discovery boundary; an unusable name is reported by the caller and never becomes a destination path.
+    if (!isValidSkillName(skill.name)) {
+      onInvalidName?.(skill.name);
+      continue;
+    }
     const key = `${skill.name}:${skill.relativePath}`;
     deduped.set(key, skill);
   }
@@ -366,14 +373,15 @@ export interface SourceState {
 /**
  * A skill discovered in a source that was skipped because its name is already
  * taken. Surfaced so install/update can report a partial result instead of
- * aborting the whole operation. Two kinds:
+ * aborting the whole operation. Kinds:
  *  - 'owned-by-other-source': the name is owned by a different source (`owner` set).
  *  - 'path-occupied': a directory already sits at the managed path but no source
  *    owns it (an untracked/orphan skill dir); `owner` is undefined.
+ *  - 'invalid-name': the directory name fails `isValidSkillName` (#626); it is never copied.
  */
 export interface SkippedSkillConflict {
   skill: string;
-  reason: 'owned-by-other-source' | 'path-occupied';
+  reason: 'owned-by-other-source' | 'path-occupied' | 'invalid-name';
   owner?: string;
 }
 
@@ -1384,13 +1392,15 @@ async function syncSource(
 
   const materializedRoot = await prepareMaterializedRoot(homeDir, name, source);
   const ownershipState = await loadSkillOwnershipState(homeDir);
-  const allDiscoveredSkills = await discoverMaterializedSkillEntries(name, source, materializedRoot);
+  const skippedConflicts: SkippedSkillConflict[] = [];
+  const invalidNames = new Set<string>();
+  const allDiscoveredSkills = await discoverMaterializedSkillEntries(name, source, materializedRoot, undefined, undefined, (skill) => invalidNames.add(skill));
+  for (const skill of [...invalidNames].sort()) skippedConflicts.push({ skill, reason: 'invalid-name' });
 
   // Skip skills whose name is already owned by a *different* source. Instead of
   // aborting the whole sync (which blocked every other skill in the source), we
   // drop the conflicting entries here and report them so callers can surface a
   // partial-install result with an actionable hint.
-  const skippedConflicts: SkippedSkillConflict[] = [];
   const ownerFilteredSkills = allDiscoveredSkills.filter((entry) => {
     const owner = ownershipState.owners[entry.name];
     if (owner !== undefined && owner !== name) {
@@ -2465,6 +2475,8 @@ export interface SourceSkillScan {
   entries: DiscoveredSkill[];
   ignored: Set<string>;
   invalidMarkers: Set<string>;
+  /** #626: discovered names that fail `isValidSkillName`; excluded from `entries` and reported by doctor. */
+  invalidNames: Set<string>;
   unreadable: boolean;
 }
 
@@ -2475,6 +2487,7 @@ export async function scanSourceSkillEntries(homeDir: string, name: string, sour
     entries: [],
     ignored: new Set(getConfiguredIgnoredSkills(sourceDef)),
     invalidMarkers: new Set(),
+    invalidNames: new Set(),
     unreadable: true
   };
   try {
@@ -2499,9 +2512,12 @@ export async function scanSourceSkillEntries(homeDir: string, name: string, sour
     }
     let incomplete = false;
     const invalidGitMarker: InvalidGitMarker | undefined = source.type === 'git' ? (dir) => {
-      scan.invalidMarkers.add(dir === root ? inferRootSkillName(name, source) : basename(dir));
+      const skill = dir === root ? inferRootSkillName(name, source) : basename(dir);
+      if (isValidSkillName(skill)) scan.invalidMarkers.add(skill);
+      else scan.invalidNames.add(skill);
     } : undefined;
-    scan.entries = await discoverMaterializedSkillEntries(name, source, root, () => { incomplete = true; }, invalidGitMarker);
+    scan.entries = await discoverMaterializedSkillEntries(name, source, root, () => { incomplete = true; }, invalidGitMarker,
+      (skill) => scan.invalidNames.add(skill));
     scan.unreadable = incomplete;
   } catch {
     // An unavailable cache is not evidence that a skill was removed.

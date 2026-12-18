@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { getSyncPaths } from '../config/config.js';
 import type { SyncSkillConfig } from '../config/config.js';
 import { hashSkillDirectory } from './manifest.js';
+import { isValidSkillName } from './skill-name.js';
 import { isNotFoundError, writeJsonAtomic } from '../utils/utils.js';
 
 export interface SkillRegistryEntry {
@@ -333,7 +334,7 @@ export async function rebuildSkillsRegistry(
   try {
     const entries = await readdir(skillsDir, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || !isValidSkillName(entry.name)) continue;
 
       const skillPath = join(skillsDir, entry.name);
       registry.skills[entry.name] = {
@@ -359,7 +360,7 @@ export async function rebuildSkillsRegistry(
     try {
       const entries = await readdir(sourcePath, { withFileTypes: true });
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        if (!entry.isDirectory() || !isValidSkillName(entry.name)) continue;
 
         const skillPath = join(sourcePath, entry.name);
         const skillMdPath = join(skillPath, 'SKILL.md');

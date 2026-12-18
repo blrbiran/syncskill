@@ -1,6 +1,8 @@
 import { cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { isValidSkillName } from './core/skill-name.js';
+
 import { confirm } from '@inquirer/prompts';
 
 import {
@@ -128,7 +130,7 @@ async function migrateSkills(homeDir: string, config: SyncSkillConfig): Promise<
 async function listSkillDirectories(root: string): Promise<string[]> {
   try {
     const entries = await readdir(root, { withFileTypes: true });
-    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    return entries.filter((entry) => entry.isDirectory() && isValidSkillName(entry.name)).map((entry) => entry.name).sort();
   } catch {
     return [];
   }

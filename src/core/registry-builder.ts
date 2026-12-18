@@ -2,6 +2,7 @@ import { readdir, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SyncSkillConfig } from '../config/config.js';
 import { hashSkillDirectory } from './manifest.js';
+import { isValidSkillName } from './skill-name.js';
 import type { SkillsRegistryV2 } from './skills-registry.js';
 
 export async function rebuildRegistryV2(
@@ -28,7 +29,7 @@ export async function rebuildRegistryV2(
       const entries = await readdir(sourcePath, { withFileTypes: true });
 
       for (const entry of entries) {
-        if (!entry.isDirectory()) {
+        if (!entry.isDirectory() || !isValidSkillName(entry.name)) {
           continue;
         }
 

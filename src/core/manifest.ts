@@ -5,6 +5,7 @@ import { join, relative } from 'node:path';
 
 import { getSyncPaths } from '../config/config.js';
 import { reconcileManifest } from './conflict.js';
+import { isValidSkillName } from './skill-name.js';
 import { isNotFoundError, writeJsonAtomic } from '../utils/utils.js';
 
 /** `create: false` (tester #474, read-only commands) reads a missing skills directory as empty instead of creating it. */
@@ -22,7 +23,7 @@ export async function listLocalSkillNames(homeDir: string, create = true): Promi
   }
 
   return entries
-    .filter((entry) => entry.isDirectory())
+    .filter((entry) => entry.isDirectory() && isValidSkillName(entry.name))
     .map((entry) => entry.name)
     .sort();
 }

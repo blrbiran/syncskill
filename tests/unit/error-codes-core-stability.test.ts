@@ -9,7 +9,7 @@ import { ERROR_EXIT_CODES, ExitCode, GENERAL_ERROR_CODES, errorCodeToExitCode } 
 const srcDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src');
 
 // Emitted only through output.warning(), so they never set an exit code.
-const WARNING_ONLY_CODES = ['E_SKILL_OWNED', 'E_SKILL_PATH_OCCUPIED'];
+const WARNING_ONLY_CODES = ['E_SKILL_OWNED', 'E_SKILL_PATH_OCCUPIED', 'E_SKILL_NAME_INVALID'];
 
 async function listSourceFiles(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true });

@@ -37,6 +37,8 @@ export interface RefreshStoredManifestOptions {
   acceptEmpty?: boolean;
   /** #561: called when a server declares no remote agents and the remote has candidate skill dirs (never adopted). */
   onAgentSuggestions?: (server: string, suggestions: AgentSuggestion[]) => void;
+  /** #626: remote skill directory names that fail `isValidSkillName`; reported once per server, never adopted. */
+  onInvalidSkillNames?: (server: string, names: string[]) => void;
 }
 
 export interface AgentSuggestion {
@@ -131,19 +133,22 @@ export async function refreshStoredManifests(
     if (refreshRemote) {
       const configuredServer = getConfiguredServer(config ?? await loadConfig(homeDir), server);
       const runtime = createTransportRuntime();
+      const invalidNames = new Set<string>();
       const refreshedRemote = await refreshRemoteManifestFromServer(
         configuredServer,
         runtime,
         reconciled,
         updatedAt,
-        { acceptEmpty: options.acceptEmpty }
+        { acceptEmpty: options.acceptEmpty, onInvalidNames: (names) => names.forEach((name) => invalidNames.add(name)) }
       );
       if (persist) await saveServerManifest(homeDir, refreshedRemote);
 
       if (persist && options.server === server) {
         const backup = await saveRefreshedReceiverBackup(homeDir, configuredServer, runtime, updatedAt, agentDirCandidates(config ?? await loadConfig(homeDir)));
         if (backup.suggestions.length > 0) options.onAgentSuggestions?.(server, backup.suggestions);
+        backup.invalidSkillNames.forEach((name) => invalidNames.add(name));
       }
+      if (invalidNames.size > 0) options.onInvalidSkillNames?.(server, [...invalidNames].sort());
 
       manifests.push(refreshedRemote);
       continue;
@@ -242,14 +247,16 @@ async function saveRefreshedReceiverBackup(
   runtime: ReturnType<typeof createTransportRuntime>,
   updatedAt: string,
   candidates: Array<{ name: string; path: string }>
-): Promise<{ suggestions: AgentSuggestion[] }> {
+): Promise<{ suggestions: AgentSuggestion[]; invalidSkillNames: string[] }> {
   const previous = await loadReceiverBackupIfExists(homeDir, server.name);
   const scanned = await scanRemoteAgents(server, runtime, { deploy: false, candidates });
   const backup = mergeRefreshedReceiverBackup(previous, server, scanned, updatedAt);
   await saveReceiverBackup(homeDir, backup);
+  const invalidSkillNames = scanned.invalid_skill_names ?? [];
   // Suggestions only while the server still links into no agent; they are printed, never merged into the backup.
-  if (Object.keys(backup.remote_agents).length > 0) return { suggestions: [] };
+  if (Object.keys(backup.remote_agents).length > 0) return { suggestions: [], invalidSkillNames };
   return {
+    invalidSkillNames,
     suggestions: (scanned.suggested_agents ?? []).map(({ name, path }) => ({
       name,
       path,

@@ -5,6 +5,7 @@ import { getSyncPaths, isAgentPathContained, loadConfig, type SyncSkillConfig } 
 import { loadSkillOwnershipState, readableGitMarker, scanSourceSkillEntries, type SourceSkillScan } from '../source.js';
 import { isNotFoundError } from '../utils/utils.js';
 import { hashSkillDirectory, type LocalPresence } from './manifest.js';
+import { isValidSkillName } from './skill-name.js';
 
 interface GitSkill {
   origin: 'git';
@@ -114,7 +115,8 @@ export async function resolveLocalSkills(
         return [];
       });
       for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-        if (entry.name.startsWith('.')) continue;
+        // #626: hidden entries belong to other tools; any other invalid name is reported by doctor, never resolved.
+        if (!isValidSkillName(entry.name)) continue;
         const path = join(root, entry.name);
         if (entry.isDirectory() && await readableMarker(path)) {
           const hash = await hashSkillDirectory(path).catch(() => null);

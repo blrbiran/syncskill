@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { type ConfiguredServer } from '../config/config.js';
 import { createEmptyManifest, isLegacyManifestVersion, legacyVersionTag, rebuildRemoteManifestFromHashes, serializeManifest, type ServerManifest } from './manifest.js';
 import { execFileAsync } from '../utils/utils.js';
+import { isValidSkillName } from './skill-name.js';
 
 export interface ServerProbeResult {
   check: string;
@@ -24,6 +25,8 @@ export interface RemoteAgentScanEntry {
 export interface RemoteAgentScanResult {
   discovered_agents: RemoteAgentScanEntry[];
   remote_only_skills: string[];
+  /** #626: remote names that fail `isValidSkillName`; left out of every list above and never used as a path. */
+  invalid_skill_names?: string[];
   /** #561: with no declared remote agents, the candidate skill dirs that exist on the remote; suggestions only. */
   suggested_agents?: Array<{ name: string; path: string }>;
 }
@@ -279,7 +282,16 @@ function normalizeStringArray(value: unknown): string[] {
     : [];
 }
 
-function normalizeRemoteAgentScanEntry(value: unknown): RemoteAgentScanEntry[] {
+/** #626: the remote-listing boundary. Invalid names go to `invalid` instead of the returned list. */
+function validRemoteSkillNames(value: unknown, invalid: Set<string>): string[] {
+  return normalizeStringArray(value).filter((name) => {
+    if (isValidSkillName(name)) return true;
+    invalid.add(name);
+    return false;
+  });
+}
+
+function normalizeRemoteAgentScanEntry(value: unknown, invalid: Set<string>): RemoteAgentScanEntry[] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return [];
   }
@@ -293,8 +305,8 @@ function normalizeRemoteAgentScanEntry(value: unknown): RemoteAgentScanEntry[] {
   return [{
     name: record.name,
     path: record.path,
-    symlinked_skills: normalizeStringArray(record.symlinked_skills),
-    directory_skills: normalizeStringArray(record.directory_skills)
+    symlinked_skills: validRemoteSkillNames(record.symlinked_skills, invalid),
+    directory_skills: validRemoteSkillNames(record.directory_skills, invalid)
   }];
 }
 
@@ -303,17 +315,21 @@ export interface RemoteSkillScan {
   manifest: ServerManifest;
   remoteHashes: Record<string, string>;
   unreadable: string[];
+  invalidNames: string[];
 }
 
 /** Spec 2026-12-02 §5.3: the receiver's `scan-skills` — hashes of the canonical `skills/<name>` copies on the remote disk. */
 export async function scanRemoteSkills(server: ConfiguredServer, runtime: TransportRuntime): Promise<RemoteSkillScan> {
   const parsed = await askReceiver(server, runtime, 'scan-skills');
   const hashes = typeof parsed.remote_hashes === 'object' && parsed.remote_hashes !== null ? parsed.remote_hashes as Record<string, unknown> : {};
+  const invalid = new Set<string>();
+  const hashed = new Set(validRemoteSkillNames(Object.keys(hashes), invalid));
   return {
     manifestVersion: parsed.manifest_version ?? null,
     manifest: { ...createEmptyManifest(server.name), ...(parsed.manifest as Partial<ServerManifest> | undefined), server: server.name },
-    remoteHashes: Object.fromEntries(Object.entries(hashes).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-    unreadable: normalizeStringArray(parsed.unreadable)
+    remoteHashes: Object.fromEntries(Object.entries(hashes).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && hashed.has(entry[0]))),
+    unreadable: validRemoteSkillNames(parsed.unreadable, invalid),
+    invalidNames: [...invalid].sort()
   };
 }
 
@@ -351,10 +367,11 @@ export async function refreshRemoteManifestFromServer(
   runtime: TransportRuntime,
   localManifest: ServerManifest,
   updatedAt: string,
-  options: { acceptEmpty?: boolean } = {}
+  options: { acceptEmpty?: boolean; onInvalidNames?: (names: string[]) => void } = {}
 ): Promise<ServerManifest> {
   await deployReceiver(server, runtime, null);
   const scan = await scanRemoteSkills(server, runtime);
+  if (scan.invalidNames.length > 0) options.onInvalidNames?.(scan.invalidNames);
   if (options.acceptEmpty !== true) assertScanNotEmpty(server, scan, localManifest);
   const corrected = rebuildRemoteManifestFromHashes(localManifest, scan.remoteHashes, scan.unreadable, updatedAt);
   await pushManifest(server, corrected, runtime);
@@ -384,11 +401,15 @@ export async function scanRemoteAgents(
         return typeof record?.name === 'string' && typeof record.path === 'string' ? [{ name: record.name, path: record.path }] : [];
       })
     : [];
+  const invalid = new Set<string>();
+  const discovered = Array.isArray(parsed.discovered_agents)
+    ? parsed.discovered_agents.flatMap((entry) => normalizeRemoteAgentScanEntry(entry, invalid)).sort((left, right) => left.name.localeCompare(right.name))
+    : [];
+  const remoteOnly = validRemoteSkillNames(parsed.remote_only_skills, invalid);
   return {
-    discovered_agents: Array.isArray(parsed.discovered_agents)
-      ? parsed.discovered_agents.flatMap(normalizeRemoteAgentScanEntry).sort((left, right) => left.name.localeCompare(right.name))
-      : [],
-    remote_only_skills: normalizeStringArray(parsed.remote_only_skills),
+    discovered_agents: discovered,
+    remote_only_skills: remoteOnly,
+    ...(invalid.size > 0 ? { invalid_skill_names: [...invalid].sort() } : {}),
     ...(suggested.length > 0 ? { suggested_agents: suggested } : {})
   };
 }

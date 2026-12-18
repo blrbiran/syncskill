@@ -2,6 +2,12 @@
 
 import type { OutputEvent, ResultEvent, ErrorEvent, WarningEvent, ChangeEvent, ProgressEvent, InfoEvent, PromptEvent } from './types.js';
 import { ExitCode, errorCodeToExitCode, type ExitCodeValue } from './exit-codes.js';
+import { escapeTerminalText } from './terminal-text.js';
+
+/** #626: the single text-mode sink; JSON mode carries raw values and relies on JSON encoding instead. */
+export function printText(stream: 'log' | 'error', text: string): void {
+  console[stream](escapeTerminalText(text, { keepLayout: true }));
+}
 
 export interface OutputOptions {
   json: boolean;
@@ -153,21 +159,21 @@ export class Output {
   private emitText(event: OutputEvent): void {
     switch (event.type) {
       case 'progress':
-        console.log(event.message);
+        printText('log', event.message);
         break;
       case 'info':
-        console.log(event.message);
+        printText('log', event.message);
         break;
       case 'change':
-        console.log(this.formatChange(event));
+        printText('log', this.formatChange(event));
         break;
       case 'warning':
-        console.error(`⚠ ${event.message}`);
-        if (event.hint) console.error(`  Hint: ${event.hint}`);
+        printText('error', `⚠ ${event.message}`);
+        if (event.hint) printText('error', `  Hint: ${event.hint}`);
         break;
       case 'error':
-        console.error(`✗ ${event.message}`);
-        if (event.hint) console.error(`  ${event.hint}`);
+        printText('error', `✗ ${event.message}`);
+        if (event.hint) printText('error', `  ${event.hint}`);
         break;
       case 'result':
         // Result is typically implicit in text mode, summary already printed
@@ -175,7 +181,7 @@ export class Output {
       case 'prompt':
         // Prompt events are typically handled by @inquirer/prompts in text mode
         // But we still need to handle them for completeness
-        console.log(`? ${event.question}`);
+        printText('log', `? ${event.question}`);
         break;
     }
   }

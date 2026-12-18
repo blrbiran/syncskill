@@ -42,6 +42,8 @@ import {
 import { buildReceiverConfigPayload, createEmptyReceiverBackup, loadReceiverBackupIfExists, mergeConfiguredLinksIntoReceiverBackup, saveReceiverBackup } from './server.js';
 import { backupSkillBeforePull } from '../utils/backup.js';
 import { isNotFoundError } from '../utils/utils.js';
+import { isValidSkillName } from './skill-name.js';
+import { printText } from '../cli/output.js';
 import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, verifyGitSkill, type ResolvedLocalSkills } from './local-skills.js';
 import { planPush } from './push-plan.js';
 
@@ -144,7 +146,8 @@ export interface PushWarning {
     | 'remote-unverifiable'
     | 'destructive-not-confirmed'
     | 'keep-local-no-local-content'
-    | 'remote-changed-kept';
+    | 'remote-changed-kept'
+    | 'skill-name-invalid';
   detail: string;
 }
 
@@ -527,11 +530,14 @@ async function pushToServer(
     const direction = directionOf(config, serverName);
     const inPushSet = (skill: string): boolean => pushSet === null || pushSet.has(skill);
     const included = (skill: string): boolean => inPushSet(skill) && direction(skill) !== 'pull';
-    const includeWarnings: PushWarning[] = includeState.kind === 'empty'
-      ? [{ code: 'no-skills-configured', detail: 'this server\'s skills.include is empty; nothing is carried to it (and that alone deletes nothing)' }]
-      : includeState.kind === 'unset'
-        ? [{ code: 'no-skills-configured', detail: 'skills.include is not set and no links are configured. Local skills can still be uploaded. Push will not remove remote skills.' }]
-        : [];
+    const includeWarnings: PushWarning[] = [
+      ...invalidIncludeWarnings(config, serverName),
+      ...includeState.kind === 'empty'
+        ? [{ code: 'no-skills-configured' as const, detail: 'this server\'s skills.include is empty; nothing is carried to it (and that alone deletes nothing)' }]
+        : includeState.kind === 'unset'
+          ? [{ code: 'no-skills-configured' as const, detail: 'skills.include is not set and no links are configured. Local skills can still be uploaded. Push will not remove remote skills.' }]
+          : []
+    ];
     const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
     const savedReceiverBackup = await loadReceiverBackupIfExists(homeDir, serverName);
     let receiverBackup = savedReceiverBackup;
@@ -586,6 +592,7 @@ async function pushToServer(
       });
     }
     if (updated.remoteUnknown) includeWarnings.push({ code: 'remote-state-unknown', detail: `no syncskill receiver on ${serverName}; a dry run does not install one` });
+    includeWarnings.push(...invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames));
     const manifest = await applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt, updated.resolved,
       options.preferLocalSkillsByServer?.[serverName] ?? [], includeWarnings);
     // Tester #490: a skill this push would carry but the server pins `pull` is named, not silently left out.
@@ -648,7 +655,7 @@ async function pushToServer(
         ...(updated.remoteState ? { remote_state: updated.remoteState } : {})
       };
       if (options.json !== true) {
-        for (const line of formatPushPlan(plan)) console.log(line);
+        for (const line of formatPushPlan(plan)) printText('log', line);
       }
       return plan;
     }
@@ -779,7 +786,7 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const runtime = options.runtime ?? createTransportRuntime();
   const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
   if (updated.remoteUnknown && options.json !== true) console.log(`  warning: remote-state-unknown: no syncskill receiver on ${serverName}; a dry run does not install one`);
-  const pullWarnings: PushWarning[] = [];
+  const pullWarnings: PushWarning[] = invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames);
   const policy = resolveSingleServerConflictPolicy(config.conflict_resolution, options.onConflict);
   let manifest = await applyConflictPolicy(
     updated.manifest,
@@ -1048,10 +1055,13 @@ export async function syncServers(homeDir: string, servers?: string[], options: 
       throw new Error(`Missing sync result for server: ${serverName}`);
     }
 
+    // #626: an invalid remote name is reported once per command; the push phase rescans the same remote.
+    const reported = new Set((pull.warnings ?? []).filter((warning) => warning.code === 'skill-name-invalid').map((warning) => warning.detail));
+    const pushWarnings = push.warnings?.filter((warning) => warning.code !== 'skill-name-invalid' || !reported.has(warning.detail));
     return {
       server: serverName,
       pull,
-      push
+      push: pushWarnings === undefined ? push : { ...push, warnings: pushWarnings }
     };
   });
 }
@@ -1070,6 +1080,8 @@ async function prepareManifest(
   remoteUnknown: boolean;
   resolved: ResolvedLocalSkills;
   remoteUnreadable: string[];
+  /** #626: names the remote listed that fail `isValidSkillName`; excluded from every set below. */
+  remoteInvalidNames: string[];
   /** Orca #644 (spec 2026-12-08-push-round-trips-design.md M2): the names `ls` of the skills dir would list, from this command's scan. */
   remoteListing: string[];
   remoteState?: RemoteStateNote;
@@ -1133,6 +1145,7 @@ async function prepareManifest(
     remoteUnknown,
     resolved,
     remoteUnreadable,
+    remoteInvalidNames: scan?.invalidNames ?? [],
     // The receiver's scan walks the names `ls` lists (a directory is hashed, anything else is unreadable).
     remoteListing: scan ? [...new Set([...Object.keys(scan.remoteHashes), ...scan.unreadable])].sort() : [],
     ...(readOnly
@@ -1154,7 +1167,7 @@ async function previewRemoteState(
   server: ConfiguredServer,
   runtime: TransportRuntime,
   localManifest: ServerManifest
-): Promise<{ scan?: { remoteHashes: Record<string, string>; unreadable: string[] }; fallback?: { code: string; reason: string } }> {
+): Promise<{ scan?: { remoteHashes: Record<string, string>; unreadable: string[]; invalidNames: string[] }; fallback?: { code: string; reason: string } }> {
   try {
     if (await receiverNeedsUpdate(server, runtime, { throwOnTransport: true })) {
       return { fallback: { code: 'E_RECEIVER_UNSUPPORTED', reason: `the receiver on ${server.name} is missing or older than this CLI; run \`syncskill remote upgrade ${server.name}\` to install it (a preview writes nothing on the remote)` } };
@@ -1162,7 +1175,7 @@ async function previewRemoteState(
     const scan = await scanRemoteSkills(server, runtime);
     assertRemoteManifestCurrent(server, scan.manifestVersion);
     assertScanNotEmpty(server, scan, localManifest);
-    return { scan: { remoteHashes: scan.remoteHashes, unreadable: scan.unreadable } };
+    return { scan: { remoteHashes: scan.remoteHashes, unreadable: scan.unreadable, invalidNames: scan.invalidNames } };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const match = /^(E_[A-Z_]+):\s*(.*)$/s.exec(message);
@@ -1172,12 +1185,12 @@ async function previewRemoteState(
 }
 
 /** Spec 2026-12-02 §5.3: one `scan-skills` per command, after the receiver redeploy; both guards run before any write. */
-async function fetchRemoteState(server: ConfiguredServer, runtime: TransportRuntime, localManifest: ServerManifest): Promise<{ remoteHashes: Record<string, string>; unreadable: string[] }> {
+async function fetchRemoteState(server: ConfiguredServer, runtime: TransportRuntime, localManifest: ServerManifest): Promise<{ remoteHashes: Record<string, string>; unreadable: string[]; invalidNames: string[] }> {
   await deployReceiver(server, runtime, null);
   const scan = await scanRemoteSkills(server, runtime);
   assertRemoteManifestCurrent(server, scan.manifestVersion);
   assertScanNotEmpty(server, scan, localManifest);
-  return { remoteHashes: scan.remoteHashes, unreadable: scan.unreadable };
+  return { remoteHashes: scan.remoteHashes, unreadable: scan.unreadable, invalidNames: scan.invalidNames };
 }
 
 async function applyConflictPolicy(
@@ -1427,13 +1440,20 @@ function resolveTargetServers(
   return servers === undefined || servers.length === 0 ? Object.keys(config.servers) : [...new Set(servers)];
 }
 
-function getIncludedServerSkills(config: SyncSkillConfig, serverName: string): string[] {
+/**
+ * #626: the include boundary. String entries that fail `isValidSkillName` are set aside (and warned about once per
+ * command) instead of reaching a name or path; `null` when the server declares no include array.
+ */
+function readServerInclude(config: SyncSkillConfig, serverName: string): { skills: string[]; invalid: string[] } | null {
   const serverRecord = config.servers[serverName] as Record<string, unknown> | undefined;
-  const serverSkills = serverRecord?.skills as { include?: string[] } | undefined;
-  const included = Array.isArray(serverSkills?.include)
-    ? serverSkills.include.filter((skill): skill is string => typeof skill === 'string')
-    : Object.keys(config.links);
-  return [...new Set(included)].sort();
+  const serverSkills = serverRecord?.skills as { include?: unknown } | undefined;
+  if (!Array.isArray(serverSkills?.include)) return null;
+  const entries = [...new Set(serverSkills.include.filter((skill): skill is string => typeof skill === 'string'))].sort();
+  return { skills: entries.filter(isValidSkillName), invalid: entries.filter((skill) => !isValidSkillName(skill)) };
+}
+
+function getIncludedServerSkills(config: SyncSkillConfig, serverName: string): string[] {
+  return readServerInclude(config, serverName)?.skills ?? Object.keys(config.links).filter(isValidSkillName).sort();
 }
 
 /**
@@ -1442,17 +1462,32 @@ function getIncludedServerSkills(config: SyncSkillConfig, serverName: string): s
  * push carries every local skill, but nothing is authorised to remove anything from the remote (tester #480 --
  * "absent" is not "empty"). `null` means no limit.
  */
+function invalidIncludeWarnings(config: SyncSkillConfig, serverName: string): PushWarning[] {
+  const invalid = readServerInclude(config, serverName)?.invalid ?? [];
+  return invalid.length === 0 ? [] : [{
+    code: 'skill-name-invalid',
+    detail: `servers.${serverName}.skills.include has ${invalid.length} entr${invalid.length === 1 ? 'y' : 'ies'} that ${invalid.length === 1 ? 'is' : 'are'} not a valid skill name and ${invalid.length === 1 ? 'was' : 'were'} ignored: ${invalid.map((skill) => `"${skill}"`).join(', ')}`
+  }];
+}
+
+function invalidRemoteNameWarnings(serverName: string, invalid: string[]): PushWarning[] {
+  return invalid.length === 0 ? [] : [{
+    code: 'skill-name-invalid',
+    detail: `${serverName} lists ${invalid.length} remote skill director${invalid.length === 1 ? 'y' : 'ies'} whose name is not a valid skill name; ${invalid.length === 1 ? 'it was' : 'they were'} ignored (not pulled, pushed or removed): ${invalid.map((skill) => `"${skill}"`).join(', ')}`
+  }];
+}
+
 function includeStateOf(config: SyncSkillConfig, serverName: string): IncludeState {
-  const serverRecord = config.servers[serverName] as Record<string, unknown> | undefined;
-  const serverSkills = serverRecord?.skills as { include?: unknown } | undefined;
-  if (Array.isArray(serverSkills?.include)) {
-    const skills = new Set(serverSkills.include.filter((skill): skill is string => typeof skill === 'string'));
+  const include = readServerInclude(config, serverName);
+  if (include !== null) {
+    // An include of only invalid names is treated as empty: it names nothing this machine can send or remove.
+    const skills = new Set(include.skills);
     // Tester #449: an explicitly empty include means "this server carries no skills", which is not the same statement as
     // "delete whatever is there". Reachable only by hand-editing the config (the UI unsets instead), and it used to
     // authorise `ssh rm -rf` of every remote skill.
     return skills.size === 0 ? { kind: 'empty' } : { kind: 'list', skills };
   }
-  const linkNames = Object.keys(config.links);
+  const linkNames = Object.keys(config.links).filter(isValidSkillName);
   return linkNames.length > 0 ? { kind: 'list', skills: new Set(linkNames) } : { kind: 'unset' };
 }
 

@@ -6,6 +6,7 @@ import { ensureDefaultLinkTargets } from './core/private-agents.js';
 import { rebuildRegistryV2 } from './core/registry-builder.js';
 import { saveSkillsRegistryV2 } from './core/skills-registry.js';
 import { discoverActiveSourceSkillNames, resolveLinkedSkillSourcePath } from './source.js';
+import { isValidSkillName } from './core/skill-name.js';
 import { isNotFoundError, pathExists } from './utils/utils.js';
 
 export interface ScanOptions {
@@ -153,7 +154,7 @@ export async function listLocalSkills(homeDir: string): Promise<string[]> {
   }
 
   return entries
-    .filter((entry) => entry.isDirectory())
+    .filter((entry) => entry.isDirectory() && isValidSkillName(entry.name))
     .map((entry) => entry.name)
     .sort();
 }
@@ -242,7 +243,7 @@ async function listSkillDirectoriesFiltered(root: string): Promise<string[]> {
   try {
     const entries = await readdir(root, { withFileTypes: true });
     const candidates = entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .filter((entry) => entry.isDirectory() && isValidSkillName(entry.name))
       .map((entry) => entry.name)
       .sort();
 
@@ -261,6 +262,8 @@ async function isSkillDirectory(dir: string): Promise<boolean> {
 }
 
 export async function resolveConfiguredSkillSourceDir(homeDir: string, skill: string): Promise<string> {
+  // #626: config.links keys are hand-editable; doctor reports an invalid one (SKILL_NAME_INVALID), and it never becomes a path.
+  if (!isValidSkillName(skill)) throw new Error(`Invalid skill name: "${skill}"`);
   const { skillsDir } = getSyncPaths(homeDir);
   const managedPath = join(skillsDir, skill);
 
@@ -675,7 +678,7 @@ export async function findUnmanagedSkills(homeDir: string): Promise<UnmanagedSki
       const entries = await readdir(agentPath, { withFileTypes: true });
 
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        if (!entry.isDirectory() || !isValidSkillName(entry.name)) continue;
 
         const skillPath = join(agentPath, entry.name);
 

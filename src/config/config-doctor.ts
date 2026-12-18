@@ -10,6 +10,8 @@ import {
   scanConfiguredSourceSkills, type SourceSkillScan
 } from '../source.js';
 import { isNotFoundError } from '../utils/utils.js';
+import { escapeTerminalText, hasTerminalControl } from '../cli/terminal-text.js';
+import { isValidSkillName } from '../core/skill-name.js';
 import {
   getSkillsRegistryPath,
   loadSkillsRegistryV2,
@@ -20,16 +22,42 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function collectManagedLocalSkillNames(root: string): Promise<string[] | undefined> {
+async function collectManagedLocalSkillNames(root: string): Promise<{ names: string[]; invalid: string[] } | undefined> {
   try {
     await access(root, constants.X_OK);
     const entries = await readdir(root, { withFileTypes: true });
-    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    const names = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    // Hidden directories belong to other tools and stay silent; any other invalid name is reported.
+    return { names: names.filter(isValidSkillName), invalid: names.filter((name) => !isValidSkillName(name) && !name.startsWith('.')).sort() };
   } catch (error) {
     if (!isNotFoundError(error)) return undefined;
     // A dangling root symlink is unavailable, not an empty store.
-    return lstat(root).then(() => undefined, (lookupError) => isNotFoundError(lookupError) ? [] : undefined);
+    return lstat(root).then(() => undefined, (lookupError) => isNotFoundError(lookupError) ? { names: [], invalid: [] } : undefined);
   }
+}
+
+const EXCLUDED_NAME = 'is not a valid skill name (empty, leading ".", path separator, or control/format character); SyncSkill ignores it and never uses it as a path';
+
+function excludedNameItems(scans: ReadonlyMap<string, SourceSkillScan>, skillsDir: string, managedInvalid: string[]): DiagnosticItem[] {
+  const items: DiagnosticItem[] = managedInvalid.map((name) => ({
+    code: DiagnosticCode.SKILL_NAME_EXCLUDED,
+    severity: 'warning',
+    message: `Managed skill directory "${name}" ${EXCLUDED_NAME}`,
+    path: skillsDir,
+    suggestion: 'Rename the directory to letters, digits, "-" or "_" if it is meant to be a skill'
+  }));
+  for (const [source, scan] of scans) {
+    for (const name of [...scan.invalidNames].sort()) {
+      items.push({
+        code: DiagnosticCode.SKILL_NAME_EXCLUDED,
+        severity: 'warning',
+        message: `Skill directory "${name}" in source "${source}" ${EXCLUDED_NAME}`,
+        path: `sources.${source}`,
+        suggestion: 'Rename the directory in the source to letters, digits, "-" or "_" if it is meant to be a skill'
+      });
+    }
+  }
+  return items;
 }
 
 async function discoverExpectedHttpSkills(
@@ -56,7 +84,12 @@ async function discoverExistingSkills(
 ) {
   const managed = await collectManagedLocalSkillNames(skillsDir);
   const discovered = await discoverActiveSourceSkillNamesWithFailures(homeDir, sources, scans);
-  return { ...discovered, names: new Set([...managed ?? [], ...discovered.names]), managedReadable: managed !== undefined };
+  return {
+    ...discovered,
+    names: new Set([...managed?.names ?? [], ...discovered.names]),
+    managedReadable: managed !== undefined,
+    managedInvalid: managed?.invalid ?? []
+  };
 }
 
 async function registryExists(homeDir: string): Promise<boolean> {
@@ -170,7 +203,10 @@ export const DiagnosticCode = {
   AGENT_PATH_ESCAPE: 'AGENT_PATH_ESCAPE',
   /** Spec 2026-12-02 §5.5: `servers.<n>.skills.include` names that the sync engine cannot see; push will not send them.
    *  A warning, never an error -- an error would trip the preflight gate and block the commands that recover. */
-  INCLUDE_NOT_VISIBLE: 'INCLUDE_NOT_VISIBLE'
+  INCLUDE_NOT_VISIBLE: 'INCLUDE_NOT_VISIBLE',
+  /** #626: a discovered directory or include entry whose name fails `isValidSkillName`. It is excluded at the boundary
+   *  and never used as a path; reported once per location. Manual: doctor --fix changes nothing for it. */
+  SKILL_NAME_EXCLUDED: 'SKILL_NAME_EXCLUDED'
 } as const;
 
 export type DiagnosticCodeType = (typeof DiagnosticCode)[keyof typeof DiagnosticCode];
@@ -294,11 +330,12 @@ export function checkSkillReferences(
   for (const [skill, targets] of Object.entries(links)) {
     // Hidden directories (`.curator_backups`, `.omc`, ...) belong to other
     // tools and are never skills; they only end up here through discovery bugs.
-    if (skill.startsWith('.')) {
+    // #626: any other key that fails isValidSkillName is equally unusable.
+    if (!isValidSkillName(skill)) {
       items.push({
         code: DiagnosticCode.SKILL_NAME_INVALID,
         severity: 'warning',
-        message: `"${skill}" is a hidden directory, not a skill`,
+        message: skill.startsWith('.') ? `"${skill}" is a hidden directory, not a skill` : `"${skill}" is not a valid skill name`,
         path: `links.${skill}`,
         suggestion: `Remove "${skill}" from links`
       });
@@ -446,23 +483,14 @@ export async function checkLinkTargets(homeDir: string, config?: SyncSkillConfig
   return items;
 }
 
-const TERMINAL_CONTROL = /[\p{Cc}\p{Zl}\p{Zp}\p{Cf}]/u;
-const TERMINAL_CONTROLS = new RegExp(TERMINAL_CONTROL.source, 'gu');
-
 /**
  * #626: a shell word a person can paste, or undefined when quoting cannot make it inert. Single quotes neutralise every
  * shell metacharacter (including a leading `~` or `=`), but not a leading `-` (option parsing) and not terminal control
  * or format characters, which would also corrupt the line the person copies from.
  */
 function shellWord(value: string): string | undefined {
-  if (value === '' || value.startsWith('-') || TERMINAL_CONTROL.test(value)) return undefined;
+  if (value === '' || value.startsWith('-') || hasTerminalControl(value)) return undefined;
   return /^[\w./@%+:,][\w./@%+=:,-]*$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-/** Human text only: every Cc/Zl/Zp/Cf code unit becomes a visible \uXXXX escape, so one item stays one line. */
-function escapeTerminalText(value: string): string {
-  return value.replace(TERMINAL_CONTROLS, (char) =>
-    char.split('').map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
 }
 
 /**
@@ -491,14 +519,24 @@ async function checkIncludeVisible(
   const servers = Object.entries(config.servers ?? {}).flatMap(([name, server]) => {
     const settings = isRecord(server) && isRecord(server.skills) ? server.skills : undefined;
     if (!Array.isArray(settings?.include)) return [];
-    const include = new Set(settings.include.filter((skill): skill is string => typeof skill === 'string'));
-    return include.size ? [{ name, include }] : [];
+    const entries = new Set(settings.include.filter((skill): skill is string => typeof skill === 'string'));
+    const include = new Set([...entries].filter(isValidSkillName));
+    const invalid = [...entries].filter((skill) => !isValidSkillName(skill)).sort();
+    return include.size || invalid.length ? [{ name, include, invalid }] : [];
   });
   if (servers.length === 0) return [];
 
+  const items: DiagnosticItem[] = servers.flatMap(({ name, invalid }) => invalid.map((skill): DiagnosticItem => ({
+    code: DiagnosticCode.SKILL_NAME_EXCLUDED,
+    severity: 'warning',
+    message: `Include entry "${skill}" ${EXCLUDED_NAME}`,
+    path: `servers.${name}.skills.include`,
+    suggestion: 'Correct the spelling of this entry; push ignores it until then'
+  })));
+  if (!servers.some(({ include }) => include.size > 0)) return items;
+
   const resolved = await resolveLocalSkills(homeDir, false, config, scans);
   const presenceByName = new Map<string, ReturnType<typeof presenceOf>>();
-  const items: DiagnosticItem[] = [];
   let reportedIncomplete = false;
   for (const { name, include } of servers) {
     const counts = { ignored: 0, unverifiable: 0, missing: 0 };
@@ -573,6 +611,7 @@ export async function diagnoseConfig(
     });
   }
 
+  warnings.push(...excludedNameItems(scans, skillsDir, discovered.managedInvalid));
   warnings.push(...checkSkillReferences(config.links, discovered.names, discovered.managedReadable));
   warnings.push(...checkAgentReferences(config.links, new Set(Object.keys(config.agents))));
   warnings.push(...await checkSourcePaths(config.sources, homeDir));

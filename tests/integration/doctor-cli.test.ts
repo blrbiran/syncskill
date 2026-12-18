@@ -232,9 +232,10 @@ describe('syncskill doctor', () => {
     }
     expect(json.stdout.trim().split('\n').map((line) => JSON.parse(line))).toEqual([expect.objectContaining({
       type: 'result', command: 'doctor', ok: true,
+      // #626: a control-bearing include entry is rejected at the include boundary (raw in JSON), not resolved as missing.
       summary: { errors: [], warnings: [expect.objectContaining({
-        path: rawPath, code: 'INCLUDE_NOT_VISIBLE', severity: 'warning',
-        message: `1 included skill(s) are not available to send from this machine: missing (1): "${name}"`
+        path: rawPath, code: 'SKILL_NAME_EXCLUDED', severity: 'warning',
+        message: expect.stringContaining(`Include entry "${name}" is not a valid skill name`)
       })], fixed: [], skipped: [] }
     })]);
     expect(json.stdout).not.toContain('remote check');

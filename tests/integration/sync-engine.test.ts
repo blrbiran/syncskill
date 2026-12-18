@@ -1349,3 +1349,53 @@ describe('sync engine orchestration', () => {
     expect(runtime.calls).toHaveLength(0);
   });
 });
+
+describe('skill name boundaries in push and sync (#626)', () => {
+  const tempDirs = useTempDirs();
+  const emptyManifest = JSON.stringify({ version: 1, server: 'alpha', updated_at: '2026-05-01T00:00:00.000Z', skills: {} });
+
+  async function homeWithInclude(include: string[]): Promise<string> {
+    const homeDir = await makeHome(tempDirs, 'syncskill-name-boundary-');
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.com', remote_agents: {}, skills: { include } } } }), homeDir);
+    await writeLocalSkill(homeDir, 'alpha', '# alpha\n');
+    return homeDir;
+  }
+
+  it('an include of only invalid names authorises no deletion and is warned about once', async () => {
+    const homeDir = await homeWithInclude(['../up', 'nl\nname', '']);
+    const runtime = createRuntime({ remoteManifest: emptyManifest });
+    adjustRemoteScan(runtime, { add: ['kept'] });
+
+    const [result] = await pushToServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T10:00:00.000Z', yes: true, yesDestructive: true });
+
+    // mutation: return every string entry as a skill from readServerInclude -> the include is a list that keeps nothing
+    // valid, `kept` becomes an orphan and is deleted, red
+    expect(result.deleted_skills).toEqual([]);
+    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('rm'))).toBe(false);
+    expect(result.warnings?.filter((warning) => warning.code === 'skill-name-invalid')).toEqual([{
+      code: 'skill-name-invalid',
+      detail: 'servers.alpha.skills.include has 3 entries that are not a valid skill name and were ignored: "", "../up", "nl\nname"'
+    }]);
+  });
+
+  it('invalid remote names are never pushed over, pulled or removed, and sync reports them once', async () => {
+    const homeDir = await homeWithInclude(['alpha']);
+    const runtime = createRuntime({ remoteManifest: emptyManifest });
+    adjustRemoteScan(runtime, { add: ['orphan', 'esc\u001bname', '../up'] });
+
+    const [push] = await pushToServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T10:00:00.000Z', yes: true, yesDestructive: true });
+    // mutation: keep every name in validRemoteSkillNames -> the invalid names become orphans; deleteRemoteSkills throws, red
+    expect(push.deleted_skills).toEqual(['orphan']);
+    expect(Object.keys(push.manifest.skills).sort()).toEqual(['alpha', 'orphan']);
+    const expected = {
+      code: 'skill-name-invalid',
+      detail: 'alpha lists 2 remote skill directories whose name is not a valid skill name; they were ignored (not pulled, pushed or removed): "../up", "esc\u001bname"'
+    };
+    expect(push.warnings?.filter((warning) => warning.code === 'skill-name-invalid')).toEqual([expected]);
+
+    const [sync] = await syncServers(homeDir, ['alpha'], { runtime, now: '2026-05-01T11:00:00.000Z', yes: true, yesDestructive: true });
+    const all = [...sync.pull.warnings ?? [], ...sync.push.warnings ?? []].filter((warning) => warning.code === 'skill-name-invalid');
+    // mutation: drop the de-duplication in syncServers -> the same warning appears in pull and push, red
+    expect(all).toEqual([expected]);
+  });
+});

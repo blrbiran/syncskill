@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { checkbox, select, confirm } from '@inquirer/prompts';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import { createRequire } from 'node:module';
-import { createOutput, setGlobalOutput, getGlobalOutput } from './cli/index.js';
+import { createOutput, setGlobalOutput, getGlobalOutput, printText } from './cli/index.js';
 import { canPromptInteractively, isNonInteractive, loadEnvConfig, mergeWithFlags } from './cli/env.js';
 import { ExitCode, errorCodeToExitCode } from './cli/exit-codes.js';
 import { createPlan, addAction, serializePlan, type Plan } from './cli/plan.js';
@@ -111,7 +111,8 @@ import {
   DiagnosticCode,
   type RepairOptions
 } from './config/config-doctor.js';
-import { injectSkills, InjectError, isSafeSkillName, normalizeSkillList } from './inject.js';
+import { injectSkills, InjectError, normalizeSkillList } from './inject.js';
+import { isValidSkillName } from './core/skill-name.js';
 import { buildExternalInstallPlan, executeExternalInstallPlan, installSyncskillSkill } from './install.js';
 import { PROFILE_NAME_PATTERN, assertConfigPathKnown, expandMaterializedTargetAgents, getConfigPaths, getConfiguredServer, getSyncPaths, loadConfig, parseConfigValue, resolveAgentPath, saveConfig, setAgentContainmentBoundary, setConfigValue, setSyncDirOverride, type SyncSkillConfig } from './config/config.js';
 import { createPromptApi, runConfigUi } from './config/config-ui.js';
@@ -1236,6 +1237,12 @@ async function executeInstallPlan(
         'E_SKILL_OWNED',
         `Skipped ${conflict.skill} (already owned by source '${conflict.owner}')`,
         { hint: `Run \`syncskill remove ${conflict.owner}\` then reinstall to take it over.` }
+      );
+    } else if (conflict.reason === 'invalid-name') {
+      output.warning(
+        'E_SKILL_NAME_INVALID',
+        `Skipped "${conflict.skill}" (not a valid skill name: empty, leading ".", path separator, or control character)`,
+        { hint: 'Rename that directory in the source to letters, digits, "-" or "_", then reinstall.' }
       );
     } else {
       output.warning(
@@ -2385,7 +2392,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .option('--keep-files', 'Remove links and config entry but keep managed skill files')
     .option('--dry-run', 'Preview removal without making changes')
     .action(async (name: string, options: { keepFiles?: boolean; dryRun?: boolean }) => {
-      if (!isSafeSkillName(name)) {
+      if (!isValidSkillName(name)) {
         return failWithOutputError('E_USAGE_SKILL_NAME', `Invalid skill name: ${JSON.stringify(name)}`);
       }
 
@@ -2507,7 +2514,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const config = await loadConfig(resolvedHomeDir);
       const members = normalizeSkillList(skills);
       for (const skill of members) {
-        if (!isSafeSkillName(skill)) {
+        if (!isValidSkillName(skill)) {
           return failWithOutputError('E_USAGE_SKILL_NAME', `Invalid skill name: ${JSON.stringify(skill)}`);
         }
       }
@@ -3443,6 +3450,13 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           }
           console.log(message);
           for (const suggestion of suggestions) console.log(`  ${suggestion.command}`);
+        },
+        onInvalidSkillNames: (name, names) => {
+          getGlobalOutput().warning(
+            'E_SKILL_NAME_INVALID',
+            `${name} has ${names.length} remote skill director${names.length === 1 ? 'y' : 'ies'} whose name is not a valid skill name; ignored: ${names.map((skill) => `"${skill}"`).join(', ')}`,
+            { hint: 'Rename it on the remote to letters, digits, "-" or "_" if it is meant to be a skill.' }
+          );
         }
       });
 
@@ -3758,7 +3772,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         if (!json && !options.dryRun) {
           for (const result of results) {
             for (const line of formatSkillRows('push', result)) {
-              console.log(line);
+              printText('log', line);
             }
           }
         }
@@ -3835,7 +3849,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         if (!json) {
           for (const result of results) {
             for (const line of formatSkillRows('pull', result)) {
-              console.log(line);
+              printText('log', line);
             }
           }
         }
@@ -3921,14 +3935,14 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         if (!json) {
           for (const result of results) {
             for (const line of formatSkillRows('pull', result.pull)) {
-              console.log(line);
+              printText('log', line);
             }
           }
 
           // Tester #477: under --dry-run the push plan was printed from this result already.
           for (const result of options.dryRun ? [] : results) {
             for (const line of formatSkillRows('push', result.push)) {
-              console.log(line);
+              printText('log', line);
             }
           }
         }

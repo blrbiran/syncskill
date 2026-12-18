@@ -1,6 +1,7 @@
 import { cp, link, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { hashSkillDirectory } from './core/manifest.js';
+import { isValidSkillName } from './core/skill-name.js';
 import { resolveConfiguredSkillSourceDir } from './linker.js';
 import { listSources, loadSkillOwnershipState, loadSourceState } from './source.js';
 
@@ -15,10 +16,6 @@ export class InjectError extends Error {
 interface LockSource { name: string; type: string; url: string; branch?: string }
 export interface LockSkill { name: string; source: LockSource | null; resolved_commit: string | null; content_md5: string }
 export interface SkillLock { schema: 'syncskill-lock-v1'; created_at: string; profile: string | null; skills: LockSkill[] }
-
-export function isSafeSkillName(name: string): boolean {
-  return !(name === '' || name.startsWith('.') || /[/\\\0]/.test(name));
-}
 
 export function normalizeSkillList(skills: string[]): string[] {
   return [...new Set(skills)].sort();
@@ -50,7 +47,7 @@ export async function injectSkills(
   const target = resolve(request.target);
   const skills = normalizeSkillList(request.skills);
   for (const skill of skills) {
-    if (!isSafeSkillName(skill)) {
+    if (!isValidSkillName(skill)) {
       throw new InjectError('E_USAGE_SKILL_NAME', `Invalid skill name: ${JSON.stringify(skill)}`);
     }
   }
