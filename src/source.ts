@@ -1,6 +1,6 @@
 import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink } from 'node:fs/promises';
 import process from 'node:process';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
@@ -1546,11 +1546,29 @@ function normalizeSourceEntry(name: string, value: unknown, homeRoot: string = h
     return [];
   }
 
+  const path = legacyAbs || (value.type === 'git' && isLegacyGitCheckoutPath(name, pathValue, homeRoot)) ? '.' : pathValue;
   if (typeof value.branch === 'string') {
-    return [{ name, type: value.type, url, path: legacyAbs ? '.' : pathValue, branch: value.branch }];
+    return [{ name, type: value.type, url, path, branch: value.branch }];
   }
 
-  return [{ name, type: value.type, url, path: legacyAbs ? '.' : pathValue }];
+  return [{ name, type: value.type, url, path }];
+}
+
+/**
+ * Tester #629: before checkouts moved to `.sources/<name>/checkout`, a git source's path held its absolute clone
+ * `<syncDir>/sources/<name>`. That value, or any path resolving to the current checkout location, means the whole
+ * checkout; every other absolute path stays as written and doctor reports it.
+ */
+function isLegacyGitCheckoutPath(name: string, path: string, homeRoot: string): boolean {
+  if (!isAbsolute(path)) return false;
+  const { syncDir } = getSyncPaths(homeRoot);
+  if (resolve(path) === join(syncDir, 'sources', name)) return true;
+  try {
+    // The checkout's location, not its target: a checkout replaced by a symlink stays a scan failure.
+    return realpathSync(path) === join(realpathSync(syncDir), '.sources', name, 'checkout');
+  } catch {
+    return false;
+  }
 }
 
 export function normalizeSourceState(value: unknown): SourceState {
@@ -2607,13 +2625,11 @@ function getMaterializedRootPath(homeDir: string, name: string, source: SourceEn
   }
 
   if (source.type === 'git') {
-    const checkoutDir = getGitCheckoutDir(homeDir, name);
-    return isAbsolute(source.path) ? source.path : resolve(checkoutDir, source.path);
+    return resolve(getGitCheckoutDir(homeDir, name), source.path);
   }
 
   if (source.type === 'http') {
-    const checkoutDir = getHttpCheckoutDir(homeDir, name);
-    return isAbsolute(source.path) ? source.path : resolve(checkoutDir, source.path);
+    return resolve(getHttpCheckoutDir(homeDir, name), source.path);
   }
 
   throw new Error(`Unknown source type: ${source.type}`);

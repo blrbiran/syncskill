@@ -1028,7 +1028,7 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     });
   });
 
-  it('keeps an absolute Git source for manual repair and previews its skill after correction (#626)', async () => {
+  it('keeps an absolute Git path outside the checkout for manual repair and previews its skill after correction (#626, #629)', async () => {
     const remote = await fixture();
     const checkout = await writeGitCheckout(remote, 'gitrepo', { 'skills/s/SKILL.md': '# local edit\n' });
     const agentPath = '~/.claude/skills';
@@ -1075,6 +1075,59 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     expect(resultData(preview)).toMatchObject({ pushed: [expect.objectContaining({ skill: 's' })], deleted: [] });
     expect(await readCalls(remote)).toEqual([]);
     expect(await readFile(join(remote.remoteRoot, 'skills', 's', 'SKILL.md'), 'utf8')).toBe('# baseline\n');
+  });
+
+  /** #629: the pre-`.sources` layout stored a git source's path as its absolute clone `<syncDir>/sources/<name>`. */
+  async function legacyGitPathRun(remote: LocalRemote, configuredPath: (checkout: string) => Promise<string>) {
+    await mkdir(remote.syncDir, { recursive: true });
+    const checkout = await writeGitCheckout(remote, 'gitrepo', { 's/SKILL.md': '# baseline\n' });
+    const source = { type: 'git', url: 'https://example.invalid/git-repo.git', path: await configuredPath(checkout) };
+    await writeConfig(remote, { include: ['s'], sources: { gitrepo: source } });
+    const baseline = await writeSkill(join(remote.remoteRoot, 'skills', 's'), '# baseline\n');
+    await writeLocalManifest(remote, { s: row(baseline) });
+    const configPath = join(remote.syncDir, 'config.json');
+    const before = await readFile(configPath, 'utf8');
+    const doctor = runCli(remote, ['--json', 'doctor']);
+    const status = runCli(remote, ['--json', 'status']);
+    const warnings = ((doctor.events.find((event) => event.type === 'result')?.summary as { warnings?: Array<{ code: string }> })?.warnings ?? [])
+      .map((item) => item.code);
+    return {
+      doctorStatus: doctor.status,
+      gitPathWarning: warnings.includes('SOURCE_GIT_PATH_ABSOLUTE'),
+      row: ((resultData(status)?.servers as Array<{ skills: Array<Record<string, unknown>> }>)[0]?.skills ?? [])
+        .map(({ name, status: rowStatus, local_presence }) => ({ name, status: rowStatus, local_presence })),
+      configUnchanged: (await readFile(configPath, 'utf8')) === before
+    };
+  }
+
+  const legacyRecognized = { doctorStatus: 0, gitPathWarning: false, row: [{ name: 's', status: 'in-sync', local_presence: 'present' }], configUnchanged: true };
+  const legacyReported = { doctorStatus: 0, gitPathWarning: true, row: [{ name: 's', status: 'local-unverifiable', local_presence: 'unverifiable' }], configUnchanged: true };
+
+  it('reads the old-layout absolute Git path as the whole checkout (#629)', async () => {
+    const remote = await fixture();
+    expect(await legacyGitPathRun(remote, async () => join(remote.syncDir, 'sources', 'gitrepo'))).toEqual(legacyRecognized);
+  });
+
+  it('reads an absolute path that resolves to the current checkout as the whole checkout (#629)', async () => {
+    const remote = await fixture();
+    expect(await legacyGitPathRun(remote, async (checkout) => {
+      const alias = join(remote.root, 'checkout-alias');
+      await symlink(checkout, alias);
+      return alias;
+    })).toEqual(legacyRecognized);
+  });
+
+  it('still reports an absolute Git path outside the checkout (#629)', async () => {
+    const remote = await fixture();
+    expect(await legacyGitPathRun(remote, async () => join(remote.syncDir, 'sources', 'other-repo'))).toEqual(legacyReported);
+  });
+
+  it('takes the old layout from the --sync-dir in effect (#629)', async () => {
+    const base = await fixture();
+    const remote = { ...base, syncDir: join(base.root, 'relocated') };
+    expect(await legacyGitPathRun(remote, async () => join(remote.syncDir, 'sources', 'gitrepo'))).toEqual(legacyRecognized);
+    const homeLayout = { ...base, syncDir: join(base.root, 'relocated-2') };
+    expect(await legacyGitPathRun(homeLayout, async () => join(base.home, '.syncskill', 'sources', 'gitrepo'))).toEqual(legacyReported);
   });
 
   it('previews a real two-sided edit as a conflict and leaves both sides intact', async () => {
