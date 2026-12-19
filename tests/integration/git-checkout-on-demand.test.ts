@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -145,25 +145,71 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
     const dryRun = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
     const configIssues = warnings(dryRun).filter((warning) => warning.code === 'W_CONFIG_ISSUES').map((warning) => warning.message);
 
+    // Ruling 2026-12-20 (human authorised rewriting criteria; #629 round 56): the old directory is its own item,
+    // SOURCE_GIT_LEGACY_CHECKOUT, reported whether or not the checkout is missing (it outlives the rebuild).
     expect({
       codes: items.map((item) => item.code).filter((code) => code.startsWith('SOURCE_')),
       suggestion: items.find((item) => item.code === 'SOURCE_GIT_CHECKOUT_MISSING')?.suggestion?.includes('syncskill update gitrepo'),
-      namesLeftover: items.find((item) => item.code === 'SOURCE_GIT_CHECKOUT_MISSING')?.message.includes(leftover),
+      namesLeftover: items.find((item) => item.code === 'SOURCE_GIT_LEGACY_CHECKOUT')?.message.includes(leftover),
       row,
       dryRunWarning: warnings(dryRun).some((warning) => warning.code === 'SOURCE_GIT_CHECKOUT_MISSING' && `${warning.message} ${warning.hint ?? ''}`.includes('syncskill update gitrepo')),
       configIssues,
       checkout: await exists(checkout),
       leftover: await readFile(join(leftover, 'SKILL.md'), 'utf8')
     }, doctor.stdout + dryRun.stdout).toEqual({
-      codes: ['SOURCE_GIT_CHECKOUT_MISSING'],
+      codes: ['SOURCE_GIT_CHECKOUT_MISSING', 'SOURCE_GIT_LEGACY_CHECKOUT'],
       suggestion: true,
       namesLeftover: true,
       row: [{ status: 'local-unverifiable', local_presence: 'unverifiable' }],
       dryRunWarning: true,
-      // INCLUDE_NOT_VISIBLE only: the missing checkout is reported once, by its own warning.
-      configIssues: ['⚠ Config has 1 issue (run `syncskill doctor` to fix)'],
+      // INCLUDE_NOT_VISIBLE and the old directory: the missing checkout is reported once, by its own warning.
+      configIssues: ['⚠ Config has 2 issues (run `syncskill doctor` to fix)'],
       checkout: false,
       leftover: '# old copy\n'
+    });
+  });
+
+  it('old directory with agent links into it: doctor puts the re-link first, and update + link build converge', async () => {
+    const { remote } = await fixture();
+    // The tester's machine (round 56): the git source's old checkout location still holds the skill, the agents link
+    // into it, the new checkout is missing and the managed store has no copy of the skill.
+    const leftover = join(remote.syncDir, 'sources', 'gitrepo');
+    await mkdir(join(leftover, 's'), { recursive: true });
+    await writeFile(join(leftover, 's', 'SKILL.md'), '# old copy\n', 'utf8');
+    // Inside the --sync-dir root: an agent directory outside it is never scanned (AGENT_PATH_ESCAPE).
+    const agentDir = join(remote.syncDir, 'agent-claude');
+    await mkdir(agentDir, { recursive: true });
+    await symlink(join(leftover, 's'), join(agentDir, 's'));
+    const configPath = join(remote.syncDir, 'config.json');
+    const config = JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>;
+    await writeFile(configPath, `${JSON.stringify({ ...config, agents: { claude: agentDir }, links: { s: ['claude'] } }, null, 2)}\n`, 'utf8');
+    const legacyItem = (run: CliRun) => ((run.events.find((event) => event.type === 'result')?.summary as { warnings?: Array<{ code: string; message: string; suggestion?: string }> })?.warnings ?? [])
+      .find((item) => item.code === 'SOURCE_GIT_LEGACY_CHECKOUT');
+
+    const before = legacyItem(runCli(remote, ['--json', 'doctor']));
+    // mutation: count no links (always say "delete it") -> the first doctor advises deleting a linked directory, red
+    expect({
+      linked: before?.message.includes('1 agent link still points into it'),
+      relinkFirst: before?.suggestion?.includes('syncskill update gitrepo') && before.suggestion.includes('syncskill link build'),
+      saysDelete: /\bdelete\b|\brm\b/i.test(`${before?.message ?? ''} ${before?.suggestion ?? ''}`.replace(/delete it after that/, ''))
+    }).toEqual({ linked: true, relinkFirst: true, saysDelete: false });
+
+    const update = runCli(remote, ['--json', 'update', 'gitrepo']);
+    const build = runCli(remote, ['--json', 'link', 'build']);
+    const after = legacyItem(runCli(remote, ['--json', 'doctor']));
+
+    expect({
+      update: update.status,
+      build: build.status,
+      link: await readlink(join(agentDir, 's')),
+      afterLinked: after?.message.includes('no agent link points into it'),
+      afterSuggestion: after?.suggestion?.includes(leftover)
+    }, update.stdout + update.stderr + build.stdout + build.stderr).toEqual({
+      update: 0,
+      build: 0,
+      link: join(remote.syncDir, 'skills', 's'),
+      afterLinked: true,
+      afterSuggestion: true
     });
   });
 

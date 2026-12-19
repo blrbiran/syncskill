@@ -190,6 +190,9 @@ export const DiagnosticCode = {
   SOURCE_UNREADABLE: 'SOURCE_UNREADABLE',
   /** #629: a git source's checkout cache does not exist; `update` or the next push/pull/sync rebuilds it. */
   SOURCE_GIT_CHECKOUT_MISSING: 'SOURCE_GIT_CHECKOUT_MISSING',
+  /** #629 round 56: a git source's old checkout location (`<syncDir>/sources/<name>`) still exists. syncskill never
+   *  reads it; the advice depends on whether agent links still point into it (re-link first) or not (delete it). */
+  SOURCE_GIT_LEGACY_CHECKOUT: 'SOURCE_GIT_LEGACY_CHECKOUT',
   MANAGED_SKILLS_UNREADABLE: 'MANAGED_SKILLS_UNREADABLE',
   REGISTRY_CORRUPT: 'REGISTRY_CORRUPT',
   SKILL_NAME_INVALID: 'SKILL_NAME_INVALID',
@@ -496,6 +499,39 @@ function shellWord(value: string): string | undefined {
 }
 
 /** #629: the pasteable command that refetches one source (every source when its name cannot be quoted inertly). */
+/**
+ * #629 round 56: a git source's old checkout location outlives the move to `.sources/<name>/checkout` (it is never read
+ * or deleted). Deleting it while agent links still point into it breaks them, so the advice is to re-link first:
+ * `update` rebuilds the checkout and the managed copy, `link build` re-points every configured link at that copy.
+ */
+async function checkLegacyGitCheckouts(homeDir: string, config: SyncSkillConfig): Promise<DiagnosticItem[]> {
+  const { agentLinksInto } = await import('../linker.js');
+  const items: DiagnosticItem[] = [];
+  for (const [name, source] of Object.entries(config.sources ?? {})) {
+    if (!isRecord(source) || source.type !== 'git') continue;
+    const leftover = join(getSyncPaths(homeDir).syncDir, 'sources', name);
+    if (!(await pathExists(leftover).catch(() => false))) continue;
+    const links = await agentLinksInto(homeDir, config, leftover);
+    const word = shellWord(leftover);
+    items.push(links.length > 0
+      ? {
+        code: DiagnosticCode.SOURCE_GIT_LEGACY_CHECKOUT,
+        severity: 'warning',
+        message: `syncskill no longer reads "${leftover}" (git source "${name}" now lives under .sources/${name}/checkout), but ${links.length} agent link${links.length === 1 ? ' still points' : 's still point'} into it: ${links.join(', ')}`,
+        path: `sources.${name}`,
+        suggestion: `Run ${updateSourceCommand(name)} and then \`syncskill link build\`, which re-points the links at the managed copy; delete it after that`
+      }
+      : {
+        code: DiagnosticCode.SOURCE_GIT_LEGACY_CHECKOUT,
+        severity: 'warning',
+        message: `syncskill no longer reads "${leftover}" (git source "${name}" now lives under .sources/${name}/checkout) and no agent link points into it`,
+        path: `sources.${name}`,
+        suggestion: word === undefined ? `Delete the directory "${leftover}" by hand` : `Delete it: rm -r ${word}`
+      });
+  }
+  return items;
+}
+
 export function updateSourceCommand(name: string): string {
   const word = shellWord(name);
   return word === undefined ? '`syncskill update` (it updates every source)' : `\`syncskill update ${word}\``;
@@ -641,14 +677,10 @@ export async function diagnoseConfig(
       continue;
     }
     if (issue?.kind === 'checkout-missing') {
-      const leftover = join(getSyncPaths(homeDir).syncDir, 'sources', name);
-      const leftoverNote = await pathExists(leftover).catch(() => false)
-        ? `. syncskill does not read "${leftover}"; delete it if you no longer need it`
-        : '';
       warnings.push({
         code: DiagnosticCode.SOURCE_GIT_CHECKOUT_MISSING,
         severity: 'warning',
-        message: `Git source "${name}" has no checkout at "${issue.expectedCheckout}"; skills it provides cannot be verified${leftoverNote}`,
+        message: `Git source "${name}" has no checkout at "${issue.expectedCheckout}"; skills it provides cannot be verified`,
         path: `sources.${name}`,
         suggestion: `Run ${updateSourceCommand(name)} to fetch it (the next push, pull or sync also fetches it)`
       });
@@ -662,6 +694,8 @@ export async function diagnoseConfig(
       suggestion: `Fix or remove "${name}" from sources (no link is removed while a source is unreadable)`
     });
   }
+
+  warnings.push(...await checkLegacyGitCheckouts(homeDir, config));
 
   return {
     errors,

@@ -397,6 +397,33 @@ function resolveMaterializedAgentPathForRead(config: SyncSkillConfig, agent: str
   return insideBoundary ? resolvedPath : null;
 }
 
+/**
+ * #629 round 56: the agent-directory entries that are symlinks resolving into `dir` (a git source's old checkout
+ * location). Read-only; one readdir per configured agent directory, escaped agent paths skipped as in every read scan.
+ */
+export async function agentLinksInto(homeDir: string, config: SyncSkillConfig, dir: string): Promise<string[]> {
+  const root = resolve(dir);
+  const found: string[] = [];
+  const scanned = new Set<string>();
+  for (const agent of Object.keys(config.agents)) {
+    const agentDir = resolveMaterializedAgentPathForRead(config, agent, homeDir);
+    if (agentDir === null || scanned.has(agentDir)) continue;
+    scanned.add(agentDir);
+    let entries: string[];
+    try {
+      entries = await readdir(agentDir);
+    } catch (error) {
+      if (isNotFoundError(error)) continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      const target = await readResolvedLinkTarget(join(agentDir, entry));
+      if (target !== null && (target === root || target.startsWith(`${root}/`))) found.push(join(agentDir, entry));
+    }
+  }
+  return found;
+}
+
 interface MaterializedAgentDirectory {
   representativeAgent: string;
   logicalAgents: string[];
