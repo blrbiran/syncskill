@@ -495,6 +495,12 @@ function shellWord(value: string): string | undefined {
   return /^[\w./@%+:,][\w./@%+=:,-]*$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** #629: the pasteable command that refetches one source (every source when its name cannot be quoted inertly). */
+export function updateSourceCommand(name: string): string {
+  const word = shellWord(name);
+  return word === undefined ? '`syncskill update` (it updates every source)' : `\`syncskill update ${word}\``;
+}
+
 /**
  * #626: the one human-text projection of a diagnostic. Stored fields stay raw for JSON, repair and sync; every text
  * consumer (report, doctor --fix, preflight refusal) renders through this, so each value is escaped exactly once.
@@ -644,7 +650,7 @@ export async function diagnoseConfig(
         severity: 'warning',
         message: `Git source "${name}" has no checkout at "${issue.expectedCheckout}"; skills it provides cannot be verified${leftoverNote}`,
         path: `sources.${name}`,
-        suggestion: `Run \`syncskill update ${name}\` to fetch it (the next push, pull or sync also fetches it)`
+        suggestion: `Run ${updateSourceCommand(name)} to fetch it (the next push, pull or sync also fetches it)`
       });
       continue;
     }
@@ -795,13 +801,17 @@ export async function autoDiagnoseConfig(
   config: SyncSkillConfig | null,
   skillsDir: string,
   homeDir: string,
-  reportIssue?: (message: string) => void
+  reportIssue?: (message: string) => void,
+  /** #629: codes the calling command reports itself, left out of the summary so each is reported once. */
+  omit?: ReadonlySet<string>
 ): Promise<{ healthy: boolean; canProceed: boolean; errors: DiagnosticItem[] }> {
   if (!config) {
     return { healthy: true, canProceed: true, errors: [] };
   }
 
-  const report = await diagnoseConfig(config, skillsDir, homeDir);
+  const diagnosed = await diagnoseConfig(config, skillsDir, homeDir);
+  const warnings = omit === undefined ? diagnosed.warnings : diagnosed.warnings.filter((item) => !omit.has(item.code));
+  const report = { ...diagnosed, warnings, isHealthy: diagnosed.errors.length === 0 && warnings.length === 0 };
 
   if (!report.isHealthy) {
     const message = formatDiagnosticSummary(report);

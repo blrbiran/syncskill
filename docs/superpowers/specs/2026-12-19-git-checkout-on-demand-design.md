@@ -81,3 +81,38 @@ Fixture: a temporary bare repo whose `main` has two commits A (`# v1`) then B (`
 
 One `lstat` per configured git source per push/pull/sync when the cache exists (the common case). A clone only when the
 cache is missing, once per command. No change to scan cost.
+
+## Review (2026-12-19, independent review of f7ee08e; changes in the follow-up commit)
+
+- **Atomic build, safe under concurrency (should-fix 1+2).** The rebuild no longer clones into `checkout` and removes it
+  on failure. `cloneGitCheckout` builds in `mkdtemp(.sources/<name>/checkout.build-*)` (clone, then fetch and reset to the
+  recorded commit) and renames the result to `checkout`. On failure it removes only its own build directory. If the
+  rename finds `checkout` already present, a concurrent command built it and that checkout is kept (both commands
+  succeed). An interrupt can now leave only a `checkout.build-*` directory, never a checkout at the wrong commit, so
+  I2 holds. `replaceCheckoutDirectory` (archive/http) was not reused: it moves an existing checkout aside, which the
+  missing-checkout case never needs, and its rename-back on failure assumes a single writer. `update` does benefit:
+  its fresh-clone branch (checkout absent or mismatched remote) now goes through the same staged build, so an
+  interrupted first `update` no longer leaves a half clone. Its in-place fetch/reset of an existing checkout is
+  unchanged (the dirty-detection and stash flow depend on it).
+- **Decisions on residue.** A `checkout.build-*` directory is never adopted and is not deleted by a later rebuild,
+  because it may belong to a live concurrent build; it costs disk only and only after an interrupt. An existing
+  checkout is the cache `update` owns and is not re-checked out or reported when its HEAD differs from
+  `resolved_commit` (that state can no longer come from a rebuild; it comes from manual git or an interrupted `update`,
+  which `update` itself repairs).
+- **Fetch by sha (should-fix 3).** If `fetch --depth=1 origin <sha>` is refused (protocol v0, servers that do not allow
+  unadvertised objects), the build fetches the branch with `--unshallow`, checks `cat-file -e <sha>^{commit}` and resets.
+  Only when the commit is still absent does it report `SOURCE_GIT_COMMIT_MISSING` ("the recorded commit ... is no longer
+  on the remote", hint: run `syncskill update <name>` to move it to the branch head). Access and network failures keep
+  `SOURCE_GIT_CHECKOUT_FAILED` with the "restore access" wording.
+- **Tests (should-fix 4).** The fixture now uses a `file://` url (real `--depth` and wire protocol). Added: a push under
+  forced protocol v0 (`GIT_CONFIG_*` env) that exercises the fallback; `update` after a rebuild moves HEAD to the branch
+  head and rewrites `resolved_commit`; a rejected config refuses before cloning; an interrupted build directory is
+  ignored and an existing checkout at another commit is kept; two concurrent in-process rebuilds both succeed and leave
+  exactly `checkout` and `state.json`; a failed rebuild leaves no build residue.
+- **Nits taken.** `ssh -o BatchMode=yes` when neither `GIT_SSH_COMMAND` nor `GIT_SSH` is set, and a 300 s timeout per git
+  call, for the rebuild only. `--` before the url and directory in `clone`, before the url in `ls-remote`, and before
+  branch refspecs in `fetch` (not before a sha). The update command in doctor's suggestion and in the warnings comes
+  from one helper, `updateSourceCommand`, quoted by #626's `shellWord`. The preflight summary (`W_CONFIG_ISSUES`) of
+  push/pull/sync leaves out `SOURCE_GIT_CHECKOUT_MISSING`, so each missing checkout is reported once. The rebuild
+  runs after the shared skip list and only when the config may run (a silent `diagnoseConfig`, paid only when some
+  checkout is missing); a refused config clones nothing.

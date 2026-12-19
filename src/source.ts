@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink } from 'node:fs/promises';
 import process from 'node:process';
 import { createWriteStream, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -1882,11 +1882,9 @@ async function prepareGitMaterializedRoot(
   homeDir: string,
   name: string,
   source: SourceDefinition,
-  options: { revision?: string; env?: NodeJS.ProcessEnv } = {}
 ): Promise<string> {
-  const { env } = options;
   const checkoutDir = getGitCheckoutDir(homeDir, name);
-  const branch = source.branch ?? (await detectGitDefaultBranch(source.url, env));
+  const branch = source.branch ?? (await detectGitDefaultBranch(source.url));
 
   if (await pathExists(checkoutDir)) {
     // Directory exists - check if it's a valid git repo with matching remote URL
@@ -1898,12 +1896,11 @@ async function prepareGitMaterializedRoot(
   }
 
   if (!(await pathExists(checkoutDir))) {
-    await mkdir(dirname(checkoutDir), { recursive: true });
-    await runGit(['clone', '--single-branch', '--depth', '1', '--branch', branch, source.url, checkoutDir], env);
+    await cloneGitCheckout(checkoutDir, source.url, branch);
+  } else {
+    await runGit(['-C', checkoutDir, 'fetch', '--depth=1', 'origin', '--', branch]);
+    await runGit(['-C', checkoutDir, 'reset', '--hard', 'FETCH_HEAD']);
   }
-
-  await runGit(['-C', checkoutDir, 'fetch', '--depth=1', 'origin', options.revision ?? branch], env);
-  await runGit(['-C', checkoutDir, 'reset', '--hard', 'FETCH_HEAD'], env);
 
   if (isAbsolute(source.path)) {
     throw new Error('Git source path must be a relative path');
@@ -1923,6 +1920,46 @@ function getGitCheckoutDir(homeDir: string, name: string): string {
   return join(getSyncPaths(homeDir).syncDir, '.sources', name, 'checkout');
 }
 
+/** #629: the recorded commit of a git source is not on its remote any more; only `update` can move the source. */
+export class GitRecordedCommitMissingError extends Error {
+  constructor(readonly commit: string) {
+    super(`the recorded commit ${commit} is no longer on the remote`);
+  }
+}
+
+/**
+ * #629: builds a checkout in a private directory beside `checkoutDir` and renames it into place, so an interrupted or
+ * failed build never leaves a checkout at the wrong commit, and only this build's own directory is ever removed. When
+ * the rename finds a checkout already there, a concurrent command built it, and that checkout is kept.
+ */
+async function cloneGitCheckout(checkoutDir: string, url: string, branch: string, options: { revision?: string; git?: GitRunOptions } = {}): Promise<void> {
+  await mkdir(dirname(checkoutDir), { recursive: true });
+  const staging = await mkdtemp(join(dirname(checkoutDir), 'checkout.build-'));
+  try {
+    await runGit(['clone', '--single-branch', '--depth', '1', '--branch', branch, '--', url, staging], options.git);
+    if (options.revision !== undefined) await checkoutRecordedCommit(staging, branch, options.revision, options.git);
+    try {
+      await renamePath(staging, checkoutDir);
+    } catch (error) {
+      if (!(await pathExists(checkoutDir))) throw error;
+    }
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function checkoutRecordedCommit(dir: string, branch: string, commit: string, git?: GitRunOptions): Promise<void> {
+  try {
+    await runGit(['-C', dir, 'fetch', '--depth=1', 'origin', commit], git);
+  } catch {
+    // Protocol v0 servers refuse a request for an unadvertised object; the branch history may still hold the commit.
+    await runGit(['-C', dir, 'fetch', '--unshallow', 'origin', '--', branch], git);
+  }
+  const present = await execFileAsync('git', ['-C', dir, 'cat-file', '-e', `${commit}^{commit}`]).then(() => true, () => false);
+  if (!present) throw new GitRecordedCommitMissingError(commit);
+  await runGit(['-C', dir, 'reset', '--hard', commit], git);
+}
+
 function isPlainSourceName(name: string): boolean {
   return Boolean(name) && name === basename(name) && name !== '.' && name !== '..';
 }
@@ -1938,18 +1975,19 @@ export async function listMissingGitCheckouts(homeDir: string, sources: Record<s
 
 /**
  * #629: a git checkout is a cache of `url` at the revision the source state records (the branch head when none is
- * recorded), so a missing one is rebuilt rather than migrated. Only `update` moves a source to a newer revision. On
- * failure nothing is left behind, so the scan keeps reporting the checkout as missing.
+ * recorded), so a missing one is rebuilt rather than migrated. Only `update` moves a source to a newer revision. This
+ * implicit step never prompts: no terminal credential prompt, ssh in batch mode, and a bound on each git call.
  */
 export async function rebuildGitCheckout(homeDir: string, source: SourceEntry): Promise<void> {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  if (env.GIT_SSH_COMMAND === undefined && env.GIT_SSH === undefined) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  const git: GitRunOptions = { env, timeout: GIT_REBUILD_TIMEOUT_MS };
   const revision = (await loadSourceState(homeDir, source.name).catch(() => null))?.resolved_commit ?? undefined;
-  try {
-    await prepareGitMaterializedRoot(homeDir, source.name, source, { revision, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
-  } catch (error) {
-    await rm(getGitCheckoutDir(homeDir, source.name), { recursive: true, force: true });
-    throw error;
-  }
+  const branch = source.branch ?? (await detectGitDefaultBranch(source.url, git));
+  await cloneGitCheckout(getGitCheckoutDir(homeDir, source.name), source.url, branch, { revision, git });
 }
+
+const GIT_REBUILD_TIMEOUT_MS = 300_000;
 
 function getHttpCheckoutDir(homeDir: string, name: string): string {
   return join(getSyncPaths(homeDir).syncDir, '.sources', name, 'checkout');
@@ -2244,9 +2282,11 @@ async function renamePath(sourcePath: string, destinationPath: string): Promise<
   await rename(sourcePath, destinationPath);
 }
 
-async function runGit(args: string[], env?: NodeJS.ProcessEnv): Promise<void> {
+type GitRunOptions = { env?: NodeJS.ProcessEnv; timeout?: number };
+
+async function runGit(args: string[], options: GitRunOptions = {}): Promise<void> {
   try {
-    await execFileAsync('git', args, env === undefined ? {} : { env });
+    await execFileAsync('git', args, options);
   } catch (error) {
     const execError = error as Error & { stderr?: string };
     throw new Error(execError.stderr?.trim() || execError.message);
@@ -2274,9 +2314,9 @@ async function isValidGitRepoWithMatchingRemote(checkoutDir: string, expectedUrl
   }
 }
 
-export async function detectGitDefaultBranch(url: string, env?: NodeJS.ProcessEnv): Promise<string> {
+export async function detectGitDefaultBranch(url: string, options: GitRunOptions = {}): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', ['ls-remote', '--symref', url, 'HEAD'], env === undefined ? {} : { env });
+    const { stdout } = await execFileAsync('git', ['ls-remote', '--symref', '--', url, 'HEAD'], options);
     const match = stdout.match(/ref: refs\/heads\/(\S+)\s+HEAD/);
     return match?.[1] ?? 'main';
   } catch {

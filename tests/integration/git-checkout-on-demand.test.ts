@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { hashSkillDirectory } from '../../src/core/manifest.js';
-import { scanSourceSkillEntries } from '../../src/source.js';
+import { listMissingGitCheckouts, rebuildGitCheckout, scanSourceSkillEntries } from '../../src/source.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
 import { createLocalRemote, resultData, runCli, type CliRun, type LocalRemote } from '../helpers/local-remote.js';
 
@@ -16,6 +16,9 @@ function git(args: string[], cwd?: string): string {
 }
 
 const exists = (path: string) => access(path).then(() => true, () => false);
+
+/** Protocol v0 (old git daemon, older Gitea/Bitbucket): the server refuses a fetch of an unadvertised commit. */
+const PROTOCOL_V0 = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'protocol.version', GIT_CONFIG_VALUE_0: '0' };
 
 describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
   const tempDirs = useTempDirs();
@@ -60,7 +63,7 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
           skills: { include: ['s'] }
         }
       },
-      sources: { gitrepo: { type: 'git', url: options.url?.(bare) ?? bare, path: '.', branch: 'main' } }
+      sources: { gitrepo: { type: 'git', url: options.url?.(bare) ?? `file://${bare}`, path: '.', branch: 'main' } }
     }, null, 2)}\n`, 'utf8');
     await mkdir(join(remote.syncDir, '.sources', 'gitrepo'), { recursive: true });
     await writeFile(join(remote.syncDir, '.sources', 'gitrepo', 'state.json'),
@@ -92,13 +95,14 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
   }
 
   it.each([
-    ['push', ['push', 'alpha', '-y']],
-    ['pull', ['pull', 'alpha', '-y']],
-    ['sync', ['sync', 'alpha', '-y']]
-  ])('%s rebuilds a missing checkout at the recorded commit and the skill is verifiable again', async (_name, args) => {
+    ['push', ['push', 'alpha', '-y'], {}],
+    ['pull', ['pull', 'alpha', '-y'], {}],
+    ['sync', ['sync', 'alpha', '-y'], {}],
+    ['push over protocol v0', ['push', 'alpha', '-y'], PROTOCOL_V0]
+  ])('%s rebuilds a missing checkout at the recorded commit and the skill is verifiable again', async (_name, args, env) => {
     const { remote, checkout, commitA } = await fixture();
 
-    const run = runCli(remote, ['--json', ...args]);
+    const run = runCli(remote, ['--json', ...args], env);
 
     expect({
       status: run.status,
@@ -139,6 +143,7 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
     const items = ((doctor.events.find((event) => event.type === 'result')?.summary as { warnings?: Array<{ code: string; message: string; suggestion?: string }> })?.warnings ?? []);
     const row = statusRow(remote);
     const dryRun = runCli(remote, ['--json', 'push', 'alpha', '--dry-run']);
+    const configIssues = warnings(dryRun).filter((warning) => warning.code === 'W_CONFIG_ISSUES').map((warning) => warning.message);
 
     expect({
       codes: items.map((item) => item.code).filter((code) => code.startsWith('SOURCE_')),
@@ -146,6 +151,7 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
       namesLeftover: items.find((item) => item.code === 'SOURCE_GIT_CHECKOUT_MISSING')?.message.includes(leftover),
       row,
       dryRunWarning: warnings(dryRun).some((warning) => warning.code === 'SOURCE_GIT_CHECKOUT_MISSING' && `${warning.message} ${warning.hint ?? ''}`.includes('syncskill update gitrepo')),
+      configIssues,
       checkout: await exists(checkout),
       leftover: await readFile(join(leftover, 'SKILL.md'), 'utf8')
     }, doctor.stdout + dryRun.stdout).toEqual({
@@ -154,6 +160,8 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
       namesLeftover: true,
       row: [{ status: 'local-unverifiable', local_presence: 'unverifiable' }],
       dryRunWarning: true,
+      // INCLUDE_NOT_VISIBLE only: the missing checkout is reported once, by its own warning.
+      configIssues: ['⚠ Config has 1 issue (run `syncskill doctor` to fix)'],
       checkout: false,
       leftover: '# old copy\n'
     });
@@ -169,8 +177,9 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
       count: failed.length,
       namesSource: failed[0]?.message.includes('"gitrepo"'),
       step: `${failed[0]?.message ?? ''} ${failed[0]?.hint ?? ''}`.includes('syncskill update gitrepo'),
-      checkout: await exists(checkout)
-    }, run.stdout + run.stderr).toEqual({ count: 1, namesSource: true, step: true, checkout: false });
+      checkout: await exists(checkout),
+      residue: (await readdir(join(checkout, '..'))).filter((entry) => entry !== 'state.json')
+    }, run.stdout + run.stderr).toEqual({ count: 1, namesSource: true, step: true, checkout: false, residue: [] });
   });
 
   it('reports a recorded commit that is no longer on the remote instead of checking out the branch head', async () => {
@@ -181,8 +190,69 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
 
     const run = runCli(remote, ['--json', 'push', 'alpha', '-y']);
 
-    const failed = warnings(run).filter((warning) => warning.code === 'SOURCE_GIT_CHECKOUT_FAILED');
-    expect({ count: failed.length, step: `${failed[0]?.message ?? ''} ${failed[0]?.hint ?? ''}`.includes('syncskill update gitrepo'), checkout: await exists(checkout) },
-      run.stdout + run.stderr).toEqual({ count: 1, step: true, checkout: false });
+    const failed = warnings(run).filter((warning) => warning.code.startsWith('SOURCE_GIT_'));
+    expect({
+      codes: failed.map((warning) => warning.code),
+      step: `${failed[0]?.message ?? ''} ${failed[0]?.hint ?? ''}`.includes('syncskill update gitrepo'),
+      checkout: await exists(checkout)
+    }, run.stdout + run.stderr).toEqual({ codes: ['SOURCE_GIT_COMMIT_MISSING'], step: true, checkout: false });
+  });
+
+  it('update moves a rebuilt checkout to the branch head and records it', async () => {
+    const { remote, checkout, commitB } = await fixture();
+    const push = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+    expect(push.status, push.stdout + push.stderr).toBe(0);
+
+    const update = runCli(remote, ['update', 'gitrepo', '--yes']);
+
+    const state = JSON.parse(await readFile(join(remote.syncDir, '.sources', 'gitrepo', 'state.json'), 'utf8')) as { resolved_commit: string };
+    expect({ status: update.status, head: git(['rev-parse', 'HEAD'], checkout), recorded: state.resolved_commit }, update.stdout + update.stderr)
+      .toEqual({ status: 0, head: commitB, recorded: commitB });
+  });
+
+  it('a rejected config refuses before anything is cloned', async () => {
+    const { remote, checkout } = await fixture();
+    await writeFile(join(remote.syncDir, 'skills'), 'not a directory\n', 'utf8');
+
+    const run = runCli(remote, ['--json', 'push', 'alpha', '-y']);
+
+    expect({ error: run.events.find((event) => event.type === 'error')?.code, checkout: await exists(checkout) }, run.stdout + run.stderr)
+      .toEqual({ error: 'E_CONFIG_UNHEALTHY', checkout: false });
+  });
+
+  it('ignores an interrupted build directory and keeps an existing checkout as it is', async () => {
+    // Design: a build directory is never adopted (it may belong to a live concurrent build, so it is not deleted either);
+    // an existing checkout is the cache `update` owns and is not re-checked out, whatever commit it is at.
+    const first = await fixture();
+    const stale = join(first.checkout, '..', 'checkout.build-interrupted');
+    await mkdir(stale, { recursive: true });
+    await writeFile(join(stale, 'partial'), 'x', 'utf8');
+    const run = runCli(first.remote, ['--json', 'push', 'alpha', '-y']);
+
+    const second = await fixture();
+    git(['clone', '-q', `file://${join(second.remote.root, 'skills.git')}`, second.checkout]);
+    const kept = runCli(second.remote, ['--json', 'push', 'alpha', '-y']);
+
+    expect({
+      status: run.status,
+      head: git(['rev-parse', 'HEAD'], first.checkout),
+      stale: await readFile(join(stale, 'partial'), 'utf8'),
+      keptHead: git(['rev-parse', 'HEAD'], second.checkout),
+      keptFetches: warnings(kept).map((warning) => warning.code).filter((code) => code.startsWith('SOURCE_GIT_'))
+    }, run.stdout + kept.stdout).toEqual({ status: 0, head: first.commitA, stale: 'x', keptHead: second.commitB, keptFetches: [] });
+  });
+
+  it('two concurrent rebuilds both succeed and neither removes the other\'s checkout', async () => {
+    const { remote, checkout, commitA } = await fixture();
+    const config = JSON.parse(await readFile(join(remote.syncDir, 'config.json'), 'utf8')) as { sources: Record<string, unknown> };
+    const [source] = await listMissingGitCheckouts(remote.home, config.sources);
+
+    const results = await Promise.allSettled([rebuildGitCheckout(remote.home, source!), rebuildGitCheckout(remote.home, source!)]);
+
+    expect({
+      results: results.map((result) => result.status),
+      head: git(['rev-parse', 'HEAD'], checkout),
+      entries: (await readdir(join(checkout, '..'))).sort()
+    }).toEqual({ results: ['fulfilled', 'fulfilled'], head: commitA, entries: ['checkout', 'state.json'] });
   });
 });

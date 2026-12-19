@@ -106,6 +106,7 @@ import {
   formatDiagnosticReport,
   repairConfig,
   repairRegistry,
+  updateSourceCommand,
   isRegistryDiagnostic,
   type DiagnosticItem,
   DiagnosticCode,
@@ -158,6 +159,7 @@ import {
   updateSource,
   listMissingGitCheckouts,
   rebuildGitCheckout,
+  GitRecordedCommitMissingError,
   buildSkillsRegistry,
 } from './source.js';
 import { rebuildRegistryV2 } from './core/registry-builder.js';
@@ -225,40 +227,50 @@ function canRunWithUnhealthyConfig(command: Command, planMode: boolean): boolean
   return UNHEALTHY_CONFIG_READ_COMMANDS.has(getCommandPath(command));
 }
 
-async function runCommandPreflight(homeDir: string, json: boolean): Promise<Awaited<ReturnType<typeof autoDiagnoseConfig>>> {
+async function runCommandPreflight(homeDir: string, json: boolean, omit?: ReadonlySet<string>): Promise<Awaited<ReturnType<typeof autoDiagnoseConfig>>> {
   const config = await loadConfig(homeDir);
   const { skillsDir } = getSyncPaths(homeDir);
   const reportIssue = json ? (message: string) => getGlobalOutput().warning('W_CONFIG_ISSUES', message) : undefined;
-  return autoDiagnoseConfig(config, skillsDir, homeDir, reportIssue);
+  return autoDiagnoseConfig(config, skillsDir, homeDir, reportIssue, omit);
 }
 
 /**
  * #629: a git source's checkout is a cache of its url. The commands that go to the network rebuild a missing one before
- * the preflight scan; a dry run writes nothing, so it only says so. A failure is reported here, before any conflict.
+ * the preflight scan, but only for a config that may run; a dry run writes nothing, so it only says so. Each missing
+ * checkout is reported here once, and the preflight summary leaves it out.
  */
 async function prepareGitCheckouts(homeDir: string, dryRun: boolean): Promise<void> {
   const config = await loadConfig(homeDir).catch(() => null);
   if (!config) return;
-  const output = getGlobalOutput();
   const missing = await listMissingGitCheckouts(homeDir, config.sources);
-  const step = (name: string) => `run \`syncskill update ${name}\``;
+  if (missing.length === 0) return;
+  const output = getGlobalOutput();
+  const update = updateSourceCommand;
   if (dryRun) {
     for (const source of missing) {
-      output.warning('SOURCE_GIT_CHECKOUT_MISSING', `Git source "${source.name}" has no checkout; a dry run does not fetch it, so its skills cannot be verified`,
-        { hint: `Run without --dry-run, or ${step(source.name)}` });
+      output.warning(GIT_CHECKOUT_MISSING, `Git source "${source.name}" has no checkout; a dry run does not fetch it, so its skills cannot be verified`,
+        { hint: `Run without --dry-run, or run ${update(source.name)}` });
     }
     return;
   }
+  if (!(await diagnoseConfig(config, getSyncPaths(homeDir).skillsDir, homeDir)).canProceed) return;
   for (const source of missing) output.progress('source', `Fetching git source "${source.name}" (no local checkout)`);
   const failures = await Promise.all(missing.map((source) => rebuildGitCheckout(homeDir, source).then(() => null, (error: unknown) => error)));
   missing.forEach((source, index) => {
     const error = failures[index];
     if (error === null) return;
+    if (error instanceof GitRecordedCommitMissingError) {
+      output.warning('SOURCE_GIT_COMMIT_MISSING', `Git source "${source.name}" has no checkout and ${error.message}`,
+        { hint: `Run ${update(source.name)} to move it to the branch head` });
+      return;
+    }
     const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0];
     output.warning('SOURCE_GIT_CHECKOUT_FAILED', `Git source "${source.name}" has no checkout and fetching it failed: ${reason}`,
-      { hint: `Restore access to the source, then ${step(source.name)} (the next push, pull or sync also retries)` });
+      { hint: `Restore access to the source, then run ${update(source.name)} (the next push, pull or sync also retries)` });
   });
 }
+
+const GIT_CHECKOUT_MISSING = DiagnosticCode.SOURCE_GIT_CHECKOUT_MISSING;
 
 /** #533/#626: a refused command used to exit 3 with nothing on stdout, so `--json` callers got no envelope at all. */
 function failForUnhealthyConfig(command: string, errors: DiagnosticItem[], json: boolean): never {
@@ -1700,14 +1712,13 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         }
         return;
       }
-      if (commandName === 'push' || commandName === 'pull' || commandName === 'sync') {
-        await prepareGitCheckouts(resolvedHomeDir, commandOptions.dryRun === true);
-      }
       if (shouldSkipCommandPreflight(actionCommand) || shouldSkipInstallPreflight(actionCommand)) {
         return;
       }
 
-      const diagnosis = await runCommandPreflight(resolvedHomeDir, mergedConfig.json);
+      const rebuildsGitCheckouts = commandName === 'push' || commandName === 'pull' || commandName === 'sync';
+      if (rebuildsGitCheckouts) await prepareGitCheckouts(resolvedHomeDir, commandOptions.dryRun === true);
+      const diagnosis = await runCommandPreflight(resolvedHomeDir, mergedConfig.json, rebuildsGitCheckouts ? new Set([GIT_CHECKOUT_MISSING]) : undefined);
       if (!diagnosis.canProceed && !canRunWithUnhealthyConfig(actionCommand, globalFlags.plan === true)) {
         return failForUnhealthyConfig(commandName, diagnosis.errors, mergedConfig.json);
       }
