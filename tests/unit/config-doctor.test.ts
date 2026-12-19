@@ -823,7 +823,8 @@ describe('diagnoseConfig', () => {
         message: `Git source path "${path}" is absolute. The expected checkout root is "${checkoutRoot}".`,
         suggestion: 'Use "." for the whole checkout, or specify a subdirectory relative to the checkout.'
       },
-      expect.objectContaining({ code: DiagnosticCode.SOURCE_UNREADABLE, path: 'sources.missing' })
+      // #629: no checkout exists yet, so doctor names the missing cache and its one step.
+      expect.objectContaining({ code: DiagnosticCode.SOURCE_GIT_CHECKOUT_MISSING, path: 'sources.missing', suggestion: expect.stringContaining('syncskill update missing') })
     ]);
     const output = formatDiagnosticReport(report);
     expect(output).toContain(String.raw`Warning: sources.team\u000acache\u202e\udb40\udc01.path`);
@@ -1513,7 +1514,9 @@ describe('INCLUDE_NOT_VISIBLE follows Git checkout readability (#626/#629)', () 
   });
 
   it('names an unreadable Git source and still writes nothing', async () => {
-    await mkdir(syncDir, { recursive: true });
+    // #629: the checkout exists but its configured path does not; a missing checkout is SOURCE_GIT_CHECKOUT_MISSING.
+    await mkdir(join(checkout, '.git'), { recursive: true });
+    await writeFile(join(checkout, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     const config = {
       version: 1,
       conflict_resolution: 'manual',

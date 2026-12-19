@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { access, copyFile, lstat, readFile, readdir, realpath } from 'node:fs/promises';
-import { dirname, relative, resolve, isAbsolute } from 'node:path';
+import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 
 import { getSyncPaths, inspectAgentPath, isKnownLinkTarget, loadConfig, type SyncSkillConfig } from './config.js';
 import { rebuildRegistryV2 } from '../core/registry-builder.js';
@@ -9,7 +9,7 @@ import {
   discoverActiveSourceSkillNames, discoverActiveSourceSkillNamesWithFailures, resolveLocalSourceRoot,
   scanConfiguredSourceSkills, type SourceSkillScan
 } from '../source.js';
-import { isNotFoundError } from '../utils/utils.js';
+import { isNotFoundError, pathExists } from '../utils/utils.js';
 import { escapeTerminalText, hasTerminalControl } from '../cli/terminal-text.js';
 import { isValidSkillName } from '../core/skill-name.js';
 import {
@@ -188,6 +188,8 @@ export const DiagnosticCode = {
   SOURCE_PATH_INVALID: 'SOURCE_PATH_INVALID',
   SOURCE_GIT_PATH_ABSOLUTE: 'SOURCE_GIT_PATH_ABSOLUTE',
   SOURCE_UNREADABLE: 'SOURCE_UNREADABLE',
+  /** #629: a git source's checkout cache does not exist; `update` or the next push/pull/sync rebuilds it. */
+  SOURCE_GIT_CHECKOUT_MISSING: 'SOURCE_GIT_CHECKOUT_MISSING',
   MANAGED_SKILLS_UNREADABLE: 'MANAGED_SKILLS_UNREADABLE',
   REGISTRY_CORRUPT: 'REGISTRY_CORRUPT',
   SKILL_NAME_INVALID: 'SKILL_NAME_INVALID',
@@ -629,6 +631,20 @@ export async function diagnoseConfig(
         message: `Git source path "${issue.configuredPath}" is absolute. The expected checkout root is "${issue.expectedCheckout}".`,
         path: `sources.${name}.path`,
         suggestion: 'Use "." for the whole checkout, or specify a subdirectory relative to the checkout.'
+      });
+      continue;
+    }
+    if (issue?.kind === 'checkout-missing') {
+      const leftover = join(getSyncPaths(homeDir).syncDir, 'sources', name);
+      const leftoverNote = await pathExists(leftover).catch(() => false)
+        ? `. syncskill does not read "${leftover}"; delete it if you no longer need it`
+        : '';
+      warnings.push({
+        code: DiagnosticCode.SOURCE_GIT_CHECKOUT_MISSING,
+        severity: 'warning',
+        message: `Git source "${name}" has no checkout at "${issue.expectedCheckout}"; skills it provides cannot be verified${leftoverNote}`,
+        path: `sources.${name}`,
+        suggestion: `Run \`syncskill update ${name}\` to fetch it (the next push, pull or sync also fetches it)`
       });
       continue;
     }

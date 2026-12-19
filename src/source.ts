@@ -1882,9 +1882,11 @@ async function prepareGitMaterializedRoot(
   homeDir: string,
   name: string,
   source: SourceDefinition,
+  options: { revision?: string; env?: NodeJS.ProcessEnv } = {}
 ): Promise<string> {
+  const { env } = options;
   const checkoutDir = getGitCheckoutDir(homeDir, name);
-  const branch = source.branch ?? (await detectGitDefaultBranch(source.url));
+  const branch = source.branch ?? (await detectGitDefaultBranch(source.url, env));
 
   if (await pathExists(checkoutDir)) {
     // Directory exists - check if it's a valid git repo with matching remote URL
@@ -1897,11 +1899,11 @@ async function prepareGitMaterializedRoot(
 
   if (!(await pathExists(checkoutDir))) {
     await mkdir(dirname(checkoutDir), { recursive: true });
-    await runGit(['clone', '--single-branch', '--depth', '1', '--branch', branch, source.url, checkoutDir]);
+    await runGit(['clone', '--single-branch', '--depth', '1', '--branch', branch, source.url, checkoutDir], env);
   }
 
-  await runGit(['-C', checkoutDir, 'fetch', '--depth=1', 'origin', branch]);
-  await runGit(['-C', checkoutDir, 'reset', '--hard', 'FETCH_HEAD']);
+  await runGit(['-C', checkoutDir, 'fetch', '--depth=1', 'origin', options.revision ?? branch], env);
+  await runGit(['-C', checkoutDir, 'reset', '--hard', 'FETCH_HEAD'], env);
 
   if (isAbsolute(source.path)) {
     throw new Error('Git source path must be a relative path');
@@ -1919,6 +1921,34 @@ async function prepareGitMaterializedRoot(
 
 function getGitCheckoutDir(homeDir: string, name: string): string {
   return join(getSyncPaths(homeDir).syncDir, '.sources', name, 'checkout');
+}
+
+function isPlainSourceName(name: string): boolean {
+  return Boolean(name) && name === basename(name) && name !== '.' && name !== '..';
+}
+
+/** #629: configured git sources whose checkout cache is absent. A pure read; a path that cannot be checked is left to the scan. */
+export async function listMissingGitCheckouts(homeDir: string, sources: Record<string, unknown>): Promise<SourceEntry[]> {
+  const candidates = Object.entries(sources)
+    .flatMap(([name, value]) => normalizeSourceEntry(name, value, homeDir))
+    .filter((source) => source.type === 'git' && isPlainSourceName(source.name) && !isAbsolute(source.path));
+  const missing = await Promise.all(candidates.map((source) => pathExists(getGitCheckoutDir(homeDir, source.name)).then((found) => !found, () => false)));
+  return candidates.filter((_, index) => missing[index]);
+}
+
+/**
+ * #629: a git checkout is a cache of `url` at the revision the source state records (the branch head when none is
+ * recorded), so a missing one is rebuilt rather than migrated. Only `update` moves a source to a newer revision. On
+ * failure nothing is left behind, so the scan keeps reporting the checkout as missing.
+ */
+export async function rebuildGitCheckout(homeDir: string, source: SourceEntry): Promise<void> {
+  const revision = (await loadSourceState(homeDir, source.name).catch(() => null))?.resolved_commit ?? undefined;
+  try {
+    await prepareGitMaterializedRoot(homeDir, source.name, source, { revision, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  } catch (error) {
+    await rm(getGitCheckoutDir(homeDir, source.name), { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function getHttpCheckoutDir(homeDir: string, name: string): string {
@@ -2214,9 +2244,9 @@ async function renamePath(sourcePath: string, destinationPath: string): Promise<
   await rename(sourcePath, destinationPath);
 }
 
-async function runGit(args: string[]): Promise<void> {
+async function runGit(args: string[], env?: NodeJS.ProcessEnv): Promise<void> {
   try {
-    await execFileAsync('git', args);
+    await execFileAsync('git', args, env === undefined ? {} : { env });
   } catch (error) {
     const execError = error as Error & { stderr?: string };
     throw new Error(execError.stderr?.trim() || execError.message);
@@ -2244,9 +2274,9 @@ async function isValidGitRepoWithMatchingRemote(checkoutDir: string, expectedUrl
   }
 }
 
-export async function detectGitDefaultBranch(url: string): Promise<string> {
+export async function detectGitDefaultBranch(url: string, env?: NodeJS.ProcessEnv): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', ['ls-remote', '--symref', url, 'HEAD']);
+    const { stdout } = await execFileAsync('git', ['ls-remote', '--symref', url, 'HEAD'], env === undefined ? {} : { env });
     const match = stdout.match(/ref: refs\/heads\/(\S+)\s+HEAD/);
     return match?.[1] ?? 'main';
   } catch {
@@ -2480,11 +2510,10 @@ export function parseGitHubUrl(url: string): GitHubUrlParsed | null {
   return null;
 }
 
-type SourceScanIssue = {
-  kind: 'absolute-git-path';
-  configuredPath: string;
-  expectedCheckout: string;
-};
+type SourceScanIssue =
+  | { kind: 'absolute-git-path'; configuredPath: string; expectedCheckout: string }
+  /** #629: the checkout cache does not exist; push/pull/sync or `update` rebuild it. */
+  | { kind: 'checkout-missing'; expectedCheckout: string };
 
 export interface SourceSkillScan {
   type?: SourceType;
@@ -2510,10 +2539,13 @@ export async function scanSourceSkillEntries(homeDir: string, name: string, sour
   };
   try {
     if (scan.type === 'git') {
-      if (!name || name !== basename(name) || name === '.' || name === '..') return scan;
+      if (!isPlainSourceName(name)) return scan;
       const checkout = getGitCheckoutDir(homeDir, name);
       if (source?.type === 'git' && isAbsolute(source.path)) {
         scan.issue = { kind: 'absolute-git-path', configuredPath: source.path, expectedCheckout: checkout };
+      } else if (!(await pathExists(checkout))) {
+        scan.issue = { kind: 'checkout-missing', expectedCheckout: checkout };
+        return scan;
       }
       // Pull also uses the observed checkout of a rejected source to guard its destinations.
       scan.checkout = await realpath(checkout);

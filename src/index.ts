@@ -156,6 +156,8 @@ import {
   removeSource,
   updateAllSources,
   updateSource,
+  listMissingGitCheckouts,
+  rebuildGitCheckout,
   buildSkillsRegistry,
 } from './source.js';
 import { rebuildRegistryV2 } from './core/registry-builder.js';
@@ -228,6 +230,34 @@ async function runCommandPreflight(homeDir: string, json: boolean): Promise<Awai
   const { skillsDir } = getSyncPaths(homeDir);
   const reportIssue = json ? (message: string) => getGlobalOutput().warning('W_CONFIG_ISSUES', message) : undefined;
   return autoDiagnoseConfig(config, skillsDir, homeDir, reportIssue);
+}
+
+/**
+ * #629: a git source's checkout is a cache of its url. The commands that go to the network rebuild a missing one before
+ * the preflight scan; a dry run writes nothing, so it only says so. A failure is reported here, before any conflict.
+ */
+async function prepareGitCheckouts(homeDir: string, dryRun: boolean): Promise<void> {
+  const config = await loadConfig(homeDir).catch(() => null);
+  if (!config) return;
+  const output = getGlobalOutput();
+  const missing = await listMissingGitCheckouts(homeDir, config.sources);
+  const step = (name: string) => `run \`syncskill update ${name}\``;
+  if (dryRun) {
+    for (const source of missing) {
+      output.warning('SOURCE_GIT_CHECKOUT_MISSING', `Git source "${source.name}" has no checkout; a dry run does not fetch it, so its skills cannot be verified`,
+        { hint: `Run without --dry-run, or ${step(source.name)}` });
+    }
+    return;
+  }
+  for (const source of missing) output.progress('source', `Fetching git source "${source.name}" (no local checkout)`);
+  const failures = await Promise.all(missing.map((source) => rebuildGitCheckout(homeDir, source).then(() => null, (error: unknown) => error)));
+  missing.forEach((source, index) => {
+    const error = failures[index];
+    if (error === null) return;
+    const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0];
+    output.warning('SOURCE_GIT_CHECKOUT_FAILED', `Git source "${source.name}" has no checkout and fetching it failed: ${reason}`,
+      { hint: `Restore access to the source, then ${step(source.name)} (the next push, pull or sync also retries)` });
+  });
 }
 
 /** #533/#626: a refused command used to exit 3 with nothing on stdout, so `--json` callers got no envelope at all. */
@@ -1669,6 +1699,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           return failForUnhealthyConfig(commandName, diagnosis.errors, mergedConfig.json);
         }
         return;
+      }
+      if (commandName === 'push' || commandName === 'pull' || commandName === 'sync') {
+        await prepareGitCheckouts(resolvedHomeDir, commandOptions.dryRun === true);
       }
       if (shouldSkipCommandPreflight(actionCommand) || shouldSkipInstallPreflight(actionCommand)) {
         return;
