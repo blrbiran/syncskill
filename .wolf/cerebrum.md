@@ -64,6 +64,8 @@
 
 ## Decision Log
 
+- **[2026-12-21, #758]** Git checkout metadata is not skill content. Check the single basename rule before materializing or sending files, and do not treat a contaminated existing managed copy as either missing or equal to an alternate checkout. Migration of an old comparison base needs fresh compatible content evidence; ordinary reads cannot choose a tree or clean it up.
+
 - **[2026-11-26]** 新技能只在共享目录已存在时默认链接到 `agents`。`install --shared-agents` 在执行阶段显式创建目录，plan 阶段只预览。已有技能的共享链接与配置引用应保留，安装不得因引用存在而重建缺失目录。
 
 - **[2026-05-07]** Main design spec is `docs/superpowers/specs/syncskill-design.md`.
