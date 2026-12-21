@@ -47,8 +47,19 @@ import { printText } from '../cli/output.js';
 import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, verifyGitSkill, type ResolvedLocalSkills } from './local-skills.js';
 import { planPush } from './push-plan.js';
 
+interface CrossServerWinner {
+  server: string;
+  hash: string;
+  usable: boolean;
+}
+
+interface CrossServerPushChoices {
+  winners: ReadonlyMap<string, CrossServerWinner>;
+  losersByServer: Record<string, string[]>;
+}
+
 export interface SyncEngineOptions {
-  blockedPushSkillsByServer?: ReadonlyMap<string, ReadonlySet<string>>;
+  crossServerPushChoices?: CrossServerPushChoices;
   runtime?: TransportRuntime;
   now?: string;
   dryRun?: boolean;
@@ -145,7 +156,7 @@ export interface PushWarning {
     | 'pull-git-checkout-kept'
     | 'local-skill-vanished'
     | 'remote-unverifiable'
-    | 'cross-server-winner-unverifiable'
+    | 'cross-server-winner-unverified'
     | 'destructive-not-confirmed'
     | 'keep-local-no-local-content'
     | 'remote-changed-kept'
@@ -463,7 +474,7 @@ async function planCrossServerResolution(
 ): Promise<{
   skipPullSkillsByServer?: Record<string, string[]>;
   preferLocalSkillsByServer?: Record<string, string[]>;
-  winnerBySkill?: Map<string, string>;
+  winnerBySkill?: Map<string, CrossServerWinner>;
 }> {
   if (targetServers.length < 2) {
     return {};
@@ -486,11 +497,13 @@ async function planCrossServerResolution(
   }
   const skipPullSkillsByServer = new Map<string, string[]>();
   const preferLocalSkillsByServer = new Map<string, string[]>();
-  const winnerBySkill = new Map<string, string>();
+  const preflightByServer = new Map(manifests.map(({ server, manifest }) => [server, manifest]));
+  const winnerBySkill = new Map<string, CrossServerWinner>();
 
   for (const conflict of conflicts) {
     const winner = await chooseConflictWinner(conflict, policy, options);
-    winnerBySkill.set(conflict.skill, winner);
+    const hash = preflightByServer.get(winner)?.skills[conflict.skill]?.remote_hash;
+    if (typeof hash === 'string') winnerBySkill.set(conflict.skill, { server: winner, hash, usable: false });
 
     for (const server of conflict.servers) {
       if (server === winner) {
@@ -535,8 +548,6 @@ async function pushToServer(
     const pushSet = includeState.kind === 'list' ? includeState.skills : includeState.kind === 'unset' ? null : new Set<string>();
     const direction = directionOf(config, serverName);
     const inPushSet = (skill: string): boolean => pushSet === null || pushSet.has(skill);
-    const blockedPushSkills = options.blockedPushSkillsByServer?.get(serverName);
-    const included = (skill: string): boolean => inPushSet(skill) && direction(skill) !== 'pull' && !blockedPushSkills?.has(skill);
     const includeWarnings: PushWarning[] = [
       ...invalidIncludeWarnings(config, serverName),
       ...includeState.kind === 'empty'
@@ -546,6 +557,10 @@ async function pushToServer(
           : []
     ];
     const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
+    const blockedPushSkills = options.crossServerPushChoices
+      ? crossServerPushBlocks(serverName, options.crossServerPushChoices, updated.manifest, updated.remoteUnreadable)
+      : undefined;
+    const included = (skill: string): boolean => inPushSet(skill) && direction(skill) !== 'pull' && !blockedPushSkills?.has(skill);
     const savedReceiverBackup = await loadReceiverBackupIfExists(homeDir, serverName);
     let receiverBackup = savedReceiverBackup;
     if (!savedReceiverBackup && options.dryRun) {
@@ -602,7 +617,7 @@ async function pushToServer(
     includeWarnings.push(...invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames), ...remoteUnverifiableWarnings(updated.remoteUnreadable));
     if (blockedPushSkills) {
       for (const skill of blockedPushSkills) {
-        includeWarnings.push({ code: 'cross-server-winner-unverifiable', detail: skill });
+        includeWarnings.push({ code: 'cross-server-winner-unverified', detail: skill });
       }
     }
     const manifest = await applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt, updated.resolved,
@@ -1063,17 +1078,10 @@ export async function syncServers(homeDir: string, servers?: string[], options: 
     pulls.push(await pullFromServer(homeDir, serverName, resolvedOptions));
   }
 
-  const pullsByServer = new Map(pulls.map((pull) => [pull.server, pull]));
-  const unreadableWinners = new Set<string>();
-  for (const [skill, winner] of planned.winnerBySkill ?? []) {
-    if (pullsByServer.get(winner)?.manifest.skills[skill]?.remote_presence === 'unverifiable') unreadableWinners.add(skill);
-  }
-  const blockedPushSkillsByServer = new Map<string, ReadonlySet<string>>();
-  for (const [server, preferred] of Object.entries(planned.preferLocalSkillsByServer ?? {})) {
-    const blocked = preferred.filter((skill) => unreadableWinners.has(skill));
-    if (blocked.length > 0) blockedPushSkillsByServer.set(server, new Set(blocked));
-  }
-  const pushes = await pushToServers(homeDir, targetServers, { ...resolvedOptions, blockedPushSkillsByServer });
+  const crossServerPushChoices = planned.winnerBySkill && planned.preferLocalSkillsByServer
+    ? bindCrossServerPushChoices(planned.winnerBySkill, planned.preferLocalSkillsByServer, pulls)
+    : undefined;
+  const pushes = await pushToServers(homeDir, targetServers, { ...resolvedOptions, crossServerPushChoices });
 
   return targetServers.map((serverName) => {
     const pull = pulls.find((result) => result.server === serverName);
@@ -1093,6 +1101,41 @@ export async function syncServers(homeDir: string, servers?: string[], options: 
       push: pushWarnings === undefined ? push : { ...push, warnings: pushWarnings }
     };
   });
+}
+
+function bindCrossServerPushChoices(
+  winners: ReadonlyMap<string, CrossServerWinner>,
+  losersByServer: Record<string, string[]>,
+  pulls: PullResult[]
+): CrossServerPushChoices {
+  const byServer = new Map(pulls.map((pull) => [pull.server, { pull, materialized: new Set(pull.pulled_skills) }]));
+  for (const [skill, winner] of winners) {
+    const result = byServer.get(winner.server);
+    const state = result?.pull.manifest.skills[skill];
+    winner.usable = state?.remote_presence !== 'unverifiable' && state?.remote_hash === winner.hash &&
+      (result?.materialized.has(skill) === true || (state.local_presence === 'present' && state.local_hash === winner.hash));
+  }
+  return { winners, losersByServer };
+}
+
+function crossServerPushBlocks(
+  server: string,
+  choices: CrossServerPushChoices,
+  manifest: ServerManifest,
+  remoteUnreadable: string[]
+): Set<string> {
+  for (const skill of remoteUnreadable) {
+    const winner = choices.winners.get(skill);
+    if (winner?.server === server) winner.usable = false;
+  }
+  const blocked = new Set<string>();
+  const proposed = Object.hasOwn(choices.losersByServer, server) ? choices.losersByServer[server] : [];
+  for (const skill of proposed) {
+    const winner = choices.winners.get(skill);
+    const state = manifest.skills[skill];
+    if (!winner?.usable || state?.local_presence !== 'present' || state.local_hash !== winner.hash) blocked.add(skill);
+  }
+  return blocked;
 }
 
 async function prepareManifest(

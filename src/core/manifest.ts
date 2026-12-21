@@ -435,11 +435,11 @@ export async function refreshLocalManifest(
   const history = await loadManifestHistory(homeDir);
   const localHashes = local?.hashes ?? await buildLocalSkillHashes(homeDir, persist);
   const skillNames = [...new Set([...Object.keys(manifest.skills), ...Object.keys(localHashes)])].sort();
-  const nextSkills: Record<string, ManifestSkillState> = {};
+  const nextSkills: Record<string, ManifestSkillState> = Object.create(null);
 
   for (const skill of skillNames) {
-    const previous = manifest.skills[skill] ?? createEmptySkillState();
-    const nextLocalHash = localHashes[skill] ?? null;
+    const previous = Object.hasOwn(manifest.skills, skill) ? manifest.skills[skill] : createEmptySkillState();
+    const nextLocalHash = Object.hasOwn(localHashes, skill) ? localHashes[skill] : null;
 
     if (previous.local_hash !== null && previous.local_hash !== nextLocalHash) {
       history.entries.push({

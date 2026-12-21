@@ -725,13 +725,22 @@ else if (command !== 'apply-preserving-skills') throw new Error('Unsupported rec
     expect(JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')).skills.s.recorded_hash).toBe('b'.repeat(32));
   });
 
-  it.each([['alpha', 'beta'], ['beta', 'alpha']])('review: an unreadable winner cannot turn the loser into a push (%s first)', async (first, second) => {
+  it.each([
+    ['alpha', 'beta', 2, false, '# loser C\n'],
+    ['beta', 'alpha', 2, false, '# loser C\n'],
+    ['alpha', 'beta', 3, false, '# loser C\n'],
+    ['beta', 'alpha', 3, false, '# chosen B\n'],
+    ['beta', 'alpha', 3, true, '# loser C\n'],
+    ['alpha', 'beta', 0, false, '# chosen B\n'],
+    ['beta', 'alpha', 0, false, '# chosen B\n']
+  ] as const)('review: winner evidence (order %s/%s, unreadable on scan %s, push-only winner %s)', async (first, second, unreadableOn, pushOnly, expectedBeta) => {
     const remote = await fixture();
     await writeConfig(remote, { include: ['s'] });
     const configFile = join(remote.syncDir, 'config.json');
     const config = JSON.parse(await readFile(configFile, 'utf8'));
     const betaRoot = join(remote.root, 'beta');
     config.servers.beta = { ...config.servers.alpha, host: 'beta.test', remote_repo: betaRoot, remote_agents: {} };
+    if (pushOnly) config.servers.alpha.directions = { s: 'push' };
     await writeFile(configFile, JSON.stringify(config));
     const local = await writeSkill(join(remote.syncDir, 'skills', 's'), '# local D\n');
     const alphaDir = join(remote.remoteRoot, 'skills', 's');
@@ -744,17 +753,23 @@ else if (command !== 'apply-preserving-skills') throw new Error('Unsupported rec
     await writeFile(betaManifest, JSON.stringify({ version: 1, server: 'beta', skills: { s: { ...row(local, baseline), remote_hash: beta } } }));
     let alphaScans = 0;
     const runtime = localRuntime(remote, { before: async (_file, args) => {
-      if (args.includes('alpha.test') && args.includes('scan-skills') && ++alphaScans === 2) {
+      if (args.includes('alpha.test') && args.includes('scan-skills') && ++alphaScans === unreadableOn) {
         await writeFile(join(alphaDir, '.git'), 'checkout metadata');
       }
     } });
 
     const results = await syncServers(remote.home, [first, second], { runtime, yes: true, json: true, crossServerPolicy: 'server:alpha' });
 
-    expect(results.find(({ server }) => server === 'alpha')?.pull.warnings).toContainEqual({ code: 'remote-unverifiable', detail: 's' });
-    expect.soft(results.find(({ server }) => server === 'beta')?.push.skipped_skills).toContain('s');
-    expect.soft(JSON.parse(await readFile(betaManifest, 'utf8')).skills.s.recorded_hash).toBe(baseline);
-    expect(await readFile(join(betaDir, 'SKILL.md'), 'utf8')).toBe('# loser C\n');
+    const winner = results.find(({ server }) => server === 'alpha')!;
+    const loser = results.find(({ server }) => server === 'beta')!;
+    if (unreadableOn !== 0) {
+      expect((unreadableOn === 2 ? winner.pull : winner.push).warnings).toContainEqual({ code: 'remote-unverifiable', detail: 's' });
+    }
+    const kept = expectedBeta === '# loser C\n';
+    expect.soft(loser.push.skipped_skills.includes('s')).toBe(kept);
+    expect.soft(JSON.parse(await readFile(betaManifest, 'utf8')).skills.s.recorded_hash).toBe(kept ? baseline : alpha);
+    expect.soft(alphaScans).toBe(3);
+    expect(await readFile(join(betaDir, 'SKILL.md'), 'utf8')).toBe(expectedBeta);
   });
 
   it('review: an unreadable retired server does not hold a healthy manual choice hostage', async () => {
@@ -785,6 +800,19 @@ else if (command !== 'apply-preserving-skills') throw new Error('Unsupported rec
     expect(servers[0]?.skills.find(({ name }) => name === 'constructor')).toMatchObject({
       action: 'skip', status: 'remote-unverifiable', local_hash: null, remote_hash: null, recorded_hash: null, baseline_hash: null
     });
+  });
+
+  it('review: local refresh records explicit empty predecessor hashes for a newly tracked constructor name', async () => {
+    const remote = await fixture();
+    await writeConfig(remote);
+    const hash = await writeSkill(join(remote.syncDir, 'skills', 'constructor'), '# local constructor\n');
+    await writeFile(join(remote.remoteRoot, 'skills', 'constructor'), 'not a skill directory');
+
+    const run = runCli(remote, ['--json', 'refresh', 'alpha', '--local']);
+
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    const manifest = JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8'));
+    expect(manifest.skills.constructor).toMatchObject({ local_hash: hash, remote_hash: null, recorded_hash: null });
   });
 
   it('read-only commands do not rerecord', async () => {
