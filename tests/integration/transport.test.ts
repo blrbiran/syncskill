@@ -296,6 +296,9 @@ describe('transport', () => {
     const sourceDir = join(homeDir, '.syncskill', 'skills', 'welcome');
     await mkdir(sourceDir, { recursive: true });
     await writeFile(join(sourceDir, 'SKILL.md'), '# welcome\n', 'utf8');
+    await mkdir(join(sourceDir, 'nested', '.GiT'), { recursive: true });
+    await writeFile(join(sourceDir, 'nested', '.GiT', 'not-skill-data'), 'local metadata', 'utf8');
+    await writeFile(join(sourceDir, '.gitignore'), 'cache\n', 'utf8');
 
     const runtime = createRuntime();
     runtime.exec = vi
@@ -320,6 +323,25 @@ describe('transport', () => {
       ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', 'alpha.example.com', 'node', '"$HOME/.syncskill/sync_receiver.mjs"', 'import-skill', '"welcome"'],
       expect.objectContaining({ stdin: expect.stringContaining('SKILL.md') })
     );
+    const payload = JSON.parse((runtime.exec as ReturnType<typeof vi.fn>).mock.calls[1]![2].stdin);
+    // Mutation: enter `.GiT` in JSON fallback instead of pruning it before the read.
+    expect(Object.keys(payload.files).sort()).toEqual(['.gitignore', 'SKILL.md']);
+  });
+
+  it('JSON fallback refuses a POSIX filename it cannot represent losslessly (#758)', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-transport-'));
+    tempDirs.push(homeDir);
+    const source = join(homeDir, 'regular');
+    await mkdir(source);
+    await writeFile(join(source, 'SKILL.md'), '# regular\n');
+    await writeFile(join(source, 'notes\\draft.txt'), 'plain file');
+    const runtime = createRuntime();
+    runtime.exec = vi.fn<TransportRuntime['exec']>()
+      .mockRejectedValueOnce(Object.assign(new Error('rsync unavailable'), { code: 'ENOENT' }))
+      .mockResolvedValue({ stdout: '', stderr: '' });
+    await expect(pushSkillDirectory({ name: 'alpha', host: 'alpha.example.com', remote_agents: {} }, source, 'regular', runtime))
+      .rejects.toThrow('JSON skill payload contains an unsupported filename');
+    expect(runtime.exec).toHaveBeenCalledTimes(1);
   });
 
   it('quotes an identity_file containing spaces in the rsync -e string', async () => {
@@ -729,6 +751,25 @@ describe('transport', () => {
 
     expect(Object.keys(parsed.remote_hashes)).toEqual(['solo']);
     expect(parsed.remote_hashes.solo).toMatch(/^[a-f0-9]{32}$/);
+  });
+
+  it('receiver neither hashes contaminated skills nor promotes a dirty staged copy (#758)', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-receiver-'));
+    tempDirs.push(homeDir);
+    const root = join(homeDir, '.syncskill', 'skills');
+    const live = join(root, 'dirty');
+    const staged = join(root, '.dirty.staging-check');
+    await mkdir(join(live, 'nested'), { recursive: true });
+    await writeFile(join(live, 'SKILL.md'), '# Current\n');
+    await writeFile(join(live, 'nested', '.GiT'), 'legacy checkout locator');
+    await mkdir(staged, { recursive: true });
+    await writeFile(join(staged, 'SKILL.md'), '# Candidate\n');
+    await symlink('SKILL.md', join(staged, '.GIT'));
+    const scan = JSON.parse(await runReceiverCommand(homeDir, 'scan-skills'));
+    expect(scan.remote_hashes).toEqual({});
+    expect(scan.unreadable).toEqual(['dirty']);
+    await expect(runReceiverCommandWithOutput(homeDir, 'promote-skill', ['dirty', staged])).rejects.toThrow('Git checkout metadata');
+    expect(await readFile(join(live, 'SKILL.md'), 'utf8')).toBe('# Current\n');
   });
 
   it('receiver scan-agents classifies managed, manual, and remote-only skills', async () => {

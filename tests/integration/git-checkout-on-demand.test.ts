@@ -119,6 +119,17 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
     });
   });
 
+  it('does not substitute a checkout for managed data with Git metadata and a missing marker (#758)', async () => {
+    const { remote, checkout } = await fixture();
+    git(['clone', '-q', `file://${join(remote.root, 'skills.git')}`, checkout]);
+    const installed = join(remote.syncDir, 'skills', 's');
+    await mkdir(join(installed, '.git'), { recursive: true });
+    await writeFile(join(installed, 'editing.txt'), 'Local draft');
+    // Do not classify the checkout as the local side merely because the user removed the managed marker.
+    expect(statusRow(remote)).toEqual([{ status: 'local-unverifiable', local_presence: 'unverifiable' }]);
+    expect(await readFile(join(installed, 'editing.txt'), 'utf8')).toBe('Local draft');
+  });
+
   it('scans a missing checkout as a pure read that names the missing checkout', async () => {
     const { remote, checkout } = await fixture();
     const config = JSON.parse(await readFile(join(remote.syncDir, 'config.json'), 'utf8')) as { sources: Record<string, unknown> };
@@ -242,6 +253,28 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
       step: `${failed[0]?.message ?? ''} ${failed[0]?.hint ?? ''}`.includes('syncskill update gitrepo'),
       checkout: await exists(checkout)
     }, run.stdout + run.stderr).toEqual({ codes: ['SOURCE_GIT_COMMIT_MISSING'], step: true, checkout: false });
+  });
+
+  it('materializes the root skill without checkout metadata on update (#758)', async () => {
+    const { remote, checkout } = await fixture();
+    const work = join(remote.root, 'work');
+    await writeFile(join(work, 'SKILL.md'), '# Root skill\n');
+    await writeFile(join(work, '.gitignore'), 'cache\n');
+    git(['add', 'SKILL.md', '.gitignore'], work);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'root skill'], work);
+    git(['push', '-q', join(remote.root, 'skills.git'), 'main'], work);
+    const attempt = runCli(remote, ['update', 'gitrepo', '--yes']);
+    expect(attempt.status, attempt.stdout + attempt.stderr).toBe(0);
+    const skills = join(remote.syncDir, 'skills');
+    const roots = (await readdir(skills)).filter((name) => name !== 's');
+    expect(roots).toHaveLength(1);
+    const root = join(skills, roots[0]!);
+    expect(await readFile(join(root, 'SKILL.md'), 'utf8')).toBe('# Root skill\n');
+    expect(await readFile(join(root, '.gitignore'), 'utf8')).toBe('cache\n');
+    // Mutation: cp recursively without filtering -> the managed payload is a second checkout.
+    expect((await readdir(root)).some((name) => name.toLowerCase() === '.git')).toBe(false);
+    expect(await exists(join(checkout, '.git'))).toBe(true);
+    expect(await hashSkillDirectory(root)).toBe(await hashSkillDirectory(checkout, { excludeGitMetadata: true }));
   });
 
   it('update moves a rebuilt checkout to the branch head and records it', async () => {

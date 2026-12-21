@@ -2096,7 +2096,7 @@ async function copySkillDirectory(sourceDir: string, targetDir: string): Promise
   await rm(backupDir, { recursive: true, force: true });
 
   try {
-    await cp(sourceDir, stagingDir, { recursive: true });
+    await cp(sourceDir, stagingDir, { recursive: true, verbatimSymlinks: true, filter: (path) => path === sourceDir || !isGitMetadata(basename(path)) });
 
     if (hadTarget) {
       await renamePath(targetDir, backupDir);

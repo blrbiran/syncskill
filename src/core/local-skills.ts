@@ -4,7 +4,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { getSyncPaths, isAgentPathContained, loadConfig, type SyncSkillConfig } from '../config/config.js';
 import { loadSkillOwnershipState, readableGitMarker, scanSourceSkillEntries, type SourceSkillScan } from '../source.js';
 import { isNotFoundError } from '../utils/utils.js';
-import { hashSkillDirectory, type LocalPresence } from './manifest.js';
+import { GitMetadataInSkill, hasGitMetadata, hashSkillDirectory, type LocalPresence } from './manifest.js';
 import { isValidSkillName } from './skill-name.js';
 
 interface GitSkill {
@@ -64,6 +64,7 @@ export async function resolveLocalSkills(
   const gitCheckouts = new Set<string>();
   const ignored = new Set<string>();
   const unresolved = new Set<string>();
+  const contaminatedManaged = new Set<string>();
   const emptyManaged = new Set<string>();
   let managedDiscoveryIncomplete = false;
   let ownershipUnreadable = false;
@@ -118,8 +119,20 @@ export async function resolveLocalSkills(
         // #626: hidden entries belong to other tools; any other invalid name is reported by doctor, never resolved.
         if (!isValidSkillName(entry.name)) continue;
         const path = join(root, entry.name);
-        if (entry.isDirectory() && await readableMarker(path)) {
-          const hash = await hashSkillDirectory(path).catch(() => null);
+        const marker = entry.isDirectory() && await readableMarker(path);
+        if (entry.isDirectory() && !marker && await hasGitMetadata(path).catch(() => true)) {
+          contaminatedManaged.add(entry.name);
+          markUnresolved(entry.name, `Git metadata or unreadable entries in managed skill ${entry.name}`);
+          continue;
+        }
+        if (marker) {
+          const hash = await hashSkillDirectory(path, { rejectGitMetadata: true }).catch((error: unknown) => {
+            if (error instanceof GitMetadataInSkill) {
+              contaminatedManaged.add(entry.name);
+              markUnresolved(entry.name, `Git metadata in managed skill ${entry.name}`);
+            }
+            return null;
+          });
           if (hash !== null) {
             skills.set(entry.name, { origin: 'managed', path, hash });
             continue;
@@ -153,6 +166,8 @@ export async function resolveLocalSkills(
     return { skills, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceUnverified, mayHaveGitFallback, sourcesComplete: false, unreadableSources: [...unreadable].sort() };
   }
   for (const name of new Set([...bySkill.keys(), ...Object.keys(owners)])) {
+    // The checkout is not a substitute for a contaminated installed tree's possibly edited content.
+    if (contaminatedManaged.has(name)) continue;
     const owner = ownerFor(name);
     const discovered = bySkill.get(name) ?? [];
     const candidates = discovered.filter(({ source }) => (owner === undefined || owner === source) && !scans.get(source)!.ignored.has(name));
@@ -171,7 +186,7 @@ export async function resolveLocalSkills(
     for (const { source, path } of candidates) {
       if (path === undefined || scans.get(source)!.type !== 'local') continue;
       if (await readableMarker(path)) {
-        const hash = await hashSkillDirectory(path).catch(() => null);
+        const hash = await hashSkillDirectory(path, { excludeGitMetadata: true, requireJsonPaths: false }).catch(() => null);
         if (hash !== null) {
           if (!managed) skills.set(name, { path, origin: `source:${source}`, hash });
           unresolved.delete(name);

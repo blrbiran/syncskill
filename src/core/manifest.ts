@@ -37,8 +37,22 @@ export function isRepresentableGitEntry(name: string, atPayloadRoot: boolean): b
   return !name.includes('\\') && (!atPayloadRoot || name !== '__proto__');
 }
 
-export async function hashSkillDirectory(skillDir: string, { excludeGitMetadata = false } = {}): Promise<string> {
-  const files = await collectFileEntries(skillDir, skillDir, excludeGitMetadata);
+export const GIT_METADATA_RSYNC_PATTERN = '.[gG][iI][tT]';
+export class GitMetadataInSkill extends Error {
+  constructor() { super('Git checkout metadata is not part of a managed skill'); }
+}
+
+export async function hasGitMetadata(dir: string): Promise<boolean> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (isGitMetadata(entry.name)) return true;
+    if (entry.isDirectory() && await hasGitMetadata(join(dir, entry.name))) return true;
+  }
+  return false;
+}
+
+export async function hashSkillDirectory(skillDir: string, options: { excludeGitMetadata?: boolean; rejectGitMetadata?: boolean; requireJsonPaths?: boolean } = {}): Promise<string> {
+  const { excludeGitMetadata = false, rejectGitMetadata = false, requireJsonPaths = excludeGitMetadata } = options;
+  const files = await collectFileEntries(skillDir, skillDir, excludeGitMetadata, rejectGitMetadata, requireJsonPaths);
   const hash = createHash('md5');
 
   for (const file of files) {
@@ -531,14 +545,17 @@ interface FileEntry {
   contents: Buffer;
 }
 
-async function collectFileEntries(rootDir: string, currentDir: string, excludeGitMetadata: boolean): Promise<FileEntry[]> {
+async function collectFileEntries(rootDir: string, currentDir: string, excludeGitMetadata: boolean, rejectGitMetadata: boolean, requireJsonPaths: boolean): Promise<FileEntry[]> {
   const entries = await readdir(currentDir, { withFileTypes: true });
   const files: FileEntry[] = [];
 
   for (const entry of entries) {
-    if (excludeGitMetadata) {
-      if (isGitMetadata(entry.name)) continue;
-      if (!isRepresentableGitEntry(entry.name, currentDir === rootDir)) throw new Error('Git payload contains a filename that cannot be transferred consistently');
+    if (isGitMetadata(entry.name)) {
+      if (rejectGitMetadata) throw new GitMetadataInSkill();
+      if (excludeGitMetadata) continue;
+    }
+    if (requireJsonPaths && !isRepresentableGitEntry(entry.name, currentDir === rootDir)) {
+      throw new Error('Git payload contains a filename that cannot be transferred consistently');
     }
     const fullPath = join(currentDir, entry.name);
 
@@ -547,7 +564,7 @@ async function collectFileEntries(rootDir: string, currentDir: string, excludeGi
     }
 
     if (entry.isDirectory()) {
-      files.push(...(await collectFileEntries(rootDir, fullPath, excludeGitMetadata)));
+      files.push(...(await collectFileEntries(rootDir, fullPath, excludeGitMetadata, rejectGitMetadata, requireJsonPaths)));
       continue;
     }
 

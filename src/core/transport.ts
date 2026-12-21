@@ -5,7 +5,7 @@ import { lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, w
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { type ConfiguredServer } from '../config/config.js';
-import { createEmptyManifest, isLegacyManifestVersion, legacyVersionTag, rebuildRemoteManifestFromHashes, serializeManifest, type ServerManifest } from './manifest.js';
+import { createEmptyManifest, GIT_METADATA_RSYNC_PATTERN, isGitMetadata, isLegacyManifestVersion, isRepresentableGitEntry, legacyVersionTag, rebuildRemoteManifestFromHashes, serializeManifest, type ServerManifest } from './manifest.js';
 import { execFileAsync } from '../utils/utils.js';
 import { isValidSkillName } from './skill-name.js';
 
@@ -268,6 +268,7 @@ function buildRsyncArgs(server: ConfiguredServer, source: string | readonly stri
 
   return [
     '-az',
+    `--exclude=${GIT_METADATA_RSYNC_PATTERN}`,
     ...(options.delete ? ['--delete'] : []),
     '-e',
     sshParts.map(shellQuote).join(' '),
@@ -351,7 +352,7 @@ function countRemoteCopies(manifest: ServerManifest): number {
  * remote skills. The only way through is `refresh --remote --accept-empty`.
  */
 export function assertScanNotEmpty(server: ConfiguredServer, scan: RemoteSkillScan, localManifest: ServerManifest): void {
-  if (Object.keys(scan.remoteHashes).length > 0) return;
+  if (Object.keys(scan.remoteHashes).length > 0 || scan.unreadable.length > 0) return;
   const remoteCount = isLegacyManifestVersion(scan.manifestVersion) ? 0 : countRemoteCopies(scan.manifest);
   const localCount = countRemoteCopies(localManifest);
   if (remoteCount === 0 && localCount === 0) return;
@@ -1362,12 +1363,14 @@ export async function pullSkillDirectory(
     const exported = await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'export-skill', quoteRemotePath(skill)]), {});
     const data = JSON.parse(exported.stdout || '{}') as SkillData | Record<string, string>;
 
-    await rm(targetDir, { recursive: true, force: true });
-    await mkdir(targetDir, { recursive: true });
-
-    // Handle both new format (with files/symlinks) and legacy format (just files)
+    // Distinguish a clean export from an old receiver returning an unverified payload, before replacing any skill.
     const files = 'files' in data ? data.files : data;
     const symlinks = 'symlinks' in data ? data.symlinks : {};
+    if ([...Object.keys(files), ...Object.keys(symlinks)].some((path) => path.split('/').some(isGitMetadata))) {
+      throw new Error(`E_REMOTE_TRANSPORT: ${skill} has Git metadata, not a clean remote skill`);
+    }
+    await rm(targetDir, { recursive: true, force: true });
+    await mkdir(targetDir, { recursive: true });
 
     for (const [relativePath, base64] of Object.entries(files)) {
       const destination = resolveSkillDestination(targetDir, relativePath);
@@ -1475,6 +1478,8 @@ async function collectSkillData(skillDir: string, currentDir = skillDir): Promis
   const symlinks: Record<string, string> = {};
 
   for (const entry of entries) {
+    if (isGitMetadata(entry.name)) continue;
+    if (!isRepresentableGitEntry(entry.name, currentDir === skillDir)) throw new Error('JSON skill payload contains an unsupported filename');
     const fullPath = join(currentDir, entry.name);
     const relativePath = relative(skillDir, fullPath).replaceAll('\\', '/');
 

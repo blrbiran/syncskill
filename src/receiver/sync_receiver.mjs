@@ -50,11 +50,24 @@ async function readStdin() {
   return stdin;
 }
 
+const isGitMetadata = (name) => name.toLowerCase() === '.git';
+class GitMetadataInSkill extends Error {
+  constructor() { super('Git checkout metadata is not part of a managed skill'); }
+}
+
+async function assertCleanSkillTree(dir) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (isGitMetadata(entry.name)) throw new GitMetadataInSkill();
+    if (entry.isDirectory()) await assertCleanSkillTree(join(dir, entry.name));
+  }
+}
+
 async function collectFileEntries(rootDir, currentDir = rootDir) {
   const entries = await readdir(currentDir, { withFileTypes: true });
   const files = [];
 
   for (const entry of entries) {
+    if (isGitMetadata(entry.name)) throw new GitMetadataInSkill();
     const fullPath = join(currentDir, entry.name);
 
     if (entry.isSymbolicLink()) {
@@ -85,6 +98,8 @@ async function collectSkillData(rootDir, currentDir = rootDir) {
   const symlinks = [];
 
   for (const entry of entries) {
+    if (isGitMetadata(entry.name)) throw new GitMetadataInSkill();
+    if (entry.name.includes('\\') || (currentDir === rootDir && entry.name === '__proto__')) throw new Error('JSON skill payload contains an unsupported filename');
     const fullPath = join(currentDir, entry.name);
     const relativePath = relative(rootDir, fullPath).replaceAll('\\', '/');
 
@@ -210,6 +225,7 @@ async function writeManifestFromStdin() {
 }
 
 function validateRelativePath(basePath, relativePath) {
+  if (relativePath.split('/').some(isGitMetadata)) throw new GitMetadataInSkill();
   if (isAbsolute(relativePath)) {
     throw new Error(`Invalid skill entry: ${relativePath}`);
   }
@@ -244,6 +260,7 @@ function freshSibling(name, kind) {
 }
 
 async function swapSkillDirectory(name, preparedDir) {
+  await assertCleanSkillTree(preparedDir);
   const targetDir = join(skillsDir, name);
   const backupDir = freshSibling(name, 'backup');
   let hadTarget = false;
@@ -530,7 +547,12 @@ async function scanSkills() {
 
   for (const entry of entries.filter((item) => !item.name.startsWith('.')).sort((left, right) => left.name.localeCompare(right.name))) {
     if (entry.isDirectory()) {
-      hashes[entry.name] = await hashSkillDirectory(join(skillsDir, entry.name));
+      try {
+        hashes[entry.name] = await hashSkillDirectory(join(skillsDir, entry.name));
+      } catch (error) {
+        if (!(error instanceof GitMetadataInSkill)) throw error;
+        unreadable.push(entry.name);
+      }
     } else {
       unreadable.push(entry.name);
     }
