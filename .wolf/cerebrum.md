@@ -48,6 +48,8 @@
 - **[2026-11-28]** push/pull/sync dry-runs derive remote state from the local manifest and receiver backup without transport; a missing receiver backup means the push preview cannot use the remote link matrix and must say so.
 - **[2026-12-18]** Doctor's explicit server include diagnosis should classify through the sync resolver's `presenceOf`; source discovery results can be shared across doctor inventory, HTTP registry coverage and resolver, preserving each projection's semantics and avoiding repeated source-root walks. Link ownership verification may still perform its independent lookup when a real symlink needs it.
 - **[2026-12-18]** Human doctor output should project `DiagnosticItem` fields through one renderer without mutating stored values; JSON, repair logic and text are separate consumers. Store every field raw and escape Cc/Zl/Zp/Cf once at render (never JSON-escape quotes in human text); build shell suggestions at store time with `shellWord` (single-quote, or a static hint for a leading `-` or control characters).
+- **[2026-12-22, session `1222-feedback`, base `3c94caf`]** An unreadable row in `prepareManifest` can contain the last-known remote digest, not live content. Audit conflict choices, transfer acknowledgements and implicit row drops as well as the equal-hash rerecord path when changing baseline authority.
+- **[2026-12-22, session `1222-feedback`, base `3c94caf`]** `profile-inject-cli.test.ts` and `sync-dir-cli.test.ts` intentionally snapshot `os.userInfo().homedir` to detect unintended writes; they bypass `HOME`. For a no-real-state gate, run those guards with a temporary account-home fixture, not just a temporary `TMPDIR` or `HOME`.
 
 ## Do-Not-Repeat
 
