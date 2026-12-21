@@ -123,8 +123,10 @@ describe('M2: the cleanup view is this command\'s own scan (Orca #644)', { timeo
     const run = runCli(remote, ['--json', '--no-refresh', 'push', 'alpha', '-y']);
     const calls = await readCalls(remote);
     const recorded = (JSON.parse(await readFile(join(remote.syncDir, 'manifests', 'alpha.json'), 'utf8')) as { skills: Record<string, { direction: string; status: string }> }).skills.a!;
-    expect({ forced: recorded.status === 'new', rsync: calls.filter((call) => call.startsWith('rsync ')).length, ls: lsCalls(calls).length, scans: calls.filter((call) => / scan-skills$/.test(call)).length, stillAFile: (await lstat(join(remote.remoteRoot, 'skills', 'a'))).isFile(), status: run.status, detail: run.status === 0 ? '' : run.stdout.slice(-300) })
-      .toEqual({ forced: false, rsync: 0, ls: 0, scans: 1, stillAFile: true, status: 0, detail: '' });
+    expect(run.status, run.stdout + run.stderr).toBe(6);
+    expect(resultData(run)?.skipped).toEqual([{ skill: 'a', server: 'alpha' }]);
+    expect({ status: recorded.status, rsync: calls.filter((call) => call.startsWith('rsync ')).length, ls: lsCalls(calls).length, scans: calls.filter((call) => / scan-skills$/.test(call)).length, stillAFile: (await lstat(join(remote.remoteRoot, 'skills', 'a'))).isFile() })
+      .toEqual({ status: 'remote-unverifiable', rsync: 0, ls: 0, scans: 1, stillAFile: true });
   });
 });
 

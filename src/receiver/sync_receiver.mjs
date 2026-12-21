@@ -681,8 +681,9 @@ async function applyLinks(preserveRemoteSkills) {
     if (error?.code === 'ENOENT') return [];
     throw error;
   });
+  const isUnverifiable = (name) => manifest.skills[name]?.remote_presence === 'unverifiable';
   for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue;
+    if (entry.name.startsWith('.') || isUnverifiable(entry.name)) continue;
     const listed = manifest.skills[entry.name]?.remote_hash != null;
     if (entry.isDirectory()) {
       if (!listed) continue;
@@ -729,7 +730,7 @@ async function applyLinks(preserveRemoteSkills) {
 
     for (const entry of await readdir(resolvedAgentDir, { withFileTypes: true })) {
       if (!expectedAgentSkills.has(entry.name) && entry.isSymbolicLink()
-        && (!preserveRemoteSkills || materializableSkills.has(entry.name))) {
+        && !isUnverifiable(entry.name) && (!preserveRemoteSkills || materializableSkills.has(entry.name))) {
         await unlink(join(resolvedAgentDir, entry.name));
       }
     }

@@ -526,6 +526,13 @@ describe('refresh orchestration', () => {
           direction: 'conflict',
           status: 'conflict'
         },
+        stale: {
+          local_hash: null,
+          remote_hash: null,
+          recorded_hash: 'stale-hash',
+          direction: 'skip',
+          status: 'missing-local'
+        },
         welcome: {
           local_hash: null,
           remote_hash: 'new-welcome',

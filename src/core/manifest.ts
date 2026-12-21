@@ -65,7 +65,7 @@ export async function hashSkillDirectory(skillDir: string, options: { excludeGit
 
 export type ManifestDirection = 'push' | 'pull' | 'skip' | 'conflict';
 /** Spec 2026-12-02 §5.2: `missing-local` is a recorded skill with no content anywhere, all sources readable. */
-export type ManifestStatus = 'in-sync' | 'local-changed' | 'remote-changed' | 'conflict' | 'new' | 'missing-local';
+export type ManifestStatus = 'in-sync' | 'local-changed' | 'remote-changed' | 'conflict' | 'new' | 'missing-local' | 'remote-unverifiable';
 /** Spec 2026-12-02 §5.1. `missing` is the only presence that can become a deletion, and only with every source readable. */
 export type LocalPresence = 'present' | 'missing' | 'ignored' | 'unverifiable';
 
@@ -228,13 +228,20 @@ export function serializeManifest(manifest: ServerManifest): string {
  * Spec 2026-12-02 §5.2: a non-read-only command that read both sides and found them equal re-records a stale baseline,
  * so the first one-sided edit after a migration is not judged a conflict.
  */
-export function rerecordInSync(manifest: ServerManifest): ServerManifest {
+export function rerecordInSync(
+  manifest: ServerManifest,
+  observedRemoteHashes: Readonly<Record<string, string>> | undefined,
+  blocked?: ReadonlySet<string>
+): ServerManifest {
+  if (!observedRemoteHashes) return manifest;
   return reconcileManifest({
     ...manifest,
     skills: Object.fromEntries(
       Object.entries(manifest.skills).map(([skill, state]) => [
         skill,
-        state.local_hash !== null && state.local_hash === state.remote_hash && state.recorded_hash !== state.local_hash
+        !blocked?.has(skill) && state.local_presence === 'present' && state.remote_presence !== 'unverifiable' && !state.forced_conflict &&
+          state.local_hash !== null && Object.hasOwn(observedRemoteHashes, skill) &&
+          state.local_hash === observedRemoteHashes[skill] && state.recorded_hash !== state.local_hash
           ? { ...state, recorded_hash: state.local_hash }
           : state
       ])
@@ -288,13 +295,13 @@ export function applyRemoteSnapshot(
     updated_at: updatedAt,
     skills: Object.fromEntries(
       skillNames.map((skill) => {
-        const previous = manifest.skills[skill] ?? createEmptySkillState();
+        const previous = Object.hasOwn(manifest.skills, skill) ? manifest.skills[skill] : createEmptySkillState();
 
         return [
           skill,
           {
             ...previous,
-            remote_hash: remoteHashes[skill] ?? null
+            remote_hash: Object.hasOwn(remoteHashes, skill) ? remoteHashes[skill] : null
           }
         ];
       })
@@ -303,18 +310,19 @@ export function applyRemoteSnapshot(
 }
 
 /**
- * `refresh --remote` (spec 2026-12-02 §5.3): the skill set is what the remote disk holds, the baseline (`recorded_hash`)
- * is the local manifest's, and every row is classified like any other. A name the scan could not read keeps its previous
- * row instead of being dropped as absent.
+ * Refresh observations without discarding tracked comparison bases. Named unreadable entries keep their display hash;
+ * a tracked but absent entry retains only its prior baseline and local state. Explicit empty recovery can drop those rows.
  */
 export function rebuildRemoteManifestFromHashes(
   localManifest: ServerManifest,
   remoteHashes: Record<string, string>,
   unreadable: string[],
-  updatedAt: string
+  updatedAt: string,
+  resetEmpty = false
 ): ServerManifest {
   const unreadableSet = new Set(unreadable);
-  const skillNames = [...new Set([...Object.keys(remoteHashes), ...unreadable.filter((skill) => skill in localManifest.skills)])].sort();
+  const tracked = resetEmpty ? [] : Object.keys(localManifest.skills).filter((skill) => localManifest.skills[skill]?.recorded_hash != null);
+  const skillNames = [...new Set([...Object.keys(remoteHashes), ...unreadable, ...tracked])].sort();
 
   return reconcileManifest({
     version: 1,
@@ -322,10 +330,10 @@ export function rebuildRemoteManifestFromHashes(
     updated_at: updatedAt,
     skills: Object.fromEntries(
       skillNames.map((skill) => {
-        const { remote_presence: _stale, ...previous } = localManifest.skills[skill] ?? createEmptySkillState();
+        const { remote_presence: _stale, ...previous } = Object.hasOwn(localManifest.skills, skill) ? localManifest.skills[skill] : createEmptySkillState();
         return [skill, {
           ...previous,
-          remote_hash: remoteHashes[skill] ?? previous.remote_hash,
+          remote_hash: unreadableSet.has(skill) ? previous.remote_hash : Object.hasOwn(remoteHashes, skill) ? remoteHashes[skill] : null,
           ...(unreadableSet.has(skill) ? { remote_presence: 'unverifiable' as const } : {})
         }];
       })
@@ -492,7 +500,8 @@ function normalizeSkillState(value: unknown): ManifestSkillState {
       state.status === 'remote-changed' ||
       state.status === 'conflict' ||
       state.status === 'new' ||
-      state.status === 'missing-local'
+      state.status === 'missing-local' ||
+      state.status === 'remote-unverifiable'
         ? state.status
         : 'in-sync',
     ...(state.forced_conflict === true ? { forced_conflict: true } : {}),

@@ -48,6 +48,7 @@ import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, veri
 import { planPush } from './push-plan.js';
 
 export interface SyncEngineOptions {
+  blockedPushSkillsByServer?: ReadonlyMap<string, ReadonlySet<string>>;
   runtime?: TransportRuntime;
   now?: string;
   dryRun?: boolean;
@@ -144,6 +145,7 @@ export interface PushWarning {
     | 'pull-git-checkout-kept'
     | 'local-skill-vanished'
     | 'remote-unverifiable'
+    | 'cross-server-winner-unverifiable'
     | 'destructive-not-confirmed'
     | 'keep-local-no-local-content'
     | 'remote-changed-kept'
@@ -367,7 +369,7 @@ function detectCrossServerConflicts(
 
   for (const { server, manifest } of manifests) {
     for (const [skill, state] of Object.entries(manifest.skills)) {
-      if (typeof state.remote_hash !== 'string') {
+      if (state.remote_presence === 'unverifiable' || typeof state.remote_hash !== 'string') {
         continue;
       }
 
@@ -461,6 +463,7 @@ async function planCrossServerResolution(
 ): Promise<{
   skipPullSkillsByServer?: Record<string, string[]>;
   preferLocalSkillsByServer?: Record<string, string[]>;
+  winnerBySkill?: Map<string, string>;
 }> {
   if (targetServers.length < 2) {
     return {};
@@ -483,9 +486,11 @@ async function planCrossServerResolution(
   }
   const skipPullSkillsByServer = new Map<string, string[]>();
   const preferLocalSkillsByServer = new Map<string, string[]>();
+  const winnerBySkill = new Map<string, string>();
 
   for (const conflict of conflicts) {
     const winner = await chooseConflictWinner(conflict, policy, options);
+    winnerBySkill.set(conflict.skill, winner);
 
     for (const server of conflict.servers) {
       if (server === winner) {
@@ -500,6 +505,7 @@ async function planCrossServerResolution(
   return {
     skipPullSkillsByServer: skipPullSkillsByServer.size > 0 ? Object.fromEntries(skipPullSkillsByServer) : undefined,
     preferLocalSkillsByServer: preferLocalSkillsByServer.size > 0 ? Object.fromEntries(preferLocalSkillsByServer) : undefined,
+    winnerBySkill
   };
 }
 
@@ -529,7 +535,8 @@ async function pushToServer(
     const pushSet = includeState.kind === 'list' ? includeState.skills : includeState.kind === 'unset' ? null : new Set<string>();
     const direction = directionOf(config, serverName);
     const inPushSet = (skill: string): boolean => pushSet === null || pushSet.has(skill);
-    const included = (skill: string): boolean => inPushSet(skill) && direction(skill) !== 'pull';
+    const blockedPushSkills = options.blockedPushSkillsByServer?.get(serverName);
+    const included = (skill: string): boolean => inPushSet(skill) && direction(skill) !== 'pull' && !blockedPushSkills?.has(skill);
     const includeWarnings: PushWarning[] = [
       ...invalidIncludeWarnings(config, serverName),
       ...includeState.kind === 'empty'
@@ -592,9 +599,14 @@ async function pushToServer(
       });
     }
     if (updated.remoteUnknown) includeWarnings.push({ code: 'remote-state-unknown', detail: `no syncskill receiver on ${serverName}; a dry run does not install one` });
-    includeWarnings.push(...invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames));
+    includeWarnings.push(...invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames), ...remoteUnverifiableWarnings(updated.remoteUnreadable));
+    if (blockedPushSkills) {
+      for (const skill of blockedPushSkills) {
+        includeWarnings.push({ code: 'cross-server-winner-unverifiable', detail: skill });
+      }
+    }
     const manifest = await applyConflictPolicy(updated.manifest, configuredConflictPolicy, updated.updatedAt, updated.resolved,
-      options.preferLocalSkillsByServer?.[serverName] ?? [], includeWarnings);
+      options.preferLocalSkillsByServer?.[serverName] ?? [], includeWarnings, blockedPushSkills);
     // Tester #490: a skill this push would carry but the server pins `pull` is named, not silently left out.
     includeWarnings.push(...Object.keys(manifest.skills).filter((skill) => inPushSet(skill) && direction(skill) === 'pull').sort()
       .map((skill) => ({ code: 'direction-pull' as const, detail: skill })));
@@ -628,14 +640,12 @@ async function pushToServer(
       includeState,
       preserveRemoteSkills,
       remoteSkills,
-      remoteUnreadable: useLiveScan
-        ? updated.remoteUnreadable
-        : Object.keys(manifest.skills).filter((skill) => manifest.skills[skill]?.remote_presence === 'unverifiable'),
-      keep: (skill) => direction(skill) === 'pull',
+      remoteUnreadable: updated.remoteUnreadable,
+      keep: (skill) => direction(skill) === 'pull' || blockedPushSkills?.has(skill) === true,
       preserveObservedEdit: (skill) => {
         const recordedHash = updated.previousManifest.skills[skill]?.recorded_hash;
-        const observedHash = updated.manifest.skills[skill]?.remote_hash;
-        return useLiveScan && recordedHash != null && observedHash != null && recordedHash !== observedHash;
+        const observedHash = updated.observedRemoteHashes?.[skill];
+        return recordedHash != null && observedHash != null && recordedHash !== observedHash;
       }
     });
     includeWarnings.push(...pushPlan.warnings);
@@ -646,6 +656,8 @@ async function pushToServer(
         pushed_skills: pushPlan.content,
         skipped_skills: uniqueSorted([
           ...pullSkills,
+          ...updated.remoteUnreadable,
+          ...(blockedPushSkills ?? []),
           ...(options.onConflict === 'skip' ? conflictedSkills : [])
         ]),
         conflicted_skills: conflictedSkills,
@@ -755,7 +767,8 @@ async function pushToServer(
       }
     }
 
-    const finalizedManifest = rerecordInSync(finalizeDeletedSkills(finalizePushedSkills(manifest, pushedSkills, updated.updatedAt), deletedSkills, updated.updatedAt));
+    const observedManifest = rerecordInSync(manifest, updated.observedRemoteHashes, blockedPushSkills);
+    const finalizedManifest = finalizeDeletedSkills(finalizePushedSkills(observedManifest, pushedSkills, updated.updatedAt), deletedSkills, updated.updatedAt);
     // Orca #644 (spec M3): manifest, receiver config and links are one receiver call.
     await finishPush(server, runtime, finalizedManifest, receiverConfig, { preserveRemoteSkills });
     await persistManifestState(homeDir, updated.previousManifest, finalizedManifest, updated.updatedAt);
@@ -768,6 +781,8 @@ async function pushToServer(
       ...(failed.length === 0 ? {} : { failed }),
       skipped_skills: uniqueSorted([
         ...pullSkills,
+        ...updated.remoteUnreadable,
+        ...(blockedPushSkills ?? []),
         ...(options.onConflict === 'skip' ? conflictedSkills : [])
       ]),
       conflicted_skills: conflictedSkills,
@@ -786,23 +801,24 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const runtime = options.runtime ?? createTransportRuntime();
   const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
   if (updated.remoteUnknown && options.json !== true) console.log(`  warning: remote-state-unknown: no syncskill receiver on ${serverName}; a dry run does not install one`);
-  const pullWarnings: PushWarning[] = invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames);
+  const pullWarnings = [...invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames), ...remoteUnverifiableWarnings(updated.remoteUnreadable)];
   const policy = resolveSingleServerConflictPolicy(config.conflict_resolution, options.onConflict);
+  const skippedCrossServerSkills = new Set(options.skipPullSkillsByServer?.[serverName] ?? []);
   let manifest = await applyConflictPolicy(
     updated.manifest,
     policy,
     updated.updatedAt,
     updated.resolved,
     options.preferLocalSkillsByServer?.[serverName] ?? [],
-    pullWarnings
+    pullWarnings,
+    skippedCrossServerSkills
   );
 
-  const conflictedSkills = listSkillsByDirection(manifest, 'conflict');
+  const conflictedSkills = listSkillsByDirection(manifest, 'conflict').filter((skill) => !skippedCrossServerSkills.has(skill));
   if (options.onConflict === 'abort' && conflictedSkills.length > 0) {
     throw createSyncEngineError('E_CONFLICT', `Content conflict on ${serverName}: ${conflictedSkills.join(', ')}`);
   }
 
-  const skippedCrossServerSkills = new Set(options.skipPullSkillsByServer?.[serverName] ?? []);
   const skippedConflictSkills = options.onConflict === 'skip' ? conflictedSkills : [];
   const reportedConflicts = options.onConflict === 'skip' ? [] : conflictedSkills;
   const direction = directionOf(config, serverName);
@@ -810,13 +826,15 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const emptyRecovery = (skill: string) => {
     const state = manifest.skills[skill];
     return updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill) &&
-      state?.local_presence !== 'unverifiable' && state?.remote_hash != null && (state.direction === 'pull' || policy === 'keep-remote');
+      state?.remote_presence !== 'unverifiable' && state?.local_presence !== 'unverifiable' &&
+      state?.remote_hash != null && (state.direction === 'pull' || policy === 'keep-remote');
   };
   const emptyDestination = (skill: string) => updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill);
   const canWriteEmptyDestination = (skill: string, target: string) => !emptyDestination(skill) ||
     (emptyRecovery(skill) && readdir(target).then((entries) => entries.length === 0, () => false));
   const unverifiedPulls = Object.entries(manifest.skills).flatMap(([skill, state]) =>
-    state.local_presence === 'unverifiable' && state.remote_hash !== null && state.remote_hash !== state.recorded_hash ? [skill] : []);
+    state.remote_presence !== 'unverifiable' && state.local_presence === 'unverifiable' &&
+      state.remote_hash !== null && state.remote_hash !== state.recorded_hash ? [skill] : []);
 
   const selectedPullSkills = uniqueSorted([
     ...listSkillsByDirection(manifest, 'pull'),
@@ -840,9 +858,7 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     const entry = Object.hasOwn(registry.skills, skill) ? registry.skills[skill] : undefined;
     const deletion = isRemoteDeletionState(manifest.skills[skill]);
     let code: PushWarning['code'];
-    if (manifest.skills[skill]?.remote_presence === 'unverifiable') {
-      code = 'remote-unverifiable';
-    } else if (manifest.skills[skill]?.local_presence === 'unverifiable') {
+    if (manifest.skills[skill]?.local_presence === 'unverifiable') {
       code = 'local-presence-unverifiable';
     } else if (isSourceBacked(updated.resolved, skill, homeDir, entry?.type === 'git' ? undefined : entry?.path)) {
       code = 'pull-source-backed';
@@ -874,6 +890,7 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     ...[...skippedCrossServerSkills],
     ...skippedConflictSkills,
     ...[...directionSkipped],
+    ...updated.remoteUnreadable,
     ...blocked
   ]);
 
@@ -972,10 +989,11 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   }
 
   const localHashes = pulledContentSkills.length === 0 && deletedSkillsForExecution.length === 0 ? {} : (await buildLocalState(homeDir)).hashes;
+  const observedManifest = rerecordInSync(manifest, updated.observedRemoteHashes, skippedCrossServerSkills);
   const refreshedManifest = reconcileManifest({
-    ...manifest,
+    ...observedManifest,
     skills: Object.fromEntries(
-      Object.entries(manifest.skills).map(([skill, state]) => [
+      Object.entries(observedManifest.skills).map(([skill, state]) => [
         skill,
         pulledContentSkills.includes(skill)
           ? {
@@ -993,7 +1011,7 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   });
   let finalizedManifest = finalizePulledSkills(refreshedManifest, pulledContentSkills, updated.updatedAt);
   finalizedManifest = detachKeptLocalDeletionSkills(finalizedManifest, keptLocalDeletionSkills, updated.updatedAt);
-  finalizedManifest = rerecordInSync(finalizePulledDeletionSkills(finalizedManifest, deletedSkillsForExecution, updated.updatedAt));
+  finalizedManifest = finalizePulledDeletionSkills(finalizedManifest, deletedSkillsForExecution, updated.updatedAt);
 
   await persistManifestState(homeDir, updated.previousManifest, finalizedManifest, updated.updatedAt);
 
@@ -1045,7 +1063,17 @@ export async function syncServers(homeDir: string, servers?: string[], options: 
     pulls.push(await pullFromServer(homeDir, serverName, resolvedOptions));
   }
 
-  const pushes = await pushToServers(homeDir, targetServers, resolvedOptions);
+  const pullsByServer = new Map(pulls.map((pull) => [pull.server, pull]));
+  const unreadableWinners = new Set<string>();
+  for (const [skill, winner] of planned.winnerBySkill ?? []) {
+    if (pullsByServer.get(winner)?.manifest.skills[skill]?.remote_presence === 'unverifiable') unreadableWinners.add(skill);
+  }
+  const blockedPushSkillsByServer = new Map<string, ReadonlySet<string>>();
+  for (const [server, preferred] of Object.entries(planned.preferLocalSkillsByServer ?? {})) {
+    const blocked = preferred.filter((skill) => unreadableWinners.has(skill));
+    if (blocked.length > 0) blockedPushSkillsByServer.set(server, new Set(blocked));
+  }
+  const pushes = await pushToServers(homeDir, targetServers, { ...resolvedOptions, blockedPushSkillsByServer });
 
   return targetServers.map((serverName) => {
     const pull = pulls.find((result) => result.server === serverName);
@@ -1055,9 +1083,10 @@ export async function syncServers(homeDir: string, servers?: string[], options: 
       throw new Error(`Missing sync result for server: ${serverName}`);
     }
 
-    // #626: an invalid remote name is reported once per command; the push phase rescans the same remote.
-    const reported = new Set((pull.warnings ?? []).filter((warning) => warning.code === 'skill-name-invalid').map((warning) => warning.detail));
-    const pushWarnings = push.warnings?.filter((warning) => warning.code !== 'skill-name-invalid' || !reported.has(warning.detail));
+    const oncePerServer = ({ code }: PushWarning) => code === 'skill-name-invalid' || code === 'remote-unverifiable';
+    const warningKey = ({ code, detail }: PushWarning) => `${code}:${detail}`;
+    const reported = new Set((pull.warnings ?? []).filter(oncePerServer).map(warningKey));
+    const pushWarnings = push.warnings?.filter((warning) => !oncePerServer(warning) || !reported.has(warningKey(warning)));
     return {
       server: serverName,
       pull,
@@ -1080,6 +1109,7 @@ async function prepareManifest(
   remoteUnknown: boolean;
   resolved: ResolvedLocalSkills;
   remoteUnreadable: string[];
+  observedRemoteHashes: Readonly<Record<string, string>> | undefined;
   /** #626: names the remote listed that fail `isValidSkillName`; excluded from every set below. */
   remoteInvalidNames: string[];
   /** Orca #644 (spec 2026-12-08-push-round-trips-design.md M2): the names `ls` of the skills dir would list, from this command's scan. */
@@ -1096,12 +1126,13 @@ async function prepareManifest(
   );
   const preview = readOnly && remoteRead ? await previewRemoteState(server, runtime, previousManifest) : null;
   const scan = readOnly ? preview?.scan ?? null : await fetchRemoteState(server, runtime, previousManifest);
-  const remoteUnreadable = scan?.unreadable ?? [];
+  const remoteUnreadable = scan?.unreadable ?? Object.keys(previousManifest.skills)
+    .filter((skill) => previousManifest.skills[skill]?.remote_presence === 'unverifiable');
   const remoteUnreadableSet = scan ? new Set(remoteUnreadable) : null;
-  const remoteHashes: Record<string, string> = scan ? { ...scan.remoteHashes } : cachedHashes;
-  for (const skill of remoteUnreadable) {
-    if (cachedHashes[skill] !== undefined) remoteHashes[skill] = cachedHashes[skill];
-  }
+  const remoteHashes = !scan ? cachedHashes : remoteUnreadable.length === 0 ? scan.remoteHashes : {
+    ...scan.remoteHashes,
+    ...Object.fromEntries(remoteUnreadable.flatMap((skill) => Object.hasOwn(cachedHashes, skill) ? [[skill, cachedHashes[skill]]] : []))
+  };
   const remoteManifest = { skills: remoteHashes };
   const remoteUnknown = false;
   const nextManifest = reconcileManifest({
@@ -1110,19 +1141,19 @@ async function prepareManifest(
         ...previousManifest,
         updated_at: updatedAt,
         skills: Object.fromEntries(
-          [...new Set([...Object.keys(previousManifest.skills), ...Object.keys(localHashes), ...Object.keys(remoteManifest.skills)])]
+          [...new Set([...Object.keys(previousManifest.skills), ...Object.keys(localHashes), ...Object.keys(remoteManifest.skills), ...remoteUnreadable])]
             .sort()
             .map((skill) => [
               skill,
               {
-                ...(previousManifest.skills[skill] ?? {
+                ...(Object.hasOwn(previousManifest.skills, skill) ? previousManifest.skills[skill] : {
                   local_hash: null,
                   remote_hash: null,
                   recorded_hash: null,
                   direction: 'skip' as const,
                   status: 'in-sync' as const
                 }),
-                local_hash: localHashes[skill] ?? null,
+                local_hash: Object.hasOwn(localHashes, skill) ? localHashes[skill] : null,
                 local_presence: presenceOf(resolved, skill)
               }
             ])
@@ -1145,6 +1176,7 @@ async function prepareManifest(
     remoteUnknown,
     resolved,
     remoteUnreadable,
+    observedRemoteHashes: scan?.remoteHashes,
     remoteInvalidNames: scan?.invalidNames ?? [],
     // The receiver's scan walks the names `ls` lists (a directory is hashed, anything else is unreadable).
     remoteListing: scan ? [...new Set([...Object.keys(scan.remoteHashes), ...scan.unreadable])].sort() : [],
@@ -1199,12 +1231,13 @@ async function applyConflictPolicy(
   updatedAt: string,
   resolved: ResolvedLocalSkills,
   preferredLocal: string[],
-  warnings: PushWarning[]
+  warnings: PushWarning[],
+  blocked?: ReadonlySet<string>
 ): Promise<ServerManifest> {
   let current = reconcileManifest(manifest);
   const preferred = new Set(preferredLocal);
   for (const [skill, state] of Object.entries(current.skills)) {
-    if (state.direction !== 'conflict') continue;
+    if (state.direction !== 'conflict' || blocked?.has(skill)) continue;
     if (policy === 'keep-remote') {
       current = applyResolution(current, skill, 'remote', updatedAt);
     } else if (policy === 'keep-local' || preferred.has(skill)) {
@@ -1468,6 +1501,10 @@ function invalidIncludeWarnings(config: SyncSkillConfig, serverName: string): Pu
     code: 'skill-name-invalid',
     detail: `servers.${serverName}.skills.include has ${invalid.length} entr${invalid.length === 1 ? 'y' : 'ies'} that ${invalid.length === 1 ? 'is' : 'are'} not a valid skill name and ${invalid.length === 1 ? 'was' : 'were'} ignored: ${invalid.map((skill) => `"${skill}"`).join(', ')}`
   }];
+}
+
+function remoteUnverifiableWarnings(skills: string[]): PushWarning[] {
+  return skills.map((detail) => ({ code: 'remote-unverifiable', detail }));
 }
 
 function invalidRemoteNameWarnings(serverName: string, invalid: string[]): PushWarning[] {

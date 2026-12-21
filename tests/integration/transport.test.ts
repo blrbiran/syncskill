@@ -564,8 +564,7 @@ describe('transport', () => {
     expect(runtime.exec).toHaveBeenCalledTimes(1);
   });
 
-  // Spec 2026-12-02 §5.3 (C5d): one scan-skills call; the skill set is the remote disk, the baseline is the LOCAL
-  // manifest's recorded_hash (the remote manifest's `old-docs` is ignored), and rows are classified, not forced to pull.
+  // One scan supplies current remote observations; even absent rows retain their LOCAL recorded_hash on refresh.
   it('refreshRemoteManifestFromServer rebuilds from the scanned disk with the local baseline', async () => {
     const runtime = createRuntime({
       'ssh alpha.example.com node "$HOME/.syncskill/sync_receiver.mjs" scan-skills': JSON.stringify({
@@ -630,6 +629,13 @@ describe('transport', () => {
           recorded_hash: 'local-old-docs',
           direction: 'conflict',
           status: 'conflict'
+        },
+        stale: {
+          local_hash: null,
+          remote_hash: null,
+          recorded_hash: 'stale-hash',
+          direction: 'skip',
+          status: 'missing-local'
         },
         welcome: {
           local_hash: null,

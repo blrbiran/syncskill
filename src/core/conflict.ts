@@ -71,7 +71,9 @@ export function reconcileManifest(manifest: ServerManifest): ServerManifest {
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([skill, state]) => {
         const forcedConflict = state.forced_conflict === true;
-        const classification: SkillDeltaClassification = state.local_presence === 'unverifiable'
+        const classification: SkillDeltaClassification = state.remote_presence === 'unverifiable'
+          ? { direction: 'skip', status: 'remote-unverifiable' }
+          : state.local_presence === 'unverifiable'
           ? { direction: 'skip', status: 'in-sync' }
           : forcedConflict
           ? { direction: 'conflict', status: 'conflict' }
@@ -104,7 +106,7 @@ export function getStatusRows(manifest: ServerManifest): StatusRow[] {
     skill,
     server: reconciled.server,
     direction: state.direction,
-    status: state.local_presence === 'unverifiable' ? 'local-unverifiable' : state.status,
+    status: state.status !== 'remote-unverifiable' && state.local_presence === 'unverifiable' ? 'local-unverifiable' : state.status,
     local_hash: state.local_hash,
     remote_hash: state.remote_hash,
     recorded_hash: state.recorded_hash
@@ -112,7 +114,7 @@ export function getStatusRows(manifest: ServerManifest): StatusRow[] {
 }
 
 export function getDiffRows(manifest: ServerManifest): StatusRow[] {
-  return getStatusRows(manifest).filter((row) => row.direction !== 'skip' || row.status === 'missing-local');
+  return getStatusRows(manifest).filter((row) => row.direction !== 'skip' || row.status === 'missing-local' || row.status === 'remote-unverifiable');
 }
 
 export function keepLocalRefusal(skill: string, server: string): string {

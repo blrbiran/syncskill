@@ -217,7 +217,7 @@ export function buildStatusJson(manifests: ServerManifest[], options: { unrefres
 export function formatDiffLines(manifest: ServerManifest): string[] {
   return getDiffRows(manifest).map(
     (row) =>
-      `${row.skill}\t${row.direction}\t${row.local_hash ?? '-'}\t${row.remote_hash ?? '-'}\t${row.recorded_hash ?? '-'}`
+      `${row.skill}\t${row.direction}\t${row.local_hash ?? '-'}\t${row.remote_hash ?? '-'}\t${row.recorded_hash ?? '-'}${row.status === 'remote-unverifiable' ? '\tremote-unverifiable' : ''}`
   );
 }
 

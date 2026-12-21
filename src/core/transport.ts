@@ -374,7 +374,8 @@ export async function refreshRemoteManifestFromServer(
   const scan = await scanRemoteSkills(server, runtime);
   if (scan.invalidNames.length > 0) options.onInvalidNames?.(scan.invalidNames);
   if (options.acceptEmpty !== true) assertScanNotEmpty(server, scan, localManifest);
-  const corrected = rebuildRemoteManifestFromHashes(localManifest, scan.remoteHashes, scan.unreadable, updatedAt);
+  const resetEmpty = options.acceptEmpty === true && Object.keys(scan.remoteHashes).length === 0 && scan.unreadable.length === 0;
+  const corrected = rebuildRemoteManifestFromHashes(localManifest, scan.remoteHashes, scan.unreadable, updatedAt, resetEmpty);
   await pushManifest(server, corrected, runtime);
   return corrected;
 }

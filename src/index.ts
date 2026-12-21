@@ -3633,7 +3633,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           for (const server of servers) {
             const manifest = reconcileManifest(await loadServerManifest(resolvedHomeDir, server));
             const current = manifest.skills[skill];
-            if (current?.direction === 'conflict') conflicts.push({ server, manifest, current });
+            if (current?.direction === 'conflict' || current?.status === 'remote-unverifiable') conflicts.push({ server, manifest, current });
           }
           return conflicts;
         };
@@ -3647,7 +3647,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
             const localHash = current.local_hash ?? '-';
             const remoteHash = current.remote_hash ?? '-';
             const recordedHash = current.recorded_hash ?? '-';
-            console.log(`${skill}\t${server}\tlocal:${localHash}\tremote:${remoteHash}\tbase:${recordedHash}`);
+            const remoteLabel = current.status === 'remote-unverifiable' ? 'remote-unverifiable (cached)' : 'remote';
+            console.log(`${skill}\t${server}\tlocal:${localHash}\t${remoteLabel}:${remoteHash}\tbase:${recordedHash}`);
           }
         }
 
@@ -3668,17 +3669,26 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         }
         if (!side || conflicts.length === 0) return;
 
+        const blocked = conflicts.filter(({ current }) => current.status === 'remote-unverifiable');
+        const actionable = conflicts.filter(({ current }) => current.direction === 'conflict');
+        if (actionable.length === 0 && blocked.length > 0) {
+          return failWithOutputError('E_CONFLICT', `${skill} on ${blocked.map(({ server }) => server).join(', ')} is remote-unverifiable; no conflict choice was saved.`,
+            'Restore access and refresh the affected remote before retrying.');
+        }
+        for (const { server } of blocked) {
+          getGlobalOutput().warning('W_REMOTE_UNVERIFIABLE', `${skill} on ${server} is remote-unverifiable; its tracked state was not changed.`);
+        }
         if (side === 'local') {
           const readable = await resolveLocalSkills(resolvedHomeDir, false)
             .then((resolved) => hasReadableSkillFile(resolved, skill), () => false);
           if (!readable) {
-            return failWithOutputError('E_CONFLICT', keepLocalRefusal(skill, conflicts[0]!.server));
+            return failWithOutputError('E_CONFLICT', keepLocalRefusal(skill, actionable[0]!.server));
           }
         }
 
         const chosenSide = side;
         const updatedAt = new Date().toISOString();
-        const resolutions = conflicts.map(({ manifest }) => applyResolution(manifest, skill, chosenSide, updatedAt));
+        const resolutions = actionable.map(({ manifest }) => applyResolution(manifest, skill, chosenSide, updatedAt));
         for (const manifest of resolutions) {
           await saveServerManifest(resolvedHomeDir, manifest);
           const updatedSkill = manifest.skills[skill];
