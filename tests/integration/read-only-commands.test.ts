@@ -12,8 +12,8 @@ import { createProgram } from '../../src/index.js';
 /**
  * Tester #474: `push --dry-run` rewrote ~/.syncskill/manifests/<server>.json before it ran (the preAction auto-refresh
  * saved local_hash/direction/updated_at and appended history), and a dry-run push also saved the receiver backup. A
- * preview changed the baseline of the next decision. Read-only commands -- status and every --dry-run -- now refresh in
- * memory only. Everything runs in a temp HOME with a fake ssh (real runtime, no network).
+ * preview changed the baseline of the next decision. Read-only commands refresh in memory only. Everything runs in
+ * a temp HOME with a fake ssh (real runtime, no network).
  */
 const synced = (hash: string): ManifestSkillState => ({ local_hash: hash, remote_hash: hash, recorded_hash: hash, direction: 'skip', status: 'in-sync' });
 
@@ -83,6 +83,7 @@ describe('read-only commands write nothing under the sync dir (#474)', () => {
   it.each([
     [['status']],
     [['--json', 'status']],
+    [['diff', 'lab']],
     [['--json', 'source', 'list']],
     [['--json', 'remote', 'list']],
     [['--json', 'link', 'list']],
@@ -121,9 +122,12 @@ describe('read-only commands write nothing under the sync dir (#474)', () => {
 
   it('a mutating command still refreshes and saves the manifest', async () => {
     const home = await fixture();
-    const before = await readFile(join(home, '.syncskill', 'manifests', 'lab.json'), 'utf8');
-    await run(home, ['diff', 'lab']);
+    const file = join(home, '.syncskill', 'manifests', 'lab.json');
+    const before = await readFile(file, 'utf8');
+    expect(await run(home, ['remote', 'add', 'other', '--host', 'other.example.invalid'])).toContain('Added remote "other": host');
     // mutation: never persist the auto refresh -> the stored manifest keeps local_hash a1, red
-    expect(await readFile(join(home, '.syncskill', 'manifests', 'lab.json'), 'utf8')).not.toBe(before);
+    const after = await readFile(file, 'utf8');
+    expect(after).not.toBe(before);
+    expect(JSON.parse(after).skills.alpha).toMatchObject({ direction: 'push', status: 'local-changed', recorded_hash: 'a1' });
   });
 });

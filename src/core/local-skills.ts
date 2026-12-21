@@ -18,8 +18,23 @@ interface GitSkill {
 
 type LocalSkill = ({ path: string; origin: 'managed' | `source:${string}` } | GitSkill) & { hash: string };
 
+export const MANAGED_GIT_METADATA = 'managed-git-metadata';
+
+export interface ManagedSkillFinding {
+  readonly reason: typeof MANAGED_GIT_METADATA;
+  readonly name: string;
+  readonly path: string;
+}
+
+export const MANAGED_SKILL_RECOVERY = 'Inspect the managed directory and keep an untouched copy outside the sync store. Review its skill content against the intended source or a freshly read peer, then restore a known clean managed copy and recheck.';
+
+export function managedSkillFindingMessage(name: string): string {
+  return `Managed skill "${name}" contains Git metadata and is protected from sync.`;
+}
+
 export interface ResolvedLocalSkills {
   skills: Map<string, LocalSkill>;
+  readonly managedFindings: ReadonlyMap<string, ManagedSkillFinding>;
   gitFallbacks: Set<string>;
   gitCheckouts: Set<string>;
   ignored: Set<string>;
@@ -52,6 +67,41 @@ export async function verifyGitSkill(skill: GitSkill): Promise<boolean> {
   }
 }
 
+async function readManagedEntries(skillsDir: string) {
+  const info = await lstat(skillsDir).catch((error: unknown) => {
+    if (isNotFoundError(error)) return null;
+    throw error;
+  });
+  if (!info) return null;
+  if (!info.isDirectory()) throw new Error('Managed skills root is not a directory');
+  const root = await realpath(skillsDir);
+  const entries = await readdir(root, { withFileTypes: true });
+  return { root, entries: entries.filter((entry) => isValidSkillName(entry.name)).sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
+export async function inspectManagedFindings(skillsDir: string): Promise<{
+  findings: ReadonlyMap<string, ManagedSkillFinding>;
+  unverifiable: ReadonlyMap<string, string>;
+}> {
+  const findings = new Map<string, ManagedSkillFinding>();
+  const unverifiable = new Map<string, string>();
+  const managed = await readManagedEntries(skillsDir).catch(() => null);
+  if (managed) {
+    for (const entry of managed.entries) {
+      if (!entry.isDirectory()) continue;
+      const path = join(managed.root, entry.name);
+      const hasMetadata = await hasGitMetadata(path).catch(() => null);
+      if (hasMetadata === true) addManagedFinding(findings, entry.name, path);
+      if (hasMetadata === null) unverifiable.set(entry.name, path);
+    }
+  }
+  return { findings, unverifiable };
+}
+
+function addManagedFinding(findings: Map<string, ManagedSkillFinding>, name: string, path: string): void {
+  findings.set(name, { reason: MANAGED_GIT_METADATA, name, path });
+}
+
 export async function resolveLocalSkills(
   homeDir: string,
   create = true,
@@ -64,7 +114,8 @@ export async function resolveLocalSkills(
   const gitCheckouts = new Set<string>();
   const ignored = new Set<string>();
   const unresolved = new Set<string>();
-  const contaminatedManaged = new Set<string>();
+  const managedFindings = new Map<string, ManagedSkillFinding>();
+  const unverifiedMarkerless = new Set<string>();
   const emptyManaged = new Set<string>();
   let managedDiscoveryIncomplete = false;
   let ownershipUnreadable = false;
@@ -95,56 +146,42 @@ export async function resolveLocalSkills(
     }
   }
 
-  const managedRoot = await lstat(skillsDir).catch(async (error: unknown) => {
-    if (isNotFoundError(error)) {
-      if (create) await mkdir(skillsDir, { recursive: true });
-    } else {
-      managedDiscoveryIncomplete = true;
-      unreadable.add('managed skills');
-    }
+  const managed = await readManagedEntries(skillsDir).catch(() => {
+    managedDiscoveryIncomplete = true;
+    unreadable.add('managed skills');
     return null;
   });
-  if (managedRoot) {
-    const root = await realpath(skillsDir).catch(() => null);
-    if (!managedRoot.isDirectory() || !root) {
-      managedDiscoveryIncomplete = true;
-      unreadable.add('managed skills');
-    } else {
-      const entries = await readdir(root, { withFileTypes: true }).catch(() => {
-        managedDiscoveryIncomplete = true;
-        unreadable.add('managed skills');
-        return [];
-      });
-      for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-        // #626: hidden entries belong to other tools; any other invalid name is reported by doctor, never resolved.
-        if (!isValidSkillName(entry.name)) continue;
-        const path = join(root, entry.name);
-        const marker = entry.isDirectory() && await readableMarker(path);
-        if (entry.isDirectory() && !marker && await hasGitMetadata(path).catch(() => true)) {
-          contaminatedManaged.add(entry.name);
-          markUnresolved(entry.name, `Git metadata or unreadable entries in managed skill ${entry.name}`);
-          continue;
-        }
-        if (marker) {
+  if (!managed && !managedDiscoveryIncomplete && create) await mkdir(skillsDir, { recursive: true });
+  if (managed) {
+    for (const entry of managed.entries) {
+      const name = entry.name;
+      const path = join(managed.root, name);
+      if (entry.isDirectory()) {
+        if (await readableMarker(path)) {
           const hash = await hashSkillDirectory(path, { rejectGitMetadata: true }).catch((error: unknown) => {
-            if (error instanceof GitMetadataInSkill) {
-              contaminatedManaged.add(entry.name);
-              markUnresolved(entry.name, `Git metadata in managed skill ${entry.name}`);
-            }
+            if (error instanceof GitMetadataInSkill) addManagedFinding(managedFindings, name, path);
             return null;
           });
           if (hash !== null) {
-            skills.set(entry.name, { origin: 'managed', path, hash });
+            skills.set(name, { origin: 'managed', path, hash });
             continue;
           }
-        }
-        if (entry.isDirectory() && await readdir(path).then((files) => files.length === 0, () => false)) {
-          emptyManaged.add(entry.name);
-          unreadable.add('managed skills');
         } else {
-          markUnresolved(entry.name, 'managed skills');
+          const hasMetadata = await hasGitMetadata(path).catch(() => null);
+          if (hasMetadata === true) addManagedFinding(managedFindings, name, path);
+          if (hasMetadata === null) unverifiedMarkerless.add(name);
+        }
+        if (managedFindings.has(name)) {
+          markUnresolved(name, `Git metadata in managed skill ${name}`);
+          continue;
+        }
+        if (!unverifiedMarkerless.has(name) && await readdir(path).then((files) => files.length === 0, () => false)) {
+          emptyManaged.add(name);
+          unreadable.add('managed skills');
+          continue;
         }
       }
+      markUnresolved(name, 'managed skills');
     }
   }
 
@@ -163,11 +200,11 @@ export async function resolveLocalSkills(
   } catch {
     ownershipUnreadable = true;
     unreadable.add('skill ownership');
-    return { skills, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceUnverified, mayHaveGitFallback, sourcesComplete: false, unreadableSources: [...unreadable].sort() };
+    return { skills, managedFindings, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceUnverified, mayHaveGitFallback, sourcesComplete: false, unreadableSources: [...unreadable].sort() };
   }
   for (const name of new Set([...bySkill.keys(), ...Object.keys(owners)])) {
     // The checkout is not a substitute for a contaminated installed tree's possibly edited content.
-    if (contaminatedManaged.has(name)) continue;
+    if (managedFindings.has(name) || unverifiedMarkerless.has(name)) continue;
     const owner = ownerFor(name);
     const discovered = bySkill.get(name) ?? [];
     const candidates = discovered.filter(({ source }) => (owner === undefined || owner === source) && !scans.get(source)!.ignored.has(name));
@@ -227,7 +264,7 @@ export async function resolveLocalSkills(
     unresolved.delete(name);
   }
 
-  return { skills, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceUnverified, mayHaveGitFallback, sourcesComplete: unreadable.size === 0, unreadableSources: [...unreadable].sort() };
+  return { skills, managedFindings, gitFallbacks, gitCheckouts, ignored, unresolved, emptyManaged, sourceUnverified, mayHaveGitFallback, sourcesComplete: unreadable.size === 0, unreadableSources: [...unreadable].sort() };
 }
 
 export async function hasReadableSkillFile(resolved: ResolvedLocalSkills, skill: string): Promise<boolean> {

@@ -6,6 +6,7 @@ import { getConfiguredServer, loadConfig, getSyncPaths, type ConfiguredServer } 
 import type { SyncSkillConfig } from './config/types.js';
 import { isNotFoundError } from './utils/utils.js';
 import { getDiffRows, getStatusRows, reconcileManifest } from './core/conflict.js';
+import { escapeTerminalText } from './cli/terminal-text.js';
 import {
   createEmptyManifest,
   loadServerManifest,
@@ -23,7 +24,10 @@ import {
   saveReceiverBackup,
 } from './core/server.js';
 import { createTransportRuntime, refreshRemoteManifestFromServer, scanRemoteAgents } from './core/transport.js';
-import { buildLocalState, presenceOf } from './core/local-skills.js';
+import { buildLocalState, MANAGED_SKILL_RECOVERY, presenceOf, type ManagedSkillFinding } from './core/local-skills.js';
+
+type LocalState = Awaited<ReturnType<typeof buildLocalState>>;
+type FindingsForServer = (manifest: ServerManifest) => readonly ManagedSkillFinding[];
 
 export interface RefreshStoredManifestOptions {
   all?: boolean;
@@ -33,6 +37,7 @@ export interface RefreshStoredManifestOptions {
   now?: string;
   /** Tester #474: false computes the refreshed manifests without writing anything (read-only commands). */
   persist?: boolean;
+  localState?: LocalState;
   /** Spec 2026-12-02 §5.3: let an empty remote scan replace manifests that list remote skills. */
   acceptEmpty?: boolean;
   /** #561: called when a server declares no remote agents and the remote has candidate skill dirs (never adopted). */
@@ -119,7 +124,7 @@ export async function refreshStoredManifests(
 
   const config = refreshRemote ? await loadConfig(homeDir) : null;
   // Spec 2026-12-02 §5.1: local truth is the linker's -- managed dirs plus skills resolved through configured sources.
-  const localState = refreshLocal ? await buildLocalState(homeDir, persist) : null;
+  const localState = refreshLocal ? options.localState ?? await buildLocalState(homeDir, persist) : null;
   const local = localState ? { hashes: localState.hashes, presence: (skill: string) => presenceOf(localState.resolved, skill) } : undefined;
 
   for (const server of servers) {
@@ -175,6 +180,7 @@ export interface StatusJsonSkill {
   unrefreshed?: true;
   /** Spec 2026-12-02 §5.3: the remote entry was not a real directory at the last read. */
   remote_presence?: 'unverifiable';
+  local_finding?: ManagedSkillFinding;
 }
 
 export interface StatusJsonServer {
@@ -182,19 +188,27 @@ export interface StatusJsonServer {
   skills: StatusJsonSkill[];
 }
 
-export function formatStatusLines(manifests: ServerManifest[]): string[] {
-  return manifests.flatMap((manifest) =>
-    getStatusRows(manifest).map((row) => `${row.skill}\t${row.server}\t${row.direction}\t${row.status}`)
-  );
+export function formatManagedFinding(finding: ManagedSkillFinding): string {
+  return `${finding.reason}\t${escapeTerminalText(finding.path)}\t${MANAGED_SKILL_RECOVERY}`;
 }
 
-export function buildStatusJson(manifests: ServerManifest[], options: { unrefreshed?: boolean } = {}): { servers: StatusJsonServer[]; unrefreshed?: true } {
+export function formatStatusLines(manifests: ServerManifest[], findings?: FindingsForServer): string[] {
+  return manifests.flatMap((manifest) => getStatusRows(manifest, findings?.(manifest)).map((row) =>
+    `${row.skill}\t${row.server}\t${row.direction}\t${row.status}${row.local_finding ? `\t${formatManagedFinding(row.local_finding)}` : ''}`
+  ));
+}
+
+export function buildStatusJson(
+  manifests: ServerManifest[],
+  options: { unrefreshed?: boolean; diff?: boolean; findings?: FindingsForServer } = {}
+): { servers: StatusJsonServer[]; unrefreshed?: true } {
   const unrefreshed = options.unrefreshed === true ? { unrefreshed: true as const } : {};
+  const rows = options.diff ? getDiffRows : getStatusRows;
   return {
     servers: manifests.map((manifest) => ({
       server: manifest.server,
-      skills: getStatusRows(manifest).map((row) => {
-        const presence = manifest.skills[row.skill]?.local_presence;
+      skills: rows(manifest, options.findings?.(manifest)).map((row) => {
+        const presence = row.local_finding ? 'unverifiable' : manifest.skills[row.skill]?.local_presence;
         const remotePresence = manifest.skills[row.skill]?.remote_presence;
         return {
           name: row.skill,
@@ -206,6 +220,7 @@ export function buildStatusJson(manifests: ServerManifest[], options: { unrefres
           recorded_hash: row.recorded_hash,
           ...(presence === undefined ? {} : { local_presence: presence }),
           ...(remotePresence === undefined ? {} : { remote_presence: remotePresence }),
+          ...(row.local_finding === undefined ? {} : { local_finding: row.local_finding }),
           ...unrefreshed
         };
       })
@@ -214,27 +229,27 @@ export function buildStatusJson(manifests: ServerManifest[], options: { unrefres
   };
 }
 
-export function formatDiffLines(manifest: ServerManifest): string[] {
-  return getDiffRows(manifest).map(
-    (row) =>
-      `${row.skill}\t${row.direction}\t${row.local_hash ?? '-'}\t${row.remote_hash ?? '-'}\t${row.recorded_hash ?? '-'}${row.status === 'remote-unverifiable' ? '\tremote-unverifiable' : ''}`
-  );
+export function formatDiffLines(manifest: ServerManifest, findings?: readonly ManagedSkillFinding[]): string[] {
+  return getDiffRows(manifest, findings).map((row) => {
+    const blocked = row.status === 'remote-unverifiable' || row.status === 'local-unverifiable';
+    return `${row.skill}\t${row.direction}\t${row.local_hash ?? '-'}\t${row.remote_hash ?? '-'}\t${row.recorded_hash ?? '-'}${blocked ? `\t${row.status}` : ''}${row.local_finding ? `\t${formatManagedFinding(row.local_finding)}` : ''}`;
+  });
 }
 
 /** Tester #474: `readOnly` (status, any --dry-run) refreshes in memory only -- the command reads the refreshed manifests
  * through loadServerManifest's preview and nothing under the sync dir is written. */
-export async function autoRefreshManifests(homeDir: string, enabled: boolean, options: { readOnly?: boolean } = {}): Promise<void> {
+export async function autoRefreshManifests(homeDir: string, enabled: boolean, options: { readOnly?: boolean } = {}): Promise<LocalState | undefined> {
   setManifestPreview(homeDir, null);
   if (!enabled) {
     return;
   }
 
   try {
-    if (options.readOnly === true) {
-      setManifestPreview(homeDir, await refreshStoredManifests(homeDir, { local: true, persist: false }));
-      return;
-    }
-    await refreshStoredManifests(homeDir, { local: true });
+    const persist = options.readOnly !== true;
+    const localState = await buildLocalState(homeDir, persist);
+    const manifests = await refreshStoredManifests(homeDir, { local: true, persist, localState });
+    if (!persist) setManifestPreview(homeDir, manifests);
+    return localState;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`WARNING: auto refresh failed: ${message}`);

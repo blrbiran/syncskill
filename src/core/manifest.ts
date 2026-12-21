@@ -43,21 +43,23 @@ export class GitMetadataInSkill extends Error {
 }
 
 export async function hasGitMetadata(dir: string): Promise<boolean> {
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (isGitMetadata(entry.name)) return true;
-    if (entry.isDirectory() && await hasGitMetadata(join(dir, entry.name))) return true;
+  try {
+    await collectSkillFiles(dir, { rejectGitMetadata: true, entriesOnly: true });
+    return false;
+  } catch (error) {
+    if (error instanceof GitMetadataInSkill) return true;
+    throw error;
   }
-  return false;
 }
 
 export async function hashSkillDirectory(skillDir: string, options: { excludeGitMetadata?: boolean; rejectGitMetadata?: boolean; requireJsonPaths?: boolean } = {}): Promise<string> {
   const { excludeGitMetadata = false, rejectGitMetadata = false, requireJsonPaths = excludeGitMetadata } = options;
-  const files = await collectFileEntries(skillDir, skillDir, excludeGitMetadata, rejectGitMetadata, requireJsonPaths);
+  const files = await collectSkillFiles(skillDir, { excludeGitMetadata, rejectGitMetadata, requireJsonPaths });
   const hash = createHash('md5');
 
   for (const file of files) {
     hash.update(Buffer.from(file.relativePath, 'utf8'));
-    hash.update(file.contents);
+    hash.update(await readFile(file.path));
   }
 
   return hash.digest('hex');
@@ -549,47 +551,52 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-interface FileEntry {
-  relativePath: string;
-  contents: Buffer;
-}
+async function collectSkillFiles(
+  rootDir: string,
+  { excludeGitMetadata, rejectGitMetadata, requireJsonPaths, entriesOnly }: {
+    excludeGitMetadata?: boolean;
+    rejectGitMetadata?: boolean;
+    requireJsonPaths?: boolean;
+    entriesOnly?: boolean;
+  }
+): Promise<Array<{ path: string; relativePath: string }>> {
+  const files: Array<{ path: string; relativePath: string }> = [];
+  let readFailure: unknown;
 
-async function collectFileEntries(rootDir: string, currentDir: string, excludeGitMetadata: boolean, rejectGitMetadata: boolean, requireJsonPaths: boolean): Promise<FileEntry[]> {
-  const entries = await readdir(currentDir, { withFileTypes: true });
-  const files: FileEntry[] = [];
-
-  for (const entry of entries) {
-    if (isGitMetadata(entry.name)) {
-      if (rejectGitMetadata) throw new GitMetadataInSkill();
-      if (excludeGitMetadata) continue;
-    }
-    if (requireJsonPaths && !isRepresentableGitEntry(entry.name, currentDir === rootDir)) {
-      throw new Error('Git payload contains a filename that cannot be transferred consistently');
-    }
-    const fullPath = join(currentDir, entry.name);
-
-    if (entry.isSymbolicLink()) {
-      continue;
-    }
-
-    if (entry.isDirectory()) {
-      files.push(...(await collectFileEntries(rootDir, fullPath, excludeGitMetadata, rejectGitMetadata, requireJsonPaths)));
-      continue;
-    }
-
-    if (!entry.isFile()) {
-      const stat = await lstat(fullPath);
-
-      if (!stat.isFile() || stat.isSymbolicLink()) {
-        continue;
+  async function walk(currentDir: string): Promise<void> {
+    try {
+      const entries = await readdir(currentDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (isGitMetadata(entry.name)) {
+          if (rejectGitMetadata) throw new GitMetadataInSkill();
+          if (excludeGitMetadata) continue;
+        }
+        if (requireJsonPaths && !isRepresentableGitEntry(entry.name, currentDir === rootDir)) {
+          throw new Error('Git payload contains a filename that cannot be transferred consistently');
+        }
+        const path = join(currentDir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(path);
+        } else if (!entriesOnly && !entry.isSymbolicLink()) {
+          if (!entry.isFile()) {
+            const info = await lstat(path).catch((error: unknown) => {
+              if (!rejectGitMetadata) throw error;
+              readFailure ??= error;
+              return null;
+            });
+            if (!info?.isFile()) continue;
+          }
+          files.push({ path, relativePath: relative(rootDir, path).replaceAll('\\', '/') });
+        }
       }
+    } catch (error) {
+      if (!rejectGitMetadata || error instanceof GitMetadataInSkill) throw error;
+      // Continue checking sibling directories for positive evidence after an incomplete read.
+      readFailure ??= error;
     }
-
-    files.push({
-      relativePath: relative(rootDir, fullPath).replaceAll('\\', '/'),
-      contents: await readFile(fullPath)
-    });
   }
 
+  await walk(rootDir);
+  if (readFailure !== undefined) throw readFailure;
   return files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
 }

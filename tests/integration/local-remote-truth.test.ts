@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -815,6 +815,160 @@ else if (command !== 'apply-preserving-skills') throw new Error('Unsupported rec
     expect(manifest.skills.constructor).toMatchObject({ local_hash: hash, remote_hash: null, recorded_hash: null });
   });
 
+  it('shows managed Git metadata without servers or an include', async () => {
+    const remote = await fixture();
+    await writeFile(join(remote.syncDir, 'config.json'), JSON.stringify({ version: 1, agents: {}, links: {}, servers: {}, sources: {} }));
+    const skills = join(remote.syncDir, 'skills');
+    await writeSkill(join(skills, 'directory'), '# local edits\n');
+    await mkdir(join(skills, 'directory', '.GIT'));
+    await writeSkill(join(skills, 'nested'), '# local edits\n');
+    await mkdir(join(skills, 'nested', 'child'));
+    await writeFile(join(skills, 'nested', 'child', '.Git'), 'gitdir: elsewhere');
+    await mkdir(join(skills, 'markerless'));
+    await symlink('nowhere', join(skills, 'markerless', '.git'));
+    await mkdir(join(skills, 'empty'));
+    await writeSkill(join(skills, 'clean'), '# clean\n');
+    await writeFile(join(skills, 'clean', '.gitignore'), '*.log');
+
+    const doctor = runCli(remote, ['--json', 'doctor']);
+    const fix = runCli(remote, ['doctor', '--fix', '--yes']);
+
+    expect(doctor.status, doctor.stdout + doctor.stderr).toBe(0);
+    expect(fix.status, fix.stdout + fix.stderr).toBe(0);
+    const summary = doctor.events.at(-1)?.summary as { warnings: Array<{ code: string; path: string }> };
+    expect(summary.warnings.filter(({ code }) => code === 'managed-git-metadata')).toEqual(
+      ['directory', 'markerless', 'nested'].map((name) => expect.objectContaining({
+        path: join(skills, name), message: expect.stringContaining(name), suggestion: expect.stringMatching(/inspect.*untouched copy/i)
+      }))
+    );
+    expect(fix.stdout).toContain('Found 0 auto-fixable issues');
+    expect(fix.stdout).toContain(join(skills, 'markerless'));
+    expect(await readlink(join(skills, 'markerless', '.git'))).toBe('nowhere');
+    expect(await readFile(join(skills, 'nested', 'child', '.Git'), 'utf8')).toBe('gitdir: elsewhere');
+    expect(await readCalls(remote)).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')('keeps unreadable-only managed trees distinct from positive metadata', async () => {
+    const remote = await fixture();
+    await writeConfig(remote, { include: ['hidden'] });
+    const dir = join(remote.syncDir, 'skills', 'hidden');
+    await mkdir(dir, { recursive: true });
+    await chmod(dir, 0o000);
+    try {
+      await expect(readdir(dir)).rejects.toMatchObject({ code: 'EACCES' });
+      const doctor = runCli(remote, ['--json', 'doctor']);
+      const summary = doctor.events.at(-1)?.summary as { warnings: Array<{ code: string; message: string }> };
+      expect(doctor.status, doctor.stdout + doctor.stderr).toBe(0);
+      expect(summary.warnings).toContainEqual(expect.objectContaining({ code: 'INCLUDE_NOT_VISIBLE', message: expect.stringContaining('unverifiable') }));
+      expect(summary.warnings.map(({ code }) => code)).not.toContain('managed-git-metadata');
+      await writeFile(join(remote.syncDir, 'config.json'), JSON.stringify({ version: 1, agents: {}, links: {}, servers: {}, sources: {} }));
+      await mkdir(join(remote.syncDir, 'skills', 'partial', 'visible', '.git'), { recursive: true });
+      const unseen = join(remote.syncDir, 'skills', 'partial', 'unseen');
+      await mkdir(unseen);
+      await chmod(unseen, 0o000);
+      try {
+        const standalone = runCli(remote, ['--json', 'doctor']);
+        expect(standalone.status, standalone.stdout + standalone.stderr).toBe(0);
+        expect(standalone.events.at(-1)?.summary).toMatchObject({ warnings: expect.arrayContaining([
+          expect.objectContaining({ code: 'MANAGED_SKILL_UNVERIFIABLE', path: dir, message: expect.stringContaining('hidden') }),
+          expect.objectContaining({ code: 'managed-git-metadata', path: join(remote.syncDir, 'skills', 'partial') })
+        ]) });
+        expect(standalone.events.at(-1)?.summary).not.toMatchObject({ warnings: expect.arrayContaining([
+          expect.objectContaining({ code: 'managed-git-metadata', path: dir })
+        ]) });
+      } finally {
+        await chmod(unseen, 0o700);
+      }
+    } finally {
+      await chmod(dir, 0o700);
+    }
+  });
+
+  it('diff retains a blocked untracked skill beside a healthy skill', async () => {
+    const remote = await fixture();
+    await writeConfig(remote);
+    const blocked = join(remote.syncDir, 'skills', 'blocked');
+    await writeSkill(blocked, '# local edits\n');
+    await writeFile(join(blocked, '.git'), 'gitdir: elsewhere');
+    const healthyHash = await writeSkill(join(remote.syncDir, 'skills', 'healthy'), '# new\n');
+    const cached = await writeSkill(join(remote.remoteRoot, 'skills', 'both-blocked'), '# cached\n');
+    const both = join(remote.syncDir, 'skills', 'both-blocked');
+    await mkdir(join(both, '.git'), { recursive: true });
+    await writeLocalManifest(remote, { 'both-blocked': { ...row(cached), remote_presence: 'unverifiable' } });
+    const localFinding = { reason: 'managed-git-metadata', name: 'blocked', path: blocked };
+
+    const text = runCli(remote, ['diff', 'alpha']);
+    const diff = runCli(remote, ['--json', 'diff', 'alpha']);
+    const status = runCli(remote, ['--json', 'status']);
+    const stored = runCli(remote, ['--json', '--no-refresh', 'status']);
+    const storedDiff = runCli(remote, ['--json', '--no-refresh', 'diff', 'alpha']);
+    for (const run of [text, diff, status, stored, storedDiff]) expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect.soft(text.stdout.split('\n')).toContain(`healthy\tpush\t${healthyHash}\t-\t-`);
+    expect.soft(text.stdout).toMatch(/blocked\tskip\t-\t-\t-\tlocal-unverifiable\tmanaged-git-metadata/);
+    for (const run of [diff, status]) {
+      expect.soft(resultData(run)?.servers).toEqual([expect.objectContaining({ server: 'alpha', skills: expect.arrayContaining([
+        expect.objectContaining({ name: 'blocked', status: 'local-unverifiable', action: 'skip', local_hash: null, local_finding: localFinding }),
+        expect.objectContaining({ name: 'healthy', action: 'push', local_hash: healthyHash }),
+        expect.objectContaining({ name: 'both-blocked', status: 'remote-unverifiable', local_presence: 'unverifiable', remote_presence: 'unverifiable',
+          local_finding: { reason: 'managed-git-metadata', name: 'both-blocked', path: both } })
+      ]) })]);
+    }
+    for (const run of [stored, storedDiff]) {
+      expect(resultData(run)).toMatchObject({ unrefreshed: true });
+      expect(run.stdout).not.toContain('managed-git-metadata');
+    }
+    const resolve = runCli(remote, ['--json', 'resolve', 'blocked', '--diff']);
+    expect(resolve.status, resolve.stdout + resolve.stderr).toBe(0);
+    expect(resultData(resolve)?.servers).toEqual([expect.objectContaining({ server: 'alpha', skills: [
+      expect.objectContaining({ name: 'blocked', status: 'local-unverifiable', local_finding: localFinding })
+    ] })]);
+    await writeConfig(remote, { links: { blocked: [] } });
+    const linkedScope = runCli(remote, ['diff', 'alpha']);
+    expect(linkedScope.status, linkedScope.stdout + linkedScope.stderr).toBe(0);
+    expect(linkedScope.stdout).toMatch(/^blocked\t.*managed-git-metadata/m);
+    await writeConfig(remote, { include: ['blocked', 'healthy'] });
+    const includedScope = runCli(remote, ['diff', 'alpha']);
+    expect(includedScope.status, includedScope.stdout + includedScope.stderr).toBe(0);
+    expect(includedScope.stdout).toMatch(/^blocked\t.*managed-git-metadata/m);
+    await writeConfig(remote, { include: ['healthy'] });
+    const restricted = runCli(remote, ['diff', 'alpha']);
+    expect(restricted.stdout).not.toMatch(/^blocked\t/m);
+    expect(restricted.stdout).toMatch(/^both-blocked\t.*remote-unverifiable\tmanaged-git-metadata/m);
+    expect(await readCalls(remote)).toEqual([]);
+
+    await writeFile(join(remote.remoteRoot, 'skills', 'both-blocked', '.git'), 'gitdir: elsewhere');
+    await enableLivePreview(remote);
+    const live = runCli(remote, ['--json', 'status', '--remote']);
+    expect(live.status, live.stdout + live.stderr).toBe(0);
+    expect(resultData(live)).toMatchObject({ remote_state: { source: 'remote' }, servers: [{ skills: expect.arrayContaining([
+      expect.objectContaining({ name: 'both-blocked', remote_presence: 'unverifiable', local_finding: expect.objectContaining({ path: both }) })
+    ]) }] });
+    const preview = runCli(remote, ['--json', 'pull', 'alpha', '--dry-run', '--remote']);
+    expect(warningsOf(preview, 'remote-unverifiable')).toEqual(['both-blocked']);
+    expect(warningsOf(preview, 'managed-git-metadata')).toEqual(['both-blocked']);
+  });
+
+  it('readonly diff and resolve-diff leave local state alone', async () => {
+    const remote = await fixture();
+    await writeConfig(remote);
+    const state = join(remote.syncDir, 'manifests', 'alpha.json');
+    await writeSkill(join(remote.syncDir, 'skills', 's'), '# changed locally\n');
+    await writeLocalManifest(remote, { s: { ...row('a'.repeat(32)), remote_hash: 'b'.repeat(32) } });
+    const before = await readFile(state, 'utf8');
+    const beforeEntries = (await readdir(remote.syncDir, { recursive: true })).sort();
+    const diff = runCli(remote, ['diff', 'alpha']);
+    expect(diff.status, diff.stdout + diff.stderr).toBe(0);
+    expect(diff.stdout).toContain('s\tconflict\t');
+    expect.soft(await readFile(state, 'utf8'), 'diff manifest bytes').toBe(before);
+    await writeFile(state, before);
+    const resolve = runCli(remote, ['resolve', 's', '--diff']);
+    expect(resolve.status, resolve.stdout + resolve.stderr).toBe(0);
+    expect(resolve.stdout).toContain('s\talpha\tlocal:');
+    expect.soft(await readFile(state, 'utf8'), 'resolve --diff manifest bytes').toBe(before);
+    expect(await readdir(remote.syncDir, { recursive: true }).then((entries) => entries.sort())).toEqual(beforeEntries);
+    expect(await readCalls(remote)).toEqual([]);
+  });
+
   it('read-only commands do not rerecord', async () => {
     const { remote } = await staleBaselineFixture();
     const file = join(remote.syncDir, 'manifests', 'alpha.json');
@@ -1475,6 +1629,98 @@ describe('local and remote truth: Git checkout source (#629/#626)', { timeout: 3
     await writeSourceState(remote, 'mine', ['s']);
     return { remote, checkout, hash };
   }
+
+  it('a blocked managed skill is never replaced by its checkout or removed', async () => {
+    const { remote, checkout, hash } = await pullFixture();
+    const blocked = join(remote.syncDir, 'skills', 's');
+    const agent = join(remote.syncDir, 'agent');
+    const remoteBlocked = join(remote.remoteRoot, 'skills', 's');
+    const localManifest = join(remote.syncDir, 'manifests', 'alpha.json');
+    const sources = { mine: { type: 'git', url: 'https://example.invalid/mine.git', path: '.', branch: 'main' } };
+    await writeConfig(remote, { include: ['s', 'keep', 'checkout-only'], sources, links: { s: ['claude', 'codex'] }, agents: { claude: agent, codex: agent + '-codex' } });
+    const remoteAgentsRoot = join(remote.root, 'remote', 'agents');
+    const existingRemoteLink = join(remoteAgentsRoot, 'claude', 's');
+    const absentRemoteLink = join(remoteAgentsRoot, 'codex', 's');
+    const relativeTarget = '../../.syncskill/skills/s';
+    const remoteConfigPath = join(remote.remoteRoot, 'receiver_config.json');
+    const remoteConfig = JSON.stringify({ remote_agents: { claude: dirname(existingRemoteLink), codex: dirname(absentRemoteLink) }, links: { s: ['claude'] } });
+    const configPath = join(remote.syncDir, 'config.json');
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    config.servers.alpha.remote_agents.codex = dirname(absentRemoteLink);
+    await writeFile(configPath, JSON.stringify(config));
+    await mkdir(dirname(absentRemoteLink), { recursive: true });
+    await mkdir(agent + '-codex');
+    await symlink(relativeTarget, existingRemoteLink);
+    await writeFile(remoteConfigPath, remoteConfig);
+    await writeSkill(blocked, '# original edited copy\n');
+    await writeFile(join(blocked, '.GIT'), 'gitdir: elsewhere');
+    await mkdir(agent);
+    await symlink(blocked, join(agent, 's'));
+    await writeSkill(join(checkout, 'checkout-only'), '# real Git source\n');
+    await writeFile(join(checkout, 'checkout-only', '.git'), 'gitdir: ../.git');
+    const expectedWarning = expect.objectContaining({ code: 'managed-git-metadata', detail: 's', path: blocked });
+    const assertWarning = (run: ReturnType<typeof runCli>) => {
+      expect.soft(resultData(run)?.warnings, run.stdout + run.stderr).toContainEqual(expectedWarning);
+    };
+
+    for (const command of ['push', 'pull', 'sync']) {
+      assertWarning(runCli(remote, ['--json', command, 'alpha', '--dry-run']));
+    }
+    const text = runCli(remote, ['push', 'alpha', '--dry-run']);
+    expect(text.stdout).toMatch(/remote-links-deferred: .*links and their configuration.*would be left unchanged/i);
+    expect(text.stdout).toContain(blocked);
+    expect(await readCalls(remote)).toEqual([]);
+
+    const push = runCli(remote, ['--json', 'push', 'alpha', '-y', '--on-conflict', 'keep-local']);
+    assertWarning(push);
+    expect(resultData(push)?.pushed).toEqual([{ skill: 'checkout-only', server: 'alpha' }]);
+    expect.soft(await readlink(existingRemoteLink), 'do not re-point existing remote link').toBe(relativeTarget);
+    expect.soft(await readlink(absentRemoteLink).catch(() => null), 'do not create absent remote link').toBeNull();
+    expect.soft(await readFile(remoteConfigPath, 'utf8'), 'do not publish remote link configuration').toBe(remoteConfig);
+    expect.soft(push.status, push.stdout + push.stderr).toBe(6);
+    expect.soft(resultData(push)?.warnings).toContainEqual(expect.objectContaining({ code: 'remote-links-deferred', server: 'alpha' }));
+    expect.soft(resultData(push)?.servers).toEqual([expect.objectContaining({ server: 'alpha', remote_links_deferred: true })]);
+    const published = JSON.parse(await readFile(join(remote.remoteRoot, 'manifest.json'), 'utf8')).skills;
+    expect.soft(published.s).toMatchObject({ remote_hash: hash, recorded_hash: hash });
+    expect.soft(published.s).not.toHaveProperty('remote_presence');
+    expect(await readFile(join(remote.remoteRoot, 'skills', 'checkout-only', 'SKILL.md'), 'utf8')).toBe('# real Git source\n');
+    await expect(access(join(remote.remoteRoot, 'skills', 'checkout-only', '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await writeFile(join(remoteBlocked, 'SKILL.md'), '# remote edit\n');
+    await writeFile(join(remote.remoteRoot, 'skills', 'keep', 'SKILL.md'), '# healthy remote edit\n');
+    const pull = runCli(remote, ['--json', 'pull', 'alpha', '-y', '--on-conflict', 'keep-remote']);
+    assertWarning(pull);
+    expect(resultData(pull)?.pulled).toEqual([{ skill: 'keep', server: 'alpha' }]);
+    expect(await readFile(join(remote.syncDir, 'skills', 'keep', 'SKILL.md'), 'utf8')).toBe('# healthy remote edit\n');
+
+    await rename(remoteBlocked, join(remote.root, 'saved-remote-s'));
+    const deletion = runCli(remote, ['--json', 'pull', 'alpha', '-y', '--on-remote-deletion', 'delete']);
+    assertWarning(deletion);
+    expect(resultData(deletion)?.deleted).toEqual([]);
+    await rename(join(remote.root, 'saved-remote-s'), remoteBlocked);
+    await writeConfig(remote, { include: ['keep', 'checkout-only'], sources, agents: { claude: agent } });
+    const cleanupConfig = JSON.parse(await readFile(configPath, 'utf8'));
+    cleanupConfig.servers.alpha.remote_agents = {};
+    await writeFile(configPath, JSON.stringify(cleanupConfig));
+    const cleanup = runCli(remote, ['--json', '--yes-destructive', 'push', 'alpha', '-y']);
+    assertWarning(cleanup);
+    expect(resultData(cleanup)?.deleted).toEqual([]);
+    expect.soft(await readlink(existingRemoteLink).catch(() => null), 'cleanup must not unlink').toBe(relativeTarget);
+    expect.soft(await readlink(absentRemoteLink).catch(() => null)).toBeNull();
+    expect.soft(await readFile(remoteConfigPath, 'utf8')).toBe(remoteConfig);
+    await writeFile(join(remote.remoteRoot, 'skills', 'keep', 'SKILL.md'), '# healthy sync edit\n');
+    const sync = runCli(remote, ['--json', 'sync', 'alpha', '-y']);
+    assertWarning(sync);
+    expect(resultData(sync)?.pulled).toEqual([{ skill: 'keep', server: 'alpha' }]);
+    expect(await readFile(join(remote.syncDir, 'skills', 'keep', 'SKILL.md'), 'utf8')).toBe('# healthy sync edit\n');
+    expect((await readCalls(remote)).filter((line) => /^(rsync |.* (?:rm -rf|promote-skill|import-skill) )/.test(line) && /[/ ]s(?:[/ ']|$)/.test(line))).toEqual([]);
+    expect(await readFile(join(remoteBlocked, 'SKILL.md'), 'utf8')).toBe('# remote edit\n');
+    expect(await readFile(join(blocked, 'SKILL.md'), 'utf8')).toBe('# original edited copy\n');
+    expect(await readFile(join(blocked, '.GIT'), 'utf8')).toBe('gitdir: elsewhere');
+    expect(await readlink(join(agent, 's'))).toBe(blocked);
+    expect(await readFile(join(checkout, 's', 'SKILL.md'), 'utf8')).toBe('# s v1\n');
+    expect(JSON.parse(await readFile(localManifest, 'utf8')).skills.s.recorded_hash).toBe(hash);
+  });
 
   it('pulls remote content into skills/<name> without writing the checkout', async () => {
     const { remote, checkout } = await pullFixture();

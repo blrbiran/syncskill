@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 
 import { getSyncPaths, inspectAgentPath, isKnownLinkTarget, loadConfig, type SyncSkillConfig } from './config.js';
 import { rebuildRegistryV2 } from '../core/registry-builder.js';
-import { presenceOf, resolveLocalSkills } from '../core/local-skills.js';
+import { inspectManagedFindings, managedSkillFindingMessage, MANAGED_GIT_METADATA, MANAGED_SKILL_RECOVERY, presenceOf, resolveLocalSkills, type ManagedSkillFinding } from '../core/local-skills.js';
 import {
   discoverActiveSourceSkillNames, discoverActiveSourceSkillNamesWithFailures, resolveLocalSourceRoot,
   scanConfiguredSourceSkills, type SourceSkillScan
@@ -194,6 +194,8 @@ export const DiagnosticCode = {
    *  reads it; the advice depends on whether agent links still point into it (re-link first) or not (delete it). */
   SOURCE_GIT_LEGACY_CHECKOUT: 'SOURCE_GIT_LEGACY_CHECKOUT',
   MANAGED_SKILLS_UNREADABLE: 'MANAGED_SKILLS_UNREADABLE',
+  MANAGED_SKILL_UNVERIFIABLE: 'MANAGED_SKILL_UNVERIFIABLE',
+  MANAGED_GIT_METADATA,
   REGISTRY_CORRUPT: 'REGISTRY_CORRUPT',
   SKILL_NAME_INVALID: 'SKILL_NAME_INVALID',
   /** Tester #510: the links on disk, not only the config. A dangling target is an error; an existing but unmanaged
@@ -555,10 +557,19 @@ const INCLUDE_RECOVERY = {
   missing: 'Check the spelling or restore these skills from their source or in the managed store.'
 } satisfies Record<Exclude<ReturnType<typeof presenceOf>, 'present'>, string>;
 
-async function checkIncludeVisible(
+function managedFindingItems(findings: ReadonlyMap<string, ManagedSkillFinding>): DiagnosticItem[] {
+  return [...findings.values()].map(({ reason, name, path }) => ({
+    code: reason, severity: 'warning', path,
+    message: managedSkillFindingMessage(name), suggestion: MANAGED_SKILL_RECOVERY
+  }));
+}
+
+async function checkManagedAndIncludeVisibility(
   config: SyncSkillConfig,
   homeDir: string,
-  scans: ReadonlyMap<string, SourceSkillScan>
+  skillsDir: string,
+  scans: ReadonlyMap<string, SourceSkillScan>,
+  showManagedFindings: boolean
 ): Promise<DiagnosticItem[]> {
   const servers = Object.entries(config.servers ?? {}).flatMap(([name, server]) => {
     const settings = isRecord(server) && isRecord(server.skills) ? server.skills : undefined;
@@ -568,8 +579,6 @@ async function checkIncludeVisible(
     const invalid = [...entries].filter((skill) => !isValidSkillName(skill)).sort();
     return include.size || invalid.length ? [{ name, include, invalid }] : [];
   });
-  if (servers.length === 0) return [];
-
   const items: DiagnosticItem[] = servers.flatMap(({ name, invalid }) => invalid.map((skill): DiagnosticItem => ({
     code: DiagnosticCode.SKILL_NAME_EXCLUDED,
     severity: 'warning',
@@ -577,15 +586,30 @@ async function checkIncludeVisible(
     path: `servers.${name}.skills.include`,
     suggestion: 'Correct the spelling of this entry; push ignores it until then'
   })));
-  if (!servers.some(({ include }) => include.size > 0)) return items;
+  if (!servers.some(({ include }) => include.size > 0)) {
+    if (showManagedFindings) {
+      const { findings, unverifiable } = await inspectManagedFindings(skillsDir);
+      items.push(...managedFindingItems(findings));
+      for (const [name, path] of unverifiable) {
+        items.push({
+          code: DiagnosticCode.MANAGED_SKILL_UNVERIFIABLE, severity: 'warning', path,
+          message: `Managed skill "${name}" could not be fully inspected.`,
+          suggestion: 'Check access to this managed directory and rerun doctor.'
+        });
+      }
+    }
+    return items;
+  }
 
   const resolved = await resolveLocalSkills(homeDir, false, config, scans);
+  if (showManagedFindings) items.push(...managedFindingItems(resolved.managedFindings));
   const presenceByName = new Map<string, ReturnType<typeof presenceOf>>();
   let reportedIncomplete = false;
   for (const { name, include } of servers) {
     const counts = { ignored: 0, unverifiable: 0, missing: 0 };
     const hidden: string[] = [];
     for (const skill of include) {
+      if (showManagedFindings && resolved.managedFindings.has(skill)) continue;
       let presence = presenceByName.get(skill);
       if (presence === undefined) {
         presence = presenceOf(resolved, skill);
@@ -625,7 +649,8 @@ async function checkIncludeVisible(
 export async function diagnoseConfig(
   config: SyncSkillConfig,
   skillsDir: string,
-  homeDir: string
+  homeDir: string,
+  { showManagedFindings = true }: { showManagedFindings?: boolean } = {}
 ): Promise<DiagnosticReport> {
   const errors: DiagnosticItem[] = [];
   const warnings: DiagnosticItem[] = [];
@@ -662,7 +687,7 @@ export async function diagnoseConfig(
 
   warnings.push(...await checkRegistryIntegrity(homeDir, config, scans));
 
-  warnings.push(...await checkIncludeVisible(config, homeDir, scans));
+  warnings.push(...await checkManagedAndIncludeVisibility(config, homeDir, skillsDir, scans, showManagedFindings && discovered.managedReadable));
 
   for (const name of discovered.unreadable) {
     const issue = discovered.issues.get(name);
@@ -843,7 +868,7 @@ export async function autoDiagnoseConfig(
     return { healthy: true, canProceed: true, errors: [] };
   }
 
-  const diagnosed = await diagnoseConfig(config, skillsDir, homeDir);
+  const diagnosed = await diagnoseConfig(config, skillsDir, homeDir, { showManagedFindings: false });
   const warnings = omit === undefined ? diagnosed.warnings : diagnosed.warnings.filter((item) => !omit.has(item.code));
   const report = { ...diagnosed, warnings, isHealthy: diagnosed.errors.length === 0 && warnings.length === 0 };
 
