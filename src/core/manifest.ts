@@ -167,7 +167,7 @@ export async function loadServerManifest(homeDir: string, server: string): Promi
   if (isLegacyManifestVersion(version)) {
     throw new Error(
       `E_LOCAL_MANIFEST_LEGACY: ${manifestFile} is manifest version ${String(version)}, which this syncskill does not read; nothing was changed. ` +
-        `Run \`syncskill refresh ${server} --remote\` to rebuild it from the remote disk (the original is kept as ${server}.legacy-v${legacyVersionTag(version)}.json)`
+        `Run \`syncskill refresh ${server} --remote\` to rebuild it from the remote disk (the original is kept as ${legacyArchiveBaseName(server, version)}.json)`
     );
   }
 
@@ -190,6 +190,18 @@ export function legacyVersionTag(version: unknown): string {
   return String(version).replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
+const LEGACY_ARCHIVE_SEPARATOR = '.legacy-v';
+const LEGACY_ARCHIVE_TAG = /^\d[A-Za-z0-9._-]*$/;
+
+function legacyArchiveBaseName(server: string, version: unknown): string {
+  return `${server}${LEGACY_ARCHIVE_SEPARATOR}${legacyVersionTag(version)}`;
+}
+
+export function isLegacyArchiveBaseName(name: string): boolean {
+  const marker = name.lastIndexOf(LEGACY_ARCHIVE_SEPARATOR);
+  return marker > 0 && LEGACY_ARCHIVE_TAG.test(name.slice(marker + LEGACY_ARCHIVE_SEPARATOR.length));
+}
+
 /**
  * Spec 2026-12-02 §5.3: `refresh --remote` is the one command that may replace a legacy local manifest. It copies the
  * file once to `<server>.legacy-v<N>.json` (an existing copy is never overwritten) and reports true, so the caller
@@ -206,7 +218,7 @@ export async function setAsideLegacyLocalManifest(homeDir: string, server: strin
   }
   if (!isLegacyManifestVersion(version)) return false;
   try {
-    await copyFile(manifestFile, join(manifestsDir, `${server}.legacy-v${legacyVersionTag(version)}.json`), constants.COPYFILE_EXCL);
+    await copyFile(manifestFile, join(manifestsDir, `${legacyArchiveBaseName(server, version)}.json`), constants.COPYFILE_EXCL);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }

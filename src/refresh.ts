@@ -9,6 +9,7 @@ import { getDiffRows, getStatusRows, reconcileManifest } from './core/conflict.j
 import { escapeTerminalText } from './cli/terminal-text.js';
 import {
   createEmptyManifest,
+  isLegacyArchiveBaseName,
   loadServerManifest,
   refreshLocalManifest,
   setAsideLegacyLocalManifest,
@@ -307,16 +308,14 @@ function isMissingConfig(error: unknown): boolean {
   return error instanceof Error && error.message === 'Config not found. Run `syncskill init` first.';
 }
 
-async function listConfiguredServers(homeDir: string): Promise<string[]> {
+export async function listConfiguredServers(homeDir: string): Promise<string[]> {
   try {
-    return Object.keys((await loadConfig(homeDir)).servers).filter((name) => !legacyArchiveName.test(name));
+    return Object.keys((await loadConfig(homeDir)).servers).filter((name) => !isLegacyArchiveBaseName(name));
   } catch (error) {
     if (isMissingConfig(error)) return [];
     throw error;
   }
 }
-
-const legacyArchiveName = /\.legacy-v[A-Za-z0-9._-]*$/;
 
 function remoteNotFound(name: string): Error {
   return new Error(`E_REMOTE_NOT_FOUND: Remote not found: ${name}`);
@@ -324,10 +323,10 @@ function remoteNotFound(name: string): Error {
 
 async function resolveRefreshTargets(homeDir: string, config: SyncSkillConfig, server: string | undefined, includeHistorical: boolean): Promise<string[]> {
   if (server !== undefined) {
-    if (legacyArchiveName.test(server) || !Object.hasOwn(config.servers, server)) throw remoteNotFound(server);
+    if (isLegacyArchiveBaseName(server) || !Object.hasOwn(config.servers, server)) throw remoteNotFound(server);
     return [server];
   }
-  const configured = Object.keys(config.servers).filter((name) => !legacyArchiveName.test(name));
+  const configured = Object.keys(config.servers).filter((name) => !isLegacyArchiveBaseName(name));
   if (!includeHistorical) return configured.sort();
   return [...new Set([...configured, ...await listStoredServers(homeDir)])].sort();
 }
@@ -335,7 +334,7 @@ async function resolveRefreshTargets(homeDir: string, config: SyncSkillConfig, s
 async function canonicalStoredServerName(homeDir: string, fileName: string): Promise<string | null> {
   if (!fileName.endsWith('.json')) return null;
   const server = fileName.slice(0, -'.json'.length);
-  if (!server || legacyArchiveName.test(server)) return null;
+  if (!server || isLegacyArchiveBaseName(server)) return null;
   try {
     const raw: unknown = JSON.parse(await readFile(join(getSyncPaths(homeDir).manifestsDir, fileName), 'utf8'));
     return raw !== null && typeof raw === 'object' && !Array.isArray(raw) && 'server' in raw && raw.server === server ? server : null;

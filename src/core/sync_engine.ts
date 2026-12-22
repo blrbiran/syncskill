@@ -136,6 +136,8 @@ export interface RemoteStateNote {
   as_of: string | null;
   /** #620: `--remote` was asked for but the read failed; the cache was used instead. */
   fallback?: { code: string; reason: string };
+  /** Canonical stored manifest for an unconfigured server: cached, not a refresh target. */
+  historical?: true;
 }
 
 export interface PushFailure {
@@ -1665,6 +1667,9 @@ export function formatPushWarning(warning: PushWarning): string {
 /** Spec 2026-12-02 §5.3: the one human line a read-only plan prints about where its remote state came from. */
 export function formatRemoteStateNote(server: string, note: RemoteStateNote): string {
   if (note.source === 'remote') return `  remote state read from ${server}'s disk just now (--remote)`;
+  if (note.historical === true) {
+    return `  remote state is historical/cached (as of ${note.as_of ?? 'never'}); remote is not configured. Configure it before requesting a live read`;
+  }
   if (note.fallback) return `  could not read ${server}'s disk (${note.fallback.code}: ${note.fallback.reason}); remote state from cache (as of ${note.as_of ?? 'never'})`;
   return `  remote state from cache (as of ${note.as_of ?? 'never'}); add --remote, run without --dry-run, or run \`syncskill refresh ${server} --remote\` to read the remote disk`;
 }

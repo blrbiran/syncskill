@@ -76,10 +76,10 @@ describe('refresh orchestration', () => {
     expect(runtime).not.toHaveBeenCalled();
   });
 
-  it('does not refresh an archive even if its filename matches a configured key', async () => {
+  it.each(['2', '2-beta'])('does not refresh a v%s archive even if its filename matches a configured key', async (version) => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-archive-'));
     tempDirs.push(homeDir);
-    const archiveServer = 'alpha.legacy-v2';
+    const archiveServer = `alpha.legacy-v${version}`;
     await saveConfig(makeConfig({ servers: { [archiveServer]: { host: 'archive.example.invalid' } } }), homeDir);
     const { manifestsDir, historyFile } = getSyncPaths(homeDir);
     await mkdir(manifestsDir, { recursive: true });
@@ -94,6 +94,28 @@ describe('refresh orchestration', () => {
     await expect.soft(listTrackedServers(homeDir)).resolves.toEqual([]);
     expect(await readFile(path, 'utf8')).toBe(original);
     await expect(access(historyFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps legitimate configured names that merely contain legacy-v as servers', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-legacy-name-'));
+    tempDirs.push(homeDir);
+    await saveConfig(makeConfig({ servers: {
+      'prod.legacy-vault': { host: 'legacy.example.com' },
+      'x.legacy-v': { host: 'x.example.com' }
+    } }), homeDir);
+    const { skillsDir, manifestsDir } = getSyncPaths(homeDir);
+    await mkdir(join(skillsDir, 'welcome'), { recursive: true });
+    await writeFile(join(skillsDir, 'welcome', 'SKILL.md'), '# welcome\n', 'utf8');
+
+    await expect.soft(listTrackedServers(homeDir)).resolves.toEqual(['prod.legacy-vault', 'x.legacy-v']);
+    const batch = await refreshStoredManifests(homeDir, { local: true, now: '2026-05-02T00:00:00.000Z' });
+    expect.soft(batch.map((manifest) => manifest.server)).toEqual(['prod.legacy-vault', 'x.legacy-v']);
+    const explicit = await refreshStoredManifests(homeDir, { server: 'prod.legacy-vault', local: true, now: '2026-05-03T00:00:00.000Z' });
+    expect.soft(explicit.map((manifest) => manifest.server)).toEqual(['prod.legacy-vault']);
+    expect.soft(explicit[0]?.updated_at).toBe('2026-05-03T00:00:00.000Z');
+    for (const name of ['prod.legacy-vault', 'x.legacy-v']) {
+      expect.soft(JSON.parse(await readFile(join(manifestsDir, `${name}.json`), 'utf8'))).toMatchObject({ version: 1, server: name });
+    }
   });
 
   it.each([

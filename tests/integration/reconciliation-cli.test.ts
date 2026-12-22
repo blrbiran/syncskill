@@ -82,7 +82,7 @@ describe('reconciliation CLI', () => {
 
   it('status --json emits result event with hash triplet fields', async () => {
     const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');
-    await saveConfig(createDefaultConfig(), homeDir);
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.com' }, beta: { host: 'beta.example.com' } } }), homeDir);
 
     await saveServerManifest(homeDir, {
       version: 1,
@@ -703,7 +703,7 @@ describe('reconciliation CLI', () => {
     await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', '--no-refresh', 'status'], { from: 'node' });
     expect(JSON.parse(String(consoleLog.mock.calls[1]?.[0]))).toMatchObject({
       type: 'result', command: 'status', ok: true,
-      summary: { data: { remote_state: { source: 'cache', as_of: '2026-05-01T00:00:00.000Z' }, servers: [expect.objectContaining({ server: 'retired' })] } }
+      summary: { data: { remote_state: { source: 'cache', as_of: '2026-05-01T00:00:00.000Z', historical: true }, servers: [expect.objectContaining({ server: 'retired' })] } }
     });
     await createProgram(homeDir).parseAsync(['node', 'syncskill', '--no-refresh', 'diff', 'retired'], { from: 'node' });
     expect(consoleError.mock.calls.map(([line]) => String(line)).join('\n')).toContain('historical/cached');
@@ -722,6 +722,13 @@ describe('reconciliation CLI', () => {
     ]);
     await expect(access(join(manifestsDir, 'never-known.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 
+    consoleError.mockClear();
+    await createProgram(homeDir).parseAsync(['node', 'syncskill', '--no-refresh', 'status'], { from: 'node' });
+    const statusNote = consoleError.mock.calls.map(([line]) => String(line)).join('\n');
+    expect(statusNote).toContain('historical/cached');
+    expect(statusNote).toContain('not configured');
+    expect(statusNote).not.toContain('refresh retired --remote');
+
     const localHash = await hashSkillDirectory(await writeLocalSkill(homeDir, 'welcome', '# edited locally\n'));
     await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', 'diff', 'retired'], { from: 'node' });
     const refreshed = consoleLog.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('{')).at(-1)!;
@@ -731,9 +738,53 @@ describe('reconciliation CLI', () => {
         name: 'welcome', local_hash: localHash, remote_hash: '222'
       })] }] } }
     });
+    await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', 'status'], { from: 'node' });
+    const statusPreview = JSON.parse(String(consoleLog.mock.lastCall?.[0]));
+    expect(statusPreview).toMatchObject({
+      type: 'result', command: 'status', ok: true,
+      summary: { data: { remote_state: { source: 'cache', as_of: '2026-05-01T00:00:00.000Z', historical: true }, servers: [{ server: 'retired', skills: [expect.objectContaining({
+        name: 'welcome', local_hash: localHash, remote_hash: '222'
+      })] }] } }
+    });
     expect((await readdir(manifestsDir)).sort()).toEqual(['retired.json', 'retired.legacy-v2.json']);
     expect(await readFile(join(manifestsDir, 'retired.json'), 'utf8')).toBe(historical);
     expect(await readFile(join(manifestsDir, 'retired.legacy-v2.json'), 'utf8')).toBe(legacy);
+  });
+
+  it('refuses an explicit CLI refresh of a historical unconfigured target without writes', async () => {
+    const homeDir = await makeHome(tempDirs, 'syncskill-refresh-history-refused-');
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.invalid' } } }), homeDir);
+    const { manifestsDir, syncDir } = getSyncPaths(homeDir);
+    await mkdir(manifestsDir, { recursive: true });
+    const historical = JSON.stringify({
+      version: 1, server: 'retired', updated_at: '2026-05-01T00:00:00.000Z',
+      skills: { welcome: skillState('111', '222', '111', 'pull', 'remote-changed') }
+    }, null, 2) + '\n';
+    await writeFile(join(manifestsDir, 'retired.json'), historical, 'utf8');
+    const legacy = '{"version":2,"server":"retired","skills":{}}\n';
+    await writeFile(join(manifestsDir, 'retired.legacy-v2.json'), legacy, 'utf8');
+    const before = (await readdir(syncDir, { recursive: true })).sort();
+    const runtime = vi.spyOn(transportModule, 'createTransportRuntime').mockImplementation(() => {
+      throw new Error('unexpected transport');
+    });
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const exit = vi.fn((code: number) => { throw new Error(`CLI exit ${code}`); });
+
+    await expect(createProgram(homeDir, exit).parseAsync(
+      ['node', 'syncskill', '--json', 'refresh', 'retired', '--local'], { from: 'node' }
+    )).rejects.toThrow(`CLI exit ${ExitCode.USAGE_ERROR}`);
+
+    const events = consoleLog.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'error', code: 'E_REMOTE_NOT_FOUND', message: 'Remote not found: retired' }),
+      expect.objectContaining({ type: 'result', command: 'refresh', ok: false, summary: expect.objectContaining({
+        error: 'E_REMOTE_NOT_FOUND', message: 'Remote not found: retired'
+      }) })
+    ]);
+    expect((await readdir(syncDir, { recursive: true })).sort()).toEqual(before);
+    expect(await readFile(join(manifestsDir, 'retired.json'), 'utf8')).toBe(historical);
+    expect(await readFile(join(manifestsDir, 'retired.legacy-v2.json'), 'utf8')).toBe(legacy);
+    expect(runtime).not.toHaveBeenCalled();
   });
 
 

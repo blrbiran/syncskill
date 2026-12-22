@@ -144,6 +144,7 @@ import {
   formatManagedFinding,
   formatStatusLines,
   isConfiguredServer,
+  listConfiguredServers,
   listTrackedServers,
   loadTrackedManifests,
   refreshStoredManifests
@@ -780,7 +781,8 @@ function summarizeRemoteState(notes: Array<Partial<RemoteStateNote> & { as_of: s
     return list.some((note) => note.as_of === null) ? null : times[0] ?? null;
   };
   if (cached.length === 0) return { remote_state: { source: 'remote', as_of: earliest(present) } };
-  return { remote_state: { source: 'cache', as_of: earliest(cached), ...(fallback ? { fallback } : {}) } };
+  const historical = cached.some((note) => note.historical === true);
+  return { remote_state: { source: 'cache', as_of: earliest(cached), ...(historical ? { historical: true } : {}), ...(fallback ? { fallback } : {}) } };
 }
 
 /** #620: `--remote` was asked for and a read failed; the plan was shown from the cache, and the exit code says so. */
@@ -3545,16 +3547,21 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       }
       let manifests = await loadTrackedManifests(resolvedHomeDir);
       const findings = await findingsForServer();
-      const configured = options.remote === true ? new Set(Object.keys((await loadConfig(resolvedHomeDir)).servers)) : new Set<string>();
+      const configuredNames = new Set(await listConfiguredServers(resolvedHomeDir));
       // #620: each row's remote side comes from the cache unless --remote reads the server's disk (no receiver deploy).
       const notes: RemoteStateNote[] = [];
-      manifests = await Promise.all(manifests.map(async (manifest) => {
-        if (configured.has(manifest.server)) {
+      manifests = await Promise.all(manifests.map(async (manifest, index) => {
+        const configured = configuredNames.has(manifest.server);
+        if (options.remote === true && configured) {
           const preview = await previewServerManifest(resolvedHomeDir, manifest.server, { remoteRead: true, localState: refreshedLocal });
-          notes[manifests.indexOf(manifest)] = preview.remoteState ?? { source: 'cache', as_of: null };
+          notes[index] = preview.remoteState ?? { source: 'cache', as_of: null };
           return preview.manifest;
         }
-        notes[manifests.indexOf(manifest)] = { source: 'cache', as_of: await readStoredManifestUpdatedAt(resolvedHomeDir, manifest.server) };
+        notes[index] = {
+          source: 'cache',
+          as_of: await readStoredManifestUpdatedAt(resolvedHomeDir, manifest.server),
+          ...(configured ? {} : { historical: true })
+        };
         return manifest;
       }));
 
