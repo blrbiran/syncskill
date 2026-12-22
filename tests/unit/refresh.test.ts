@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,7 +7,7 @@ import { useTempDirs } from '../helpers/temp-dir.js';
 
 import { createDefaultConfig, saveConfig } from '../../src/config/config.js';
 import { getSyncPaths } from '../../src/config/config.js';
-import { createEmptyManifest, saveServerManifest } from '../../src/core/manifest.js';
+import { createEmptyManifest, hashSkillDirectory, saveServerManifest } from '../../src/core/manifest.js';
 import { loadReceiverBackupIfExists } from '../../src/core/server.js';
 import {
   autoRefreshManifests,
@@ -46,14 +46,117 @@ describe('refresh orchestration', () => {
 
     const { manifestsDir } = getSyncPaths(homeDir);
     await mkdir(manifestsDir, { recursive: true });
-    await writeFile(join(manifestsDir, 'charlie.json'), '{}\n', 'utf8');
+    await saveServerManifest(homeDir, createEmptyManifest('charlie'));
     await writeFile(join(manifestsDir, 'alpha.json'), '{}\n', 'utf8');
-    await writeFile(join(manifestsDir, 'ignore.txt'), 'nope\n', 'utf8');
+    await writeFile(join(manifestsDir, 'renamed.json'), '{"server":"charlie"}\n', 'utf8');
+    await writeFile(join(manifestsDir, 'charlie.legacy-v2.json'), '{"server":"charlie.legacy-v2"}\n', 'utf8');
+    await writeFile(join(manifestsDir, 'charlie.json.bak'), '{"server":"charlie"}\n', 'utf8');
 
     await expect(listTrackedServers(homeDir)).resolves.toEqual(['alpha', 'beta', 'charlie']);
   });
 
-  it('refreshStoredManifests recomputes local hashes for every tracked server by default', async () => {
+  it.each([
+    ['local', { local: true }],
+    ['remote', { remote: true }],
+    ['both', { all: true }],
+  ] as const)('refuses an unknown %s refresh before touching local state or transport', async (_mode, flags) => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-target-'));
+    tempDirs.push(homeDir);
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.com' } } }), homeDir);
+    const { syncDir } = getSyncPaths(homeDir);
+    const before = await readdir(syncDir);
+    const runtime = vi.spyOn(transportModule, 'createTransportRuntime').mockImplementation(() => {
+      throw new Error('unexpected transport');
+    });
+
+    await expect.soft(refreshStoredManifests(homeDir, { server: 'unknown', ...flags })).rejects.toThrow(
+      'E_REMOTE_NOT_FOUND: Remote not found: unknown'
+    );
+    expect(await readdir(syncDir)).toEqual(before);
+    expect(runtime).not.toHaveBeenCalled();
+  });
+
+  it('does not refresh an archive even if its filename matches a configured key', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-archive-'));
+    tempDirs.push(homeDir);
+    const archiveServer = 'alpha.legacy-v2';
+    await saveConfig(makeConfig({ servers: { [archiveServer]: { host: 'archive.example.invalid' } } }), homeDir);
+    const { manifestsDir, historyFile } = getSyncPaths(homeDir);
+    await mkdir(manifestsDir, { recursive: true });
+    const path = join(manifestsDir, `${archiveServer}.json`);
+    const original = '{"version":2,"server":"alpha","skills":{}}\n';
+    await writeFile(path, original);
+
+    await expect.soft(refreshStoredManifests(homeDir, { server: archiveServer, local: true })).rejects.toThrow(
+      `E_REMOTE_NOT_FOUND: Remote not found: ${archiveServer}`
+    );
+    await expect.soft(refreshStoredManifests(homeDir, { local: true })).resolves.toEqual([]);
+    await expect.soft(listTrackedServers(homeDir)).resolves.toEqual([]);
+    expect(await readFile(path, 'utf8')).toBe(original);
+    await expect(access(historyFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    ['config', {}, 'Server config is invalid: beta'],
+    ['manifest', { host: 'beta.example.com' }, 'manifest-invalid:'],
+  ] as const)('validates the entire batch before handling a legacy manifest when a later %s is invalid', async (_failure, beta, message) => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-batch-'));
+    tempDirs.push(homeDir);
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.com' }, beta } }), homeDir);
+    const { manifestsDir, historyFile, skillsDir } = getSyncPaths(homeDir);
+    await mkdir(manifestsDir, { recursive: true });
+    const original = '{"version":2,"server":"alpha","skills":{}}\n';
+    await writeFile(join(manifestsDir, 'alpha.json'), original);
+    await writeFile(join(manifestsDir, 'beta.json'), '{');
+    const runtime = vi.spyOn(transportModule, 'createTransportRuntime').mockImplementation(() => {
+      throw new Error('unexpected transport');
+    });
+
+    await expect.soft(refreshStoredManifests(homeDir, { all: true })).rejects.toThrow(message);
+    expect.soft((await readdir(manifestsDir)).sort()).toEqual(['alpha.json', 'beta.json']);
+    expect.soft(await readFile(join(manifestsDir, 'alpha.json'), 'utf8')).toBe(original);
+    await expect.soft(access(skillsDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect.soft(access(historyFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(runtime).not.toHaveBeenCalled();
+  });
+
+  it('keeps canonical historical manifests for read-only preview while refusing every explicit refresh mode', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-preview-'));
+    tempDirs.push(homeDir);
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.com' } } }), homeDir);
+    const { manifestsDir, historyFile, skillsDir } = getSyncPaths(homeDir);
+    await mkdir(join(skillsDir, 'welcome'), { recursive: true });
+    await writeFile(join(skillsDir, 'welcome', 'SKILL.md'), '# welcome\n', 'utf8');
+    const localHash = await hashSkillDirectory(join(skillsDir, 'welcome'));
+    await saveServerManifest(homeDir, {
+      version: 1, server: 'retired', updated_at: '2026-05-01T00:00:00.000Z',
+      skills: { welcome: {
+        local_hash: '11111111111111111111111111111111', remote_hash: '22222222222222222222222222222222',
+        recorded_hash: '11111111111111111111111111111111', direction: 'pull', status: 'remote-changed'
+      } }
+    });
+    const legacy = '{"version":2,"server":"retired","skills":{}}\n';
+    await writeFile(join(manifestsDir, 'retired.legacy-v2.json'), legacy, 'utf8');
+    const storedBefore = await readFile(join(manifestsDir, 'retired.json'), 'utf8');
+
+    for (const flags of [{ local: true }, { remote: true }, { all: true }]) {
+      await expect.soft(refreshStoredManifests(homeDir, { server: 'retired', ...flags })).rejects.toThrow(
+        'E_REMOTE_NOT_FOUND: Remote not found: retired'
+      );
+    }
+    expect(await readFile(join(manifestsDir, 'retired.json'), 'utf8')).toBe(storedBefore);
+    expect(await readFile(join(manifestsDir, 'retired.legacy-v2.json'), 'utf8')).toBe(legacy);
+
+    await autoRefreshManifests(homeDir, true, { readOnly: true });
+    const [preview] = await loadTrackedManifests(homeDir, 'retired');
+    expect(preview?.skills.welcome?.local_hash).toBe(localHash);
+    expect(await readdir(manifestsDir).then((names) => names.sort())).toEqual(['retired.json', 'retired.legacy-v2.json']);
+    expect(await readFile(join(manifestsDir, 'retired.json'), 'utf8')).toBe(storedBefore);
+    expect(await readFile(join(manifestsDir, 'retired.legacy-v2.json'), 'utf8')).toBe(legacy);
+    await expect(access(historyFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('refreshStoredManifests recomputes local hashes only for configured servers by default', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-'));
     tempDirs.push(homeDir);
 
@@ -71,6 +174,8 @@ describe('refresh orchestration', () => {
     await mkdir(join(skillsDir, 'welcome'), { recursive: true });
     await writeFile(join(skillsDir, 'welcome', 'SKILL.md'), '# welcome\n', 'utf8');
 
+    const historical = createEmptyManifest('retired', '2026-05-01T00:00:00.000Z');
+    await saveServerManifest(homeDir, historical);
     const updatedAt = '2026-05-01T12:00:00.000Z';
     const manifests = await refreshStoredManifests(homeDir, { now: updatedAt });
 
@@ -80,7 +185,27 @@ describe('refresh orchestration', () => {
 
     const manifestFiles = (await readdir(getSyncPaths(homeDir).manifestsDir)).sort();
     // Ruling: #489 keeps one backup beside each refreshed manifest.
-    expect(manifestFiles).toEqual(['alpha.json', 'alpha.json.bak', 'beta.json', 'beta.json.bak']);
+    expect(manifestFiles).toEqual(['alpha.json', 'alpha.json.bak', 'beta.json', 'beta.json.bak', 'retired.json']);
+    expect(JSON.parse(await readFile(join(getSyncPaths(homeDir).manifestsDir, 'retired.json'), 'utf8'))).toEqual(historical);
+  });
+
+  it('refreshStoredManifests selects only configured servers for a no-name remote refresh', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-batch-remote-'));
+    tempDirs.push(homeDir);
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.com', remote_agents: {} } } }), homeDir);
+    const historical = createEmptyManifest('retired', '2026-05-01T00:00:00.000Z');
+    await saveServerManifest(homeDir, historical);
+    const remote = vi.spyOn(transportModule, 'refreshRemoteManifestFromServer').mockResolvedValue({
+      version: 1, server: 'alpha', updated_at: '2026-05-02T00:00:00.000Z', skills: {}
+    });
+    const scan = vi.spyOn(transportModule, 'scanRemoteAgents');
+
+    const manifests = await refreshStoredManifests(homeDir, { remote: true, now: '2026-05-02T00:00:00.000Z' });
+
+    expect(manifests.map((manifest) => manifest.server)).toEqual(['alpha']);
+    expect(remote.mock.calls.map(([server]) => server.name)).toEqual(['alpha']);
+    expect(scan).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(join(getSyncPaths(homeDir).manifestsDir, 'retired.json'), 'utf8'))).toEqual(historical);
   });
 
   it('autoRefreshManifests warns instead of throwing when refresh fails', async () => {
@@ -104,7 +229,7 @@ describe('refresh orchestration', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('WARNING: auto refresh failed:'));
   });
 
-  it('loadTrackedManifests loads reconciled manifests for all tracked servers', async () => {
+  it('loadTrackedManifests loads reconciled historical manifests for read-only observation but rejects never-known names', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-'));
     tempDirs.push(homeDir);
 
@@ -116,6 +241,68 @@ describe('refresh orchestration', () => {
       }),
       homeDir
     );
+
+    await saveServerManifest(homeDir, {
+      version: 1,
+      server: 'alpha',
+      updated_at: '2026-05-01T00:00:00.000Z',
+      skills: {
+        welcome: {
+          local_hash: '11111111111111111111111111111111',
+          remote_hash: '11111111111111111111111111111111',
+          recorded_hash: '11111111111111111111111111111111',
+          direction: 'push',
+          status: 'new'
+        }
+      }
+    });
+
+    await saveServerManifest(homeDir, {
+      version: 1,
+      server: 'beta',
+      updated_at: '2026-05-02T00:00:00.000Z',
+      skills: {}
+    });
+
+    const manifests = await loadTrackedManifests(homeDir);
+
+    expect(manifests).toEqual([
+      expect.objectContaining({
+        server: 'alpha',
+        skills: {
+          welcome: expect.objectContaining({ direction: 'skip', status: 'in-sync' })
+        }
+      }),
+      expect.objectContaining({ server: 'beta', skills: {} })
+    ]);
+    await expect(loadTrackedManifests(homeDir, 'never-known')).rejects.toThrow(
+      'E_REMOTE_NOT_FOUND: Remote not found: never-known'
+    );
+    await expect(loadTrackedManifests(homeDir, 'alpha')).resolves.toEqual([manifests[0]]);
+  });
+
+  it('loadTrackedManifests excludes index-mismatched manifests and legacy copies from read-only history', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-'));
+    tempDirs.push(homeDir);
+    await saveConfig(makeConfig(), homeDir);
+    const { manifestsDir } = getSyncPaths(homeDir);
+    await mkdir(manifestsDir, { recursive: true });
+    const legacy = '{"version":2,"server":"retired","skills":{}}\n';
+    await writeFile(join(manifestsDir, 'retired.json'), '{"version":1,"server":"other","skills":{}}\n');
+    await writeFile(join(manifestsDir, 'retired.legacy-v2.json'), legacy);
+    await writeFile(join(manifestsDir, 'retired.json.bak'), '{"version":1,"server":"retired","skills":{}}\n');
+
+    await expect(loadTrackedManifests(homeDir)).resolves.toEqual([]);
+    await expect(loadTrackedManifests(homeDir, 'retired')).rejects.toThrow(
+      'E_REMOTE_NOT_FOUND: Remote not found: retired'
+    );
+    expect(await readFile(join(manifestsDir, 'retired.legacy-v2.json'), 'utf8')).toBe(legacy);
+  });
+
+  it('loadTrackedManifests reads a canonical historical manifest for read-only preview exactly as stored', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-refresh-'));
+    tempDirs.push(homeDir);
+    await saveConfig(makeConfig(), homeDir);
 
     await saveServerManifest(homeDir, {
       version: 1,

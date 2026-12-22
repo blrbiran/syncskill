@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +24,7 @@ import { createDefaultConfig, loadConfig, saveConfig } from '../../src/config/co
 import { getSyncPaths } from '../../src/config/config.js';
 import { hashSkillDirectory, loadServerManifest, saveServerManifest } from '../../src/core/manifest.js';
 import { loadReceiverBackupIfExists } from '../../src/core/server.js';
+import * as serverModule from '../../src/core/server.js';
 import * as refreshModule from '../../src/refresh.js';
 import * as transportModule from '../../src/core/transport.js';
 import { ExitCode } from '../../src/cli/exit-codes.js';
@@ -597,6 +598,144 @@ describe('reconciliation CLI', () => {
       ['welcome\tskip\t-\t111\t111']
     ]);
   });
+
+  it.each([
+    { mode: '--local', args: ['--local'] },
+    { mode: '--remote', args: ['--remote'] },
+    { mode: 'default', args: [] },
+  ])('refresh unknown $mode --json refuses before manifest, history, backup or transport work', async ({ args }) => {
+    const homeDir = await makeHome(tempDirs, 'syncskill-refresh-unknown-');
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.invalid', remote_agents: {} } } }), homeDir);
+    const { manifestsDir, historyFile, syncDir } = getSyncPaths(homeDir);
+    const remoteSpy = vi.spyOn(transportModule, 'refreshRemoteManifestFromServer');
+    const runtimeSpy = vi.spyOn(transportModule, 'createTransportRuntime');
+    const scanSpy = vi.spyOn(transportModule, 'scanRemoteAgents');
+    const backupSpy = vi.spyOn(serverModule, 'saveReceiverBackup');
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const exit = vi.fn((code: number) => { throw new Error(`CLI exit ${code}`); });
+
+    await expect(createProgram(homeDir, exit).parseAsync(['node', 'syncskill', '--json', 'refresh', 'unknown', ...args], { from: 'node' }))
+      .rejects.toThrow(`CLI exit ${ExitCode.USAGE_ERROR}`);
+    const events = consoleLog.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'error', code: 'E_REMOTE_NOT_FOUND', message: 'Remote not found: unknown' }),
+      expect.objectContaining({ type: 'result', command: 'refresh', ok: false, summary: expect.objectContaining({
+        error: 'E_REMOTE_NOT_FOUND', message: 'Remote not found: unknown'
+      }) })
+    ]);
+    await expect(access(manifestsDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(access(historyFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(access(join(syncDir, 'receivers'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(remoteSpy).not.toHaveBeenCalled();
+    expect(runtimeSpy).not.toHaveBeenCalled();
+    expect(scanSpy).not.toHaveBeenCalled();
+    expect(backupSpy).not.toHaveBeenCalled();
+  });
+
+  it('refresh a configured target still updates the receiver backup after a successful remote read', async () => {
+    const homeDir = await makeHome(tempDirs, 'syncskill-refresh-configured-');
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.invalid', remote_agents: { claude: '/srv/skills' } } } }), homeDir);
+    const remote = vi.spyOn(transportModule, 'refreshRemoteManifestFromServer').mockResolvedValue({
+      version: 1, server: 'alpha', updated_at: '2026-05-02T00:00:00.000Z',
+      skills: { welcome: skillState(null, '222', null, 'pull', 'new') }
+    });
+    const scan = vi.spyOn(transportModule, 'scanRemoteAgents').mockResolvedValue({
+      discovered_agents: [{ name: 'claude', path: '/srv/skills', symlinked_skills: ['welcome'], directory_skills: [] }],
+      remote_only_skills: []
+    });
+    const backupSpy = vi.spyOn(serverModule, 'saveReceiverBackup');
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', 'refresh', '--remote', 'alpha'], { from: 'node' });
+
+    expect(JSON.parse(String(consoleLog.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'result', command: 'refresh', ok: true,
+      summary: { data: { servers: [{ server: 'alpha', skills: [{ name: 'welcome', status: 'new' }] }] } }
+    });
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(backupSpy).toHaveBeenCalledTimes(1);
+    await expect(loadReceiverBackupIfExists(homeDir, 'alpha')).resolves.toMatchObject({
+      server: 'alpha', remote_agents: { claude: '/srv/skills' }, links: { welcome: ['claude'] }
+    });
+  });
+
+  it('refresh unknown in default mode does not scan a configured sibling', async () => {
+    const homeDir = await makeHome(tempDirs, 'syncskill-refresh-sibling-');
+    await saveConfig(makeConfig({ servers: { alpha: { host: 'alpha.example.invalid', remote_agents: {} } } }), homeDir);
+    const { manifestsDir, historyFile } = getSyncPaths(homeDir);
+    const autoRefreshSpy = vi.spyOn(refreshModule, 'autoRefreshManifests');
+    const remoteSpy = vi.spyOn(transportModule, 'refreshRemoteManifestFromServer');
+    const exit = vi.fn((code: number) => { throw new Error(`CLI exit ${code}`); });
+
+    await expect(createProgram(homeDir, exit).parseAsync(['node', 'syncskill', 'refresh', 'unknown'], { from: 'node' }))
+      .rejects.toThrow(`CLI exit ${ExitCode.USAGE_ERROR}`);
+
+    expect(autoRefreshSpy).not.toHaveBeenCalled();
+    await expect(access(join(manifestsDir, 'alpha.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(access(historyFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(remoteSpy).not.toHaveBeenCalled();
+  });
+
+  it('status and diff show a historical canonical manifest without rewriting it; diff refuses a never-known name', async () => {
+    const homeDir = await makeHome(tempDirs, 'syncskill-refresh-history-');
+    await saveConfig(makeConfig({ servers: {} }), homeDir);
+    const { manifestsDir } = getSyncPaths(homeDir);
+    await mkdir(manifestsDir, { recursive: true });
+    const historical = JSON.stringify({
+      version: 1, server: 'retired', updated_at: '2026-05-01T00:00:00.000Z',
+      skills: { welcome: skillState('111', '222', '111', 'pull', 'remote-changed') }
+    }, null, 2) + '\n';
+    await writeFile(join(manifestsDir, 'retired.json'), historical, 'utf8');
+    const legacy = '{"version":2,"server":"retired","skills":{}}\n';
+    await writeFile(join(manifestsDir, 'retired.legacy-v2.json'), legacy, 'utf8');
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', '--no-refresh', 'diff', 'retired'], { from: 'node' });
+    expect(consoleLog.mock.calls).toHaveLength(1);
+    expect(JSON.parse(String(consoleLog.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'result', ok: true,
+      summary: { data: { unrefreshed: true, remote_state: { source: 'cache', as_of: '2026-05-01T00:00:00.000Z', historical: true }, servers: [{ server: 'retired', skills: [expect.objectContaining({
+        name: 'welcome', status: 'remote-changed', action: 'pull', remote_hash: '222'
+      })] }] } }
+    });
+    await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', '--no-refresh', 'status'], { from: 'node' });
+    expect(JSON.parse(String(consoleLog.mock.calls[1]?.[0]))).toMatchObject({
+      type: 'result', command: 'status', ok: true,
+      summary: { data: { remote_state: { source: 'cache', as_of: '2026-05-01T00:00:00.000Z' }, servers: [expect.objectContaining({ server: 'retired' })] } }
+    });
+    await createProgram(homeDir).parseAsync(['node', 'syncskill', '--no-refresh', 'diff', 'retired'], { from: 'node' });
+    expect(consoleError.mock.calls.map(([line]) => String(line)).join('\n')).toContain('historical/cached');
+    expect(await readFile(join(manifestsDir, 'retired.json'), 'utf8')).toBe(historical);
+    expect(await readFile(join(manifestsDir, 'retired.legacy-v2.json'), 'utf8')).toBe(legacy);
+    const exit = vi.fn((code: number) => { throw new Error(`CLI exit ${code}`); });
+    await expect(createProgram(homeDir, exit).parseAsync(
+      ['node', 'syncskill', '--json', '--no-refresh', 'diff', 'never-known'], { from: 'node' }
+    )).rejects.toThrow(`CLI exit ${ExitCode.USAGE_ERROR}`);
+    const events = consoleLog.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('{')).slice(2).map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'error', code: 'E_REMOTE_NOT_FOUND', message: 'Remote not found: never-known' }),
+      expect.objectContaining({ type: 'result', command: 'diff', ok: false, summary: expect.objectContaining({
+        error: 'E_REMOTE_NOT_FOUND', message: 'Remote not found: never-known'
+      }) })
+    ]);
+    await expect(access(join(manifestsDir, 'never-known.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const localHash = await hashSkillDirectory(await writeLocalSkill(homeDir, 'welcome', '# edited locally\n'));
+    await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', 'diff', 'retired'], { from: 'node' });
+    const refreshed = consoleLog.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('{')).at(-1)!;
+    expect(JSON.parse(refreshed)).toMatchObject({
+      type: 'result', command: 'diff', ok: true,
+      summary: { data: { remote_state: { source: 'cache', as_of: '2026-05-01T00:00:00.000Z', historical: true }, servers: [{ server: 'retired', skills: [expect.objectContaining({
+        name: 'welcome', local_hash: localHash, remote_hash: '222'
+      })] }] } }
+    });
+    expect((await readdir(manifestsDir)).sort()).toEqual(['retired.json', 'retired.legacy-v2.json']);
+    expect(await readFile(join(manifestsDir, 'retired.json'), 'utf8')).toBe(historical);
+    expect(await readFile(join(manifestsDir, 'retired.legacy-v2.json'), 'utf8')).toBe(legacy);
+  });
+
 
   it('resolve <skill> --local/--remote resolves only tracked conflicts across servers', async () => {
     const homeDir = await makeHome(tempDirs, 'syncskill-reconciliation-cli-');

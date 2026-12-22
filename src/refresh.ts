@@ -1,6 +1,6 @@
-import { readdir } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { relative, isAbsolute } from 'node:path';
+import { relative, isAbsolute, join } from 'node:path';
 
 import { getConfiguredServer, loadConfig, getSyncPaths, type ConfiguredServer } from './config/config.js';
 import type { SyncSkillConfig } from './config/types.js';
@@ -37,6 +37,8 @@ export interface RefreshStoredManifestOptions {
   now?: string;
   /** Tester #474: false computes the refreshed manifests without writing anything (read-only commands). */
   persist?: boolean;
+  /** Automatic refresh keeps observing tracked canonical manifests; explicit refresh selects configured servers only. */
+  includeHistorical?: boolean;
   localState?: LocalState;
   /** Spec 2026-12-02 §5.3: let an empty remote scan replace manifests that list remote skills. */
   acceptEmpty?: boolean;
@@ -89,8 +91,10 @@ export async function listTrackedServers(homeDir: string): Promise<string[]> {
 }
 
 export async function loadTrackedManifests(homeDir: string, server?: string): Promise<ServerManifest[]> {
-  const servers = await resolveTargetServers(homeDir, server);
-  const manifests = await Promise.all(servers.map(async (name) => reconcileManifest(await loadServerManifest(homeDir, name))));
+  const servers = await listTrackedServers(homeDir);
+  if (server !== undefined && !servers.includes(server)) throw remoteNotFound(server);
+  const selected = server === undefined ? servers : [server];
+  const manifests = await Promise.all(selected.map(async (name) => reconcileManifest(await loadServerManifest(homeDir, name))));
 
   return manifests.sort((left, right) => left.server.localeCompare(right.server));
 }
@@ -119,28 +123,43 @@ export async function refreshStoredManifests(
   const refreshRemote = shouldRefreshRemote(options);
   const updatedAt = options.now ?? new Date().toISOString();
   const persist = options.persist !== false;
-  const servers = await resolveTargetServers(homeDir, options.server);
+  const config = await loadConfig(homeDir).catch((error: unknown) => {
+    if (options.server !== undefined && isMissingConfig(error)) throw remoteNotFound(options.server);
+    throw error;
+  });
+  const includeHistorical = options.server === undefined && !refreshRemote && (options.includeHistorical === true || persist === false);
+  const names = await resolveRefreshTargets(homeDir, config, options.server, includeHistorical);
+  const targets = names.map((name) => ({ name, endpoint: refreshRemote ? getConfiguredServer(config, name) : undefined }));
+  const plans = await Promise.all(targets.map(async (target) => {
+    const base = await loadServerManifest(homeDir, target.name).catch((error: unknown) => {
+      if (refreshRemote && persist && error instanceof Error && error.message.startsWith('E_LOCAL_MANIFEST_LEGACY:')) {
+        return null;
+      }
+      throw error;
+    });
+    return { ...target, base };
+  }));
+  if (plans.length === 0) return [];
+
   const manifests: ServerManifest[] = [];
+  // Spec 2026-12-02 §5.1: local truth includes managed dirs and skills resolved through configured sources.
+  const localState = refreshLocal ? options.localState ?? await buildLocalState(homeDir, persist) : undefined;
+  const local = localState && localObservations(localState);
 
-  const config = refreshRemote ? await loadConfig(homeDir) : null;
-  // Spec 2026-12-02 §5.1: local truth is the linker's -- managed dirs plus skills resolved through configured sources.
-  const localState = refreshLocal ? options.localState ?? await buildLocalState(homeDir, persist) : null;
-  const local = localState ? { hashes: localState.hashes, presence: (skill: string) => presenceOf(localState.resolved, skill) } : undefined;
-
-  for (const server of servers) {
-    // Spec 2026-12-02 §5.3: only a remote refresh may replace a legacy local manifest; it rebuilds from an empty baseline.
-    const base = refreshRemote && persist && await setAsideLegacyLocalManifest(homeDir, server) ? createEmptyManifest(server, updatedAt) : undefined;
+  for (const { name: server, endpoint, base } of plans) {
+    const manifest = base ?? (await setAsideLegacyLocalManifest(homeDir, server)
+      ? createEmptyManifest(server, updatedAt)
+      : await loadServerManifest(homeDir, server));
     const loaded = refreshLocal
-      ? await refreshLocalManifest(homeDir, server, updatedAt, persist, base, local)
-      : base ?? await loadServerManifest(homeDir, server);
-    let reconciled = reconcileManifest(loaded);
+      ? await refreshLocalManifest(homeDir, server, updatedAt, persist, manifest, local)
+      : manifest;
+    const reconciled = reconcileManifest(loaded);
 
-    if (refreshRemote) {
-      const configuredServer = getConfiguredServer(config ?? await loadConfig(homeDir), server);
+    if (endpoint) {
       const runtime = createTransportRuntime();
       const invalidNames = new Set<string>();
       const refreshedRemote = await refreshRemoteManifestFromServer(
-        configuredServer,
+        endpoint,
         runtime,
         reconciled,
         updatedAt,
@@ -149,7 +168,7 @@ export async function refreshStoredManifests(
       if (persist) await saveServerManifest(homeDir, refreshedRemote);
 
       if (persist && options.server === server) {
-        const backup = await saveRefreshedReceiverBackup(homeDir, configuredServer, runtime, updatedAt, agentDirCandidates(config ?? await loadConfig(homeDir)));
+        const backup = await saveRefreshedReceiverBackup(homeDir, endpoint, runtime, updatedAt, agentDirCandidates(config));
         if (backup.suggestions.length > 0) options.onAgentSuggestions?.(server, backup.suggestions);
         backup.invalidSkillNames.forEach((name) => invalidNames.add(name));
       }
@@ -247,7 +266,7 @@ export async function autoRefreshManifests(homeDir: string, enabled: boolean, op
   try {
     const persist = options.readOnly !== true;
     const localState = await buildLocalState(homeDir, persist);
-    const manifests = await refreshStoredManifests(homeDir, { local: true, persist, localState });
+    const manifests = await refreshStoredManifests(homeDir, { local: true, persist, localState, includeHistorical: true });
     if (!persist) setManifestPreview(homeDir, manifests);
     return localState;
   } catch (error) {
@@ -280,14 +299,48 @@ async function saveRefreshedReceiverBackup(
   };
 }
 
+function localObservations(state: LocalState) {
+  return { hashes: state.hashes, presence: (skill: string) => presenceOf(state.resolved, skill) };
+}
+
+function isMissingConfig(error: unknown): boolean {
+  return error instanceof Error && error.message === 'Config not found. Run `syncskill init` first.';
+}
+
 async function listConfiguredServers(homeDir: string): Promise<string[]> {
   try {
-    return Object.keys((await loadConfig(homeDir)).servers).sort();
+    return Object.keys((await loadConfig(homeDir)).servers).filter((name) => !legacyArchiveName.test(name));
   } catch (error) {
-    if (isNotFoundError(error)) {
-      return [];
-    }
+    if (isMissingConfig(error)) return [];
     throw error;
+  }
+}
+
+const legacyArchiveName = /\.legacy-v[A-Za-z0-9._-]*$/;
+
+function remoteNotFound(name: string): Error {
+  return new Error(`E_REMOTE_NOT_FOUND: Remote not found: ${name}`);
+}
+
+async function resolveRefreshTargets(homeDir: string, config: SyncSkillConfig, server: string | undefined, includeHistorical: boolean): Promise<string[]> {
+  if (server !== undefined) {
+    if (legacyArchiveName.test(server) || !Object.hasOwn(config.servers, server)) throw remoteNotFound(server);
+    return [server];
+  }
+  const configured = Object.keys(config.servers).filter((name) => !legacyArchiveName.test(name));
+  if (!includeHistorical) return configured.sort();
+  return [...new Set([...configured, ...await listStoredServers(homeDir)])].sort();
+}
+
+async function canonicalStoredServerName(homeDir: string, fileName: string): Promise<string | null> {
+  if (!fileName.endsWith('.json')) return null;
+  const server = fileName.slice(0, -'.json'.length);
+  if (!server || legacyArchiveName.test(server)) return null;
+  try {
+    const raw: unknown = JSON.parse(await readFile(join(getSyncPaths(homeDir).manifestsDir, fileName), 'utf8'));
+    return raw !== null && typeof raw === 'object' && !Array.isArray(raw) && 'server' in raw && raw.server === server ? server : null;
+  } catch {
+    return null;
   }
 }
 
@@ -302,16 +355,14 @@ async function listStoredServers(homeDir: string): Promise<string[]> {
     throw error;
   }
 
-  return entries
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
-    .map((entry) => entry.name.slice(0, -'.json'.length))
-    .sort();
+  const names = await Promise.all(
+    entries
+      .filter((entry) => entry.isFile())
+      .map((entry) => canonicalStoredServerName(homeDir, entry.name))
+  );
+  return names.filter((name): name is string => name !== null);
 }
 
-async function resolveTargetServers(homeDir: string, server?: string): Promise<string[]> {
-  if (typeof server === 'string') {
-    return [server];
-  }
-
-  return listTrackedServers(homeDir);
+export async function isConfiguredServer(homeDir: string, server: string): Promise<boolean> {
+  return (await listConfiguredServers(homeDir)).includes(server);
 }

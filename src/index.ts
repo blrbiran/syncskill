@@ -143,6 +143,7 @@ import {
   formatDiffLines,
   formatManagedFinding,
   formatStatusLines,
+  isConfiguredServer,
   listTrackedServers,
   loadTrackedManifests,
   refreshStoredManifests
@@ -3520,7 +3521,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
             { hint: 'Rename it on the remote to letters, digits, "-" or "_" if it is meant to be a skill.' }
           );
         }
-      });
+      }).catch(handleSyncCommandError);
 
       if (hasJsonOutputEnabled(program)) {
         getGlobalOutput().setResultSummary({ data: buildStatusJson(manifests) });
@@ -3583,22 +3584,24 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .command('diff <server>')
     .description('Show pending reconciliation rows for one server')
     .action(async (server: string) => {
-      const [manifest] = await loadTrackedManifests(resolvedHomeDir, server);
-
-      if (!manifest) {
-        return;
-      }
+      const [manifest] = await loadTrackedManifests(resolvedHomeDir, server).catch(handleSyncCommandError);
+      const historical = !(await isConfiguredServer(resolvedHomeDir, server));
+      const asOf = historical ? await readStoredManifestUpdatedAt(resolvedHomeDir, server) : null;
 
       const findings = await findingsForServer();
       const { json, refresh } = program.opts<{ json?: boolean; refresh?: boolean }>();
       const unrefreshed = refresh === false;
       if (json) {
-        getGlobalOutput().setResultSummary({ data: buildStatusJson([manifest], { unrefreshed, diff: true, findings }) });
+        getGlobalOutput().setResultSummary({ data: {
+          ...buildStatusJson([manifest], { unrefreshed, diff: true, findings }),
+          ...(historical ? { remote_state: { source: 'cache', as_of: asOf, historical: true } } : {})
+        } });
         return;
       }
       for (const line of formatDiffLines(manifest, findings(manifest))) {
         console.log(line);
       }
+      if (historical) console.error(`${manifest.server}: remote side is historical/cached (as of ${asOf ?? 'never'}); not a configured remote`);
       if (unrefreshed) console.error('Stored local state (--no-refresh).');
     });
 
