@@ -64,6 +64,8 @@
 - **[2026-06-09]** 不要把 external/same-repo install 的 `sameRepoMatch` 当成 no-op；重复安装仍要做 scope/path/materialization/ignore 协调。
 - **[2026-06-19]** 不要把 `config.links` 当成“已安装”的真相源；这类判断要看本地文件真相（如 `listLocalSkillNames()`）。
 
+- **[2026-12-23]** `refresh <name>` (all modes) only accepts configured targets; no-name/all selects configured servers. Auto-refresh passes `includeHistorical` for existing non-refresh command behavior; status/diff read-only previews recompute stored canonical manifests in memory. Historical enumeration requires `<name>.json` with matching `server` identity and skips `.legacy-v<N>.json` retention copies; diff labels unconfigured historical remote state as cached/historical.
+
 ## Decision Log
 
 - **[2026-12-21, #758]** Git checkout metadata is not skill content. Check the single basename rule before materializing or sending files, and do not treat a contaminated existing managed copy as either missing or equal to an alternate checkout. Migration of an old comparison base needs fresh compatible content evidence; ordinary reads cannot choose a tree or clean it up.
