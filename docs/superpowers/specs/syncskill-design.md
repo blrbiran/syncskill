@@ -138,6 +138,7 @@ syncskill/
 │   ├── skills/<skill>/pre-pull/   #   pull/sync 写盘前的本地快照（§3.9 B1）
 │   ├── skills/<skill>/pre-restore/#   restore 执行前的安全兜底（§3.17）
 │   └── sources/<source>/pre-update/ # update --force 的 HTTP source 旧内容（§3.8）
+├── replaced/                      # 被替换或删除、但含 `.git` 的 skill 旧目录，整体移到这里；不自动清理
 └── .tmp/                          # 临时文件（运行时创建，自动清理）
 ```
 

@@ -45,6 +45,7 @@ Default layout:
 │       └── <skill-name>/
 │           ├── pre-pull/
 │           └── pre-restore/
+├── replaced/                      # Replaced or removed skill copies that held .git (never auto-cleaned)
 └── .tmp/                          # Temporary files (auto-cleaned)
 ```
 

@@ -11,7 +11,7 @@ import type { TransportRuntime } from '../../src/core/transport.js';
 import { makeConfig } from '../helpers/config.js';
 
 /**
- * Tester #449: `push` DELETES remote skill directories (`ssh … rm -rf`), and that fact was invisible on every read-only
+ * Tester #449: `push` DELETES remote skill directories (`ssh … remove-skills`), and that fact was invisible on every read-only
  * surface. `--dry-run` printed `(no changes)` because the dry-run branch returns before the cleanup code computes
  * orphans at all; `PushResult` had no field for what was deleted (while `PullResult` has `deleted_skills`); and nothing
  * warned in advance. The four checks below pin what a person and a script can now see without authorising a deletion.
@@ -50,8 +50,8 @@ function createRuntime(remoteSkills: string[], seed: WrittenManifest = { skills:
         })));
         return { stdout: JSON.stringify({ manifest_version: 1, manifest: written, remote_hashes, unreadable: [] }), stderr: '' };
       }
-      // deleteRemoteSkills sends `rm -rf <path>...` as separate argv words.
-      if (file === 'ssh' && args.includes('rm') && args.includes('-rf')) {
+      // deleteRemoteSkills sends `remove-skills <name>...` as separate argv words.
+      if (file === 'ssh' && args.includes('remove-skills')) {
         deletes.push(args.join(' '));
         return { stdout: '', stderr: '' };
       }
@@ -184,7 +184,7 @@ describe('push discloses the remote deletions it would make (#449)', () => {
     await localSkill(home, 'keepme');
     const runtime = createRuntime(['keepme', 'elsewhere']);
     const [result] = await pushToServers(home, ['alpha'], { runtime, yes: true, yesDestructive: true, now: '2026-05-01T00:00:00.000Z' });
-    // mutation: treat an included skill with no local content as an orphan again -> 'elsewhere' is rm -rf'd, red
+    // mutation: treat an included skill with no local content as an orphan again -> 'elsewhere' is removed, red
     expect(runtime.deletes).toEqual([]);
     expect(result.deleted_skills).toEqual([]);
     // Ruling (tester #477, session 5d3d0c09): warnings are {code, detail} now (code split from prose); same code, same fact.

@@ -205,6 +205,7 @@ Local state lives under `~/.syncskill/`:
 | `receivers/<server>.json` | Per-server receiver backups (`remote_agents`, `links`, `updated_at`) |
 | `manifest_history.json` | Hash change audit trail |
 | `skills-registry.json` | HTTP dirty-detection baselines (`http_baselines`) |
+| `replaced/` | Whole skill trees that held `.git` when syncskill replaced or removed them (also on the server) |
 | `.backups/` | Sidecar backups for forced source updates, pre-pull protection, and pre-restore snapshots |
 
 ### `.backups/`

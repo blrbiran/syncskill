@@ -6,6 +6,7 @@ import { join, relative } from 'node:path';
 import { getSyncPaths } from '../config/config.js';
 import { reconcileManifest } from './conflict.js';
 import { isValidSkillName } from './skill-name.js';
+import { isGitMetadata } from '../utils/skill-tree.js';
 import { isNotFoundError, writeJsonAtomic } from '../utils/utils.js';
 
 /** `create: false` (tester #474, read-only commands) reads a missing skills directory as empty instead of creating it. */
@@ -28,33 +29,16 @@ export async function listLocalSkillNames(homeDir: string, create = true): Promi
     .sort();
 }
 
-export function isGitMetadata(name: string): boolean {
-  return name.toLowerCase() === '.git';
-}
-
 export function isRepresentableGitEntry(name: string, atPayloadRoot: boolean): boolean {
   // The legacy JSON maps assign relative paths as properties on ordinary objects.
   return !name.includes('\\') && (!atPayloadRoot || name !== '__proto__');
 }
 
 export const GIT_METADATA_RSYNC_PATTERN = '.[gG][iI][tT]';
-export class GitMetadataInSkill extends Error {
-  constructor() { super('Git checkout metadata is not part of a managed skill'); }
-}
 
-export async function hasGitMetadata(dir: string): Promise<boolean> {
-  try {
-    await collectSkillFiles(dir, { rejectGitMetadata: true, entriesOnly: true });
-    return false;
-  } catch (error) {
-    if (error instanceof GitMetadataInSkill) return true;
-    throw error;
-  }
-}
-
-export async function hashSkillDirectory(skillDir: string, options: { excludeGitMetadata?: boolean; rejectGitMetadata?: boolean; requireJsonPaths?: boolean } = {}): Promise<string> {
-  const { excludeGitMetadata = false, rejectGitMetadata = false, requireJsonPaths = excludeGitMetadata } = options;
-  const files = await collectSkillFiles(skillDir, { excludeGitMetadata, rejectGitMetadata, requireJsonPaths });
+/** The payload hash: Git metadata is not part of it. `requireJsonPaths`: the payload must fit the legacy JSON maps. */
+export async function hashSkillDirectory(skillDir: string, { requireJsonPaths = false }: { requireJsonPaths?: boolean } = {}): Promise<string> {
+  const files = await collectSkillFiles(skillDir, requireJsonPaths);
   const hash = createHash('md5');
 
   for (const file of files) {
@@ -563,52 +547,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-async function collectSkillFiles(
-  rootDir: string,
-  { excludeGitMetadata, rejectGitMetadata, requireJsonPaths, entriesOnly }: {
-    excludeGitMetadata?: boolean;
-    rejectGitMetadata?: boolean;
-    requireJsonPaths?: boolean;
-    entriesOnly?: boolean;
-  }
-): Promise<Array<{ path: string; relativePath: string }>> {
+async function collectSkillFiles(rootDir: string, requireJsonPaths: boolean): Promise<Array<{ path: string; relativePath: string }>> {
   const files: Array<{ path: string; relativePath: string }> = [];
-  let readFailure: unknown;
 
   async function walk(currentDir: string): Promise<void> {
-    try {
-      const entries = await readdir(currentDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (isGitMetadata(entry.name)) {
-          if (rejectGitMetadata) throw new GitMetadataInSkill();
-          if (excludeGitMetadata) continue;
-        }
-        if (requireJsonPaths && !isRepresentableGitEntry(entry.name, currentDir === rootDir)) {
-          throw new Error('Git payload contains a filename that cannot be transferred consistently');
-        }
-        const path = join(currentDir, entry.name);
-        if (entry.isDirectory()) {
-          await walk(path);
-        } else if (!entriesOnly && !entry.isSymbolicLink()) {
-          if (!entry.isFile()) {
-            const info = await lstat(path).catch((error: unknown) => {
-              if (!rejectGitMetadata) throw error;
-              readFailure ??= error;
-              return null;
-            });
-            if (!info?.isFile()) continue;
-          }
-          files.push({ path, relativePath: relative(rootDir, path).replaceAll('\\', '/') });
-        }
+    for (const entry of await readdir(currentDir, { withFileTypes: true })) {
+      if (isGitMetadata(entry.name)) continue;
+      if (requireJsonPaths && !isRepresentableGitEntry(entry.name, currentDir === rootDir)) {
+        throw new Error('Git payload contains a filename that cannot be transferred consistently');
       }
-    } catch (error) {
-      if (!rejectGitMetadata || error instanceof GitMetadataInSkill) throw error;
-      // Continue checking sibling directories for positive evidence after an incomplete read.
-      readFailure ??= error;
+      const path = join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(path);
+      } else if (!entry.isSymbolicLink()) {
+        if (!entry.isFile() && !(await lstat(path)).isFile()) continue;
+        files.push({ path, relativePath: relative(rootDir, path).replaceAll('\\', '/') });
+      }
     }
   }
 
   await walk(rootDir);
-  if (readFailure !== undefined) throw readFailure;
   return files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
 }

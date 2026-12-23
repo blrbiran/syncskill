@@ -294,7 +294,7 @@ describe('deleteRemoteSkills', () => {
     await deleteRemoteSkills(mockServer, ['skill-a', 'skill-b'], runtime);
 
     const rmCalls = runtime.calls?.filter(c =>
-      c.args.some(a => a === 'rm')
+      c.args.some(a => a === 'remove-skills')
     ) ?? [];
     expect(rmCalls.length).toBe(1);
     expect(rmCalls[0].args.join(' ')).toContain('skill-a');

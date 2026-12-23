@@ -174,7 +174,7 @@ console.log(createHash('md5').update(readFileSync(process.argv[2])).digest('hex'
       .toEqual({ conflicts: ['s1'], pushed: [], deleted: [] });
     expect(result.warnings).toContainEqual({ code: 'keep-local-no-local-content', detail: expect.stringContaining('syncskill resolve s1 --remote') });
     expect((await readManifest(localManifest(remote))).skills.s1).toEqual(observed.skills.s1);
-    expect(await readCalls(remote)).not.toContainEqual(expect.stringMatching(/^rsync | rm -rf /));
+    expect(await readCalls(remote)).not.toContainEqual(expect.stringMatching(/^rsync | (?:rm -rf|remove-skills) /));
     await expect(readFile(remoteFile, 'utf8')).resolves.toBe(edit);
     await expect(readFile(remoteManifest(remote), 'utf8')).resolves.toBe(before);
 

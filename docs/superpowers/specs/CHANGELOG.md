@@ -4,6 +4,16 @@
 
 ---
 
+## v2.7.11（2026-12-23 — Orca 会话，分支 `fix/git-metadata-boundary`；设计 `2026-12-23-git-metadata-invisible-design.md`）
+
+- **`.git` 不是 skill 内容（Orca #758/#629，用户可见）**：已安装副本或远端副本里的 `.git`（任意大小写、任意层级）在哈希、比较、复制、传输中一律忽略。过去这样的副本会被标成 `local-unverifiable` / `remote-unverifiable`，整台服务器的链接发布也因此暂停；现在内容相同就是 `in-sync`，内容不同就照常 push/pull/冲突。去掉了 `managed-git-metadata`、`remote-links-deferred` 两个警告、`remote_links_deferred` 与 `local_finding` 字段。
+- **被替换的旧目录若含 `.git`，整体移到 `<sync root>/replaced/<skill>-<时间>-<id>`（用户可见）**：push（远端侧）、pull、远端/本地删除、`update`、`restore` 都一样，pull 另给 `git-metadata-kept` 警告并带路径。里面可能有未推送的提交，syncskill 不删它，也不自动清理。
+- **远端 skill 的删除改由 receiver 执行（`remove-skills`）**，不再直接 `ssh rm -rf`；单个读不了的远端目录只标自己 `remote-unverifiable`，不再让整次扫描失败。pull 的 JSON 回退先写到旁边再换入，中途失败时旧目录不变。
+- **已安装但不可用的目录（有内容、没有可读的 `SKILL.md`）不会被同名 checkout 顶替**；只含 `.git` 或 `.DS_Store` 的目录按空目录处理。
+- 判据：`tests/integration/git-metadata.test.ts`，以及 `source-update-force`、`backup`、`profile-inject-cli` 中新增的断言。
+
+---
+
 ## v2.7.10（2026-12-02 — Orca 会话 `9dc99821`，分支 `fix/remote-onboarding-and-preview`）
 
 - **README 故障排查（#538）**：OpenSSH 10.x 每次连接打印的后量子密钥交换警告可在 `~/.ssh/config` 的对应 `Host` 下用 `WarnWeakCrypto no-pq-kex` 关掉（按本机 `man ssh_config`，OpenSSH_10.3p1 核对）；只是不再提示，连接本身不变。

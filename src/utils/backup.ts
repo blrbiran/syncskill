@@ -2,6 +2,7 @@ import { cp, mkdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { getSyncPaths } from '../config/config.js';
+import { discardSkillTree } from './skill-tree.js';
 import { pathExists } from './utils.js';
 
 interface CopyDirectorySnapshotOptions {
@@ -97,6 +98,7 @@ export async function restoreSkillFromPullBackup(options: RestoreSkillFromPullBa
     sourcePath: preRestoreSource,
     destinationPath: preRestoreBackupPath
   });
+  await discardSkillTree(targetPath, skillName);
   await copyDirectorySnapshot({
     sourcePath: backupPath,
     destinationPath: targetPath

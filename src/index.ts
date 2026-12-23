@@ -141,7 +141,6 @@ import {
   autoRefreshManifests,
   buildStatusJson,
   formatDiffLines,
-  formatManagedFinding,
   formatStatusLines,
   isConfiguredServer,
   listConfiguredServers,
@@ -167,7 +166,7 @@ import {
 } from './source.js';
 import { rebuildRegistryV2 } from './core/registry-builder.js';
 import { saveSkillsRegistryV2 } from './core/skills-registry.js';
-import { formatPushWarning, formatRemoteStateNote, managedFindingsForServer, previewServerManifest, pullFromServers, pushToServers, syncServers, type PullResult, type PushResult, type RemoteStateNote, type SyncResult } from './core/sync_engine.js';
+import { formatPushWarning, formatRemoteStateNote, previewServerManifest, pullFromServers, pushToServers, syncServers, type PullResult, type PushResult, type RemoteStateNote, type SyncResult } from './core/sync_engine.js';
 import { formatDashboardSummary, loadDashboardSummary } from './dashboard.js';
 
 function getCommandPath(command: Command): string {
@@ -256,7 +255,7 @@ async function prepareGitCheckouts(homeDir: string, dryRun: boolean): Promise<vo
     }
     return;
   }
-  if (!(await diagnoseConfig(config, getSyncPaths(homeDir).skillsDir, homeDir, { showManagedFindings: false })).canProceed) return;
+  if (!(await diagnoseConfig(config, getSyncPaths(homeDir).skillsDir, homeDir, { inspectManaged: false })).canProceed) return;
   for (const source of missing) output.progress('source', `Fetching git source "${source.name}" (no local checkout)`);
   const failures = await Promise.all(missing.map((source) => rebuildGitCheckout(homeDir, source).then(() => null, (error: unknown) => error)));
   missing.forEach((source, index) => {
@@ -817,8 +816,7 @@ function summarizePushResults(results: PushResult[]): Record<string, unknown> {
     pulled: 0,
     deleted: (result.deleted_skills ?? []).length,
     skipped: result.skipped_skills.length,
-    conflicts: result.conflicted_skills.length,
-    ...(result.remote_links_deferred ? { remote_links_deferred: true } : {})
+    conflicts: result.conflicted_skills.length
   }));
 
   return {
@@ -919,8 +917,7 @@ function summarizeSyncResults(results: SyncResult[]): Record<string, unknown> {
     pushed: result.push.pushed_skills.length,
     pulled: result.pull.pulled_skills.length,
     skipped: result.pull.skipped_skills.length + result.push.skipped_skills.length,
-    conflicts: new Set([...result.pull.conflicted_skills, ...result.push.conflicted_skills]).size,
-    ...(result.push.remote_links_deferred ? { remote_links_deferred: true } : {})
+    conflicts: new Set([...result.pull.conflicted_skills, ...result.push.conflicted_skills]).size
   }));
 
   return {
@@ -1013,7 +1010,7 @@ function shouldExitDirtySkip<T>(
 }
 
 function countPushSkips(result: PushResult): number {
-  return result.skipped_skills.length + result.conflicted_skills.length + Number(result.remote_links_deferred === true);
+  return result.skipped_skills.length + result.conflicted_skills.length;
 }
 
 function countPullSkips(result: PullResult): number {
@@ -1026,7 +1023,7 @@ function countSyncSkips(result: { pull: PullResult; push: PushResult }): number 
     ...result.pull.conflicted_skills.map((skill) => `pull:conflict:${skill}`),
     ...result.push.skipped_skills.map((skill) => `push:skip:${skill}`),
     ...result.push.conflicted_skills.map((skill) => `push:conflict:${skill}`)
-  ]).size + Number(result.push.remote_links_deferred === true);
+  ]).size;
 }
 
 function hasSuccessfulPushTarget(result: PushResult): boolean {
@@ -1585,12 +1582,6 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
   let resolvedHomeDir = homeDir ?? process.env.HOME ?? '';
   let syncDirOverrideActive = false;
   let refreshedLocal: Awaited<ReturnType<typeof autoRefreshManifests>>;
-  const findingsForServer = async () => {
-    const findings = refreshedLocal?.resolved.managedFindings;
-    if (!findings?.size) return () => [];
-    const config = await loadConfig(resolvedHomeDir);
-    return (manifest: ServerManifest) => managedFindingsForServer(config, manifest, findings);
-  };
   const program = new Command()
     .name('syncskill')
     .description('Multi-device AI Agent Skill sync tool. No args: show local dashboard summary')
@@ -3546,7 +3537,6 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         return failWithOutputError('E_USAGE', '--remote cannot be combined with --no-refresh', 'Use `status --no-refresh` for stored state, or `status --remote` to read the remote disk');
       }
       let manifests = await loadTrackedManifests(resolvedHomeDir);
-      const findings = await findingsForServer();
       const configuredNames = new Set(await listConfiguredServers(resolvedHomeDir));
       // #620: each row's remote side comes from the cache unless --remote reads the server's disk (no receiver deploy).
       const notes: RemoteStateNote[] = [];
@@ -3568,7 +3558,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       if (program.opts<{ json?: boolean }>().json) {
         getGlobalOutput().setResultSummary({
           data: {
-            ...buildStatusJson(manifests, { unrefreshed, findings }),
+            ...buildStatusJson(manifests, { unrefreshed }),
             ...summarizeRemoteState(notes)
           }
         });
@@ -3576,7 +3566,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         return;
       }
 
-      for (const line of formatStatusLines(manifests, findings)) {
+      for (const line of formatStatusLines(manifests)) {
         console.log(line);
       }
       if (unrefreshed) console.error('Stored local state (--no-refresh).');
@@ -3595,17 +3585,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const historical = !(await isConfiguredServer(resolvedHomeDir, server));
       const asOf = historical ? await readStoredManifestUpdatedAt(resolvedHomeDir, server) : null;
 
-      const findings = await findingsForServer();
       const { json, refresh } = program.opts<{ json?: boolean; refresh?: boolean }>();
       const unrefreshed = refresh === false;
       if (json) {
         getGlobalOutput().setResultSummary({ data: {
-          ...buildStatusJson([manifest], { unrefreshed, diff: true, findings }),
+          ...buildStatusJson([manifest], { unrefreshed, diff: true }),
           ...(historical ? { remote_state: { source: 'cache', as_of: asOf, historical: true } } : {})
         } });
         return;
       }
-      for (const line of formatDiffLines(manifest, findings(manifest))) {
+      for (const line of formatDiffLines(manifest)) {
         console.log(line);
       }
       if (historical) console.error(`${manifest.server}: remote side is historical/cached (as of ${asOf ?? 'never'}); not a configured remote`);
@@ -3667,15 +3656,13 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         }
 
         const diffOnly = options.diff && !side && !showDiffThenAsk;
-        const scopedFindings = diffOnly ? await findingsForServer() : undefined;
         const loadConflicts = async () => {
           const conflicts = [];
           for (const server of servers) {
             const manifest = reconcileManifest(await loadServerManifest(resolvedHomeDir, server));
             const current = Object.hasOwn(manifest.skills, skill) ? manifest.skills[skill] : undefined;
-            const finding = scopedFindings?.(manifest).find(({ name }) => name === skill);
-            if (finding || current?.direction === 'conflict' || current?.status === 'remote-unverifiable') {
-              conflicts.push({ server, manifest, current, finding });
+            if (current?.direction === 'conflict' || current?.status === 'remote-unverifiable') {
+              conflicts.push({ server, manifest, current });
             }
           }
           return conflicts;
@@ -3692,15 +3679,14 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
             const manifests = conflicts.map(({ manifest, current }) => ({
               ...manifest, skills: current ? { [skill]: current } : {}
             }));
-            const findings = new Map(conflicts.map(({ server, finding }) => [server, finding ? [finding] : []]));
-            getGlobalOutput().setResultSummary({ data: buildStatusJson(manifests, { unrefreshed, diff: true, findings: (manifest) => findings.get(manifest.server) ?? [] }) });
+            getGlobalOutput().setResultSummary({ data: buildStatusJson(manifests, { unrefreshed, diff: true }) });
           } else {
-            for (const { server, current, finding } of conflicts) {
-              const localHash = finding ? '-' : current?.local_hash ?? '-';
+            for (const { server, current } of conflicts) {
+              const localHash = current?.local_hash ?? '-';
               const remoteHash = current?.remote_hash ?? '-';
               const recordedHash = current?.recorded_hash ?? '-';
               const remoteLabel = current?.status === 'remote-unverifiable' ? 'remote-unverifiable (cached)' : 'remote';
-              console.log(`${skill}\t${server}\tlocal:${localHash}\t${remoteLabel}:${remoteHash}\tbase:${recordedHash}${finding ? `\t${formatManagedFinding(finding)}` : ''}`);
+              console.log(`${skill}\t${server}\tlocal:${localHash}\t${remoteLabel}:${remoteHash}\tbase:${recordedHash}`);
             }
             if (unrefreshed) console.error('Stored local state (--no-refresh).');
           }

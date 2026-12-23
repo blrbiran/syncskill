@@ -51,13 +51,13 @@ async function readStdin() {
 }
 
 const isGitMetadata = (name) => name.toLowerCase() === '.git';
-class GitMetadataInSkill extends Error {
-  constructor() { super('Git checkout metadata is not part of a managed skill'); }
-}
+const GIT_METADATA_REFUSED = 'Git checkout metadata is not part of a managed skill';
+
+// Git metadata is not skill content: reading skips it, a transfer that carries it is refused (spec 2026-12-23).
 
 async function assertCleanSkillTree(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (isGitMetadata(entry.name)) throw new GitMetadataInSkill();
+    if (isGitMetadata(entry.name)) throw new Error(GIT_METADATA_REFUSED);
     if (entry.isDirectory()) await assertCleanSkillTree(join(dir, entry.name));
   }
 }
@@ -67,7 +67,7 @@ async function collectFileEntries(rootDir, currentDir = rootDir) {
   const files = [];
 
   for (const entry of entries) {
-    if (isGitMetadata(entry.name)) throw new GitMetadataInSkill();
+    if (isGitMetadata(entry.name)) continue;
     const fullPath = join(currentDir, entry.name);
 
     if (entry.isSymbolicLink()) {
@@ -98,7 +98,7 @@ async function collectSkillData(rootDir, currentDir = rootDir) {
   const symlinks = [];
 
   for (const entry of entries) {
-    if (isGitMetadata(entry.name)) throw new GitMetadataInSkill();
+    if (isGitMetadata(entry.name)) continue;
     if (entry.name.includes('\\') || (currentDir === rootDir && entry.name === '__proto__')) throw new Error('JSON skill payload contains an unsupported filename');
     const fullPath = join(currentDir, entry.name);
     const relativePath = relative(rootDir, fullPath).replaceAll('\\', '/');
@@ -225,7 +225,7 @@ async function writeManifestFromStdin() {
 }
 
 function validateRelativePath(basePath, relativePath) {
-  if (relativePath.split('/').some(isGitMetadata)) throw new GitMetadataInSkill();
+  if (relativePath.split('/').some(isGitMetadata)) throw new Error(GIT_METADATA_REFUSED);
   if (isAbsolute(relativePath)) {
     throw new Error(`Invalid skill entry: ${relativePath}`);
   }
@@ -278,7 +278,42 @@ async function swapSkillDirectory(name, preparedDir) {
     throw error;
   }
 
-  if (hadTarget) await rm(backupDir, { recursive: true, force: true });
+  // The new tree is live: an old one that cannot be moved aside stays as the backup sibling.
+  if (hadTarget) await discardSkillTree(backupDir, name).catch(() => {});
+}
+
+// One that cannot be searched counts as holding it.
+async function holdsGitMetadata(dir) {
+  try {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (isGitMetadata(entry.name) || (entry.isDirectory() && await holdsGitMetadata(join(dir, entry.name)))) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// Spec 2026-12-23 rule 3: a replaced or removed tree that holds `.git` may be someone's repository. It is renamed whole into
+// `replaced/`, beside the skills directory; any other tree is deleted. The local side has the same rule (skill-tree.ts).
+async function discardSkillTree(dir, name) {
+  const info = await lstat(dir);
+  if (!info.isDirectory() || !await holdsGitMetadata(dir)) {
+    await rm(dir, { recursive: true, force: true });
+    return;
+  }
+  const keptRoot = join(dirname(realpathSync(skillsDir)), 'replaced');
+  await mkdir(keptRoot, { recursive: true });
+  await rename(dir, join(keptRoot, `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`));
+}
+
+async function removeSkills(names) {
+  for (const name of names) if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error(`Invalid skill name: ${name}`);
+  for (const name of names) {
+    await discardSkillTree(join(skillsDir, name), name).catch((error) => {
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
+    });
+  }
 }
 
 async function importSkill(name) {
@@ -549,8 +584,7 @@ async function scanSkills() {
     if (entry.isDirectory()) {
       try {
         hashes[entry.name] = await hashSkillDirectory(join(skillsDir, entry.name));
-      } catch (error) {
-        if (!(error instanceof GitMetadataInSkill)) throw error;
+      } catch {
         unreadable.push(entry.name);
       }
     } else {
@@ -816,6 +850,8 @@ async function main() {
     await promoteSkill(arg, arg2);
   } else if (command === 'promote-skills' && typeof arg === 'string') {
     await promoteSkills(arg);
+  } else if (command === 'remove-skills') {
+    await removeSkills(process.argv.slice(3));
   } else if (command === 'remove-staging' && typeof arg === 'string') {
     await removeStaging(arg);
   } else if (command === 'prune-staging') {

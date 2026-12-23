@@ -92,10 +92,10 @@ describe('a server only receives the skills it is included for', () => {
     });
 
     expect(result.pushed_skills).toEqual(['linked']);
-    const rm = runtime.calls.find((call) => call.file === 'ssh' && call.args.includes('rm'));
-    expect(rm?.args.join(' ')).toContain('/orphan');
-    expect(rm?.args.join(' ')).toContain('/unlinked');
-    expect(rm?.args.join(' ')).not.toContain('/linked"');
+    const rm = runtime.calls.find((call) => call.file === 'ssh' && call.args.includes('remove-skills'));
+    expect(rm?.args.join(' ')).toContain('orphan');
+    expect(rm?.args.join(' ')).toContain('unlinked');
+    expect(rm?.args.join(' ')).not.toMatch(/[ "']linked/);
   });
 
   it('--timeout bounds a server phase (issue 406)', async () => {

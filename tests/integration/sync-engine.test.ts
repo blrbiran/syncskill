@@ -483,7 +483,7 @@ describe('sync engine orchestration', () => {
         })
       ])
     );
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('rm'))).toBe(false);
+    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('remove-skills'))).toBe(false);
 
     const manifest = await loadServerManifest(homeDir, 'alpha');
     expect(manifest.skills.welcome.local_hash).toBeNull();
@@ -959,7 +959,7 @@ describe('sync engine orchestration', () => {
         // Issue 561: this fixture declares no remote agents.
         expect.objectContaining({ code: 'no-remote-agents' })
       ]);
-      expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('rm'))).toBe(false);
+      expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('remove-skills'))).toBe(false);
     });
 
     it.each(['preview', 'apply'] as const)('with an unset include, %s preserves remote skills despite a stale manifest (#480)', async (mode) => {
@@ -1077,7 +1077,7 @@ describe('sync engine orchestration', () => {
       });
 
       expect(result.deleted_skills).toEqual(['orphan-skill']);
-      expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('rm'))).toBe(true);
+      expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('remove-skills'))).toBe(true);
     });
 
     it('identifies and lists orphan remote skills without deleting when yes=false', async () => {
@@ -1140,7 +1140,7 @@ describe('sync engine orchestration', () => {
 
       // Should NOT have called rm
       const hasRmCall = runtime.calls.some(
-        (call) => call.file === 'ssh' && call.args.includes('rm')
+        (call) => call.file === 'ssh' && call.args.includes('remove-skills')
       );
       expect(hasRmCall).toBe(false);
 
@@ -1192,10 +1192,10 @@ describe('sync engine orchestration', () => {
 
       // Should have called rm with the orphan skill
       const rmCall = runtime.calls.find(
-        (call) => call.file === 'ssh' && call.args.includes('rm')
+        (call) => call.file === 'ssh' && call.args.includes('remove-skills')
       );
       expect(rmCall).toBeDefined();
-      expect(rmCall?.args).toContain('"$HOME/.syncskill/skills/orphan-skill"');
+      expect(rmCall?.args.at(-1)).toBe('"orphan-skill"');
 
       const calls = consoleSpy.mock.calls.map((c) => c[0]);
       const hasRemovedMessage = calls.some(
@@ -1255,7 +1255,7 @@ describe('sync engine orchestration', () => {
 
       // Should NOT have called rm even with yes=true
       const hasRmCall = runtime.calls.some(
-        (call) => call.file === 'ssh' && call.args.includes('rm')
+        (call) => call.file === 'ssh' && call.args.includes('remove-skills')
       );
       expect(hasRmCall).toBe(false);
     });
@@ -1371,7 +1371,7 @@ describe('skill name boundaries in push and sync (#626)', () => {
     // mutation: return every string entry as a skill from readServerInclude -> the include is a list that keeps nothing
     // valid, `kept` becomes an orphan and is deleted, red
     expect(result.deleted_skills).toEqual([]);
-    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('rm'))).toBe(false);
+    expect(runtime.calls.some((call) => call.file === 'ssh' && call.args.includes('remove-skills'))).toBe(false);
     expect(result.warnings?.filter((warning) => warning.code === 'skill-name-invalid')).toEqual([{
       code: 'skill-name-invalid',
       detail: 'servers.alpha.skills.include has 3 entries that are not a valid skill name and were ignored: "", "../up", "nl\nname"'

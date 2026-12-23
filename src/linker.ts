@@ -1,5 +1,5 @@
 import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rm, stat, symlink } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { expandMaterializedTargetAgents, getSyncPaths, inspectAgentPath, KNOWN_AGENT_DIRS, loadConfig, resolveAgentPath, saveConfig, type SyncSkillConfig } from './config/config.js';
 import { ensureDefaultLinkTargets } from './core/private-agents.js';
@@ -7,6 +7,7 @@ import { rebuildRegistryV2 } from './core/registry-builder.js';
 import { saveSkillsRegistryV2 } from './core/skills-registry.js';
 import { discoverActiveSourceSkillNames, resolveLinkedSkillSourcePath } from './source.js';
 import { isValidSkillName } from './core/skill-name.js';
+import { isGitMetadata } from './utils/skill-tree.js';
 import { isNotFoundError, pathExists } from './utils/utils.js';
 
 export interface ScanOptions {
@@ -362,7 +363,7 @@ export async function ensureLinkedDirectory(
       await symlink(sourceDir, targetDir, 'junction');
       return 'linked';
     } catch {
-      await cp(sourceDir, targetDir, { recursive: true });
+      await cp(sourceDir, targetDir, { recursive: true, filter: (path) => path === sourceDir || !isGitMetadata(basename(path)) });
       return 'copied';
     }
   }

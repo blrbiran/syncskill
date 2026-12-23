@@ -173,7 +173,9 @@ describe('syncskill profile and inject', () => {
   it('4: editing the managed source after inject does not change the target', async () => {
     const home = await setup();
     const t1 = join(home, 'runs', 'one');
+    await writeFile(join(home, '.syncskill', 'skills', 'alpha', '.git'), 'gitdir: elsewhere');
     expect((await runCli(home, ['--json', 'inject', '--skills', 'alpha', '--target', t1])).code).toBe(0);
+    expect(await readdir(join(t1, 'alpha'))).not.toContain('.git');
     const before = await hashSkillDirectory(join(t1, 'alpha'));
     await writeFile(join(home, '.syncskill', 'skills', 'alpha', 'SKILL.md'), '# alpha changed');
     expect(await hashSkillDirectory(join(t1, 'alpha'))).toBe(before);

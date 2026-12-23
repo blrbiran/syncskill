@@ -759,7 +759,7 @@ describe('transport', () => {
     expect(parsed.remote_hashes.solo).toMatch(/^[a-f0-9]{32}$/);
   });
 
-  it('receiver neither hashes contaminated skills nor promotes a dirty staged copy (#758)', async () => {
+  it('receiver hashes a skill without its Git metadata and refuses a staged copy that holds some (#758)', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-receiver-'));
     tempDirs.push(homeDir);
     const root = join(homeDir, '.syncskill', 'skills');
@@ -772,8 +772,11 @@ describe('transport', () => {
     await writeFile(join(staged, 'SKILL.md'), '# Candidate\n');
     await symlink('SKILL.md', join(staged, '.GIT'));
     const scan = JSON.parse(await runReceiverCommand(homeDir, 'scan-skills'));
-    expect(scan.remote_hashes).toEqual({});
-    expect(scan.unreadable).toEqual(['dirty']);
+    await rm(join(live, 'nested'), { recursive: true });
+    const clean = JSON.parse(await runReceiverCommand(homeDir, 'scan-skills'));
+    expect(scan.remote_hashes.dirty).toMatch(/^[a-f0-9]{32}$/);
+    expect(scan.remote_hashes).toEqual(clean.remote_hashes);
+    expect(scan.unreadable).toEqual([]);
     await expect(runReceiverCommandWithOutput(homeDir, 'promote-skill', ['dirty', staged])).rejects.toThrow('Git checkout metadata');
     expect(await readFile(join(live, 'SKILL.md'), 'utf8')).toBe('# Current\n');
   });

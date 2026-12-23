@@ -6,7 +6,6 @@ import { getConfiguredServer, loadConfig, getSyncPaths, type ConfiguredServer } 
 import type { SyncSkillConfig } from './config/types.js';
 import { isNotFoundError } from './utils/utils.js';
 import { getDiffRows, getStatusRows, reconcileManifest } from './core/conflict.js';
-import { escapeTerminalText } from './cli/terminal-text.js';
 import {
   createEmptyManifest,
   isLegacyArchiveBaseName,
@@ -25,10 +24,9 @@ import {
   saveReceiverBackup,
 } from './core/server.js';
 import { createTransportRuntime, refreshRemoteManifestFromServer, scanRemoteAgents } from './core/transport.js';
-import { buildLocalState, MANAGED_SKILL_RECOVERY, presenceOf, type ManagedSkillFinding } from './core/local-skills.js';
+import { buildLocalState, presenceOf } from './core/local-skills.js';
 
 type LocalState = Awaited<ReturnType<typeof buildLocalState>>;
-type FindingsForServer = (manifest: ServerManifest) => readonly ManagedSkillFinding[];
 
 export interface RefreshStoredManifestOptions {
   all?: boolean;
@@ -200,7 +198,6 @@ export interface StatusJsonSkill {
   unrefreshed?: true;
   /** Spec 2026-12-02 §5.3: the remote entry was not a real directory at the last read. */
   remote_presence?: 'unverifiable';
-  local_finding?: ManagedSkillFinding;
 }
 
 export interface StatusJsonServer {
@@ -208,27 +205,21 @@ export interface StatusJsonServer {
   skills: StatusJsonSkill[];
 }
 
-export function formatManagedFinding(finding: ManagedSkillFinding): string {
-  return `${finding.reason}\t${escapeTerminalText(finding.path)}\t${MANAGED_SKILL_RECOVERY}`;
-}
-
-export function formatStatusLines(manifests: ServerManifest[], findings?: FindingsForServer): string[] {
-  return manifests.flatMap((manifest) => getStatusRows(manifest, findings?.(manifest)).map((row) =>
-    `${row.skill}\t${row.server}\t${row.direction}\t${row.status}${row.local_finding ? `\t${formatManagedFinding(row.local_finding)}` : ''}`
-  ));
+export function formatStatusLines(manifests: ServerManifest[]): string[] {
+  return manifests.flatMap((manifest) => getStatusRows(manifest).map((row) => `${row.skill}\t${row.server}\t${row.direction}\t${row.status}`));
 }
 
 export function buildStatusJson(
   manifests: ServerManifest[],
-  options: { unrefreshed?: boolean; diff?: boolean; findings?: FindingsForServer } = {}
+  options: { unrefreshed?: boolean; diff?: boolean } = {}
 ): { servers: StatusJsonServer[]; unrefreshed?: true } {
   const unrefreshed = options.unrefreshed === true ? { unrefreshed: true as const } : {};
   const rows = options.diff ? getDiffRows : getStatusRows;
   return {
     servers: manifests.map((manifest) => ({
       server: manifest.server,
-      skills: rows(manifest, options.findings?.(manifest)).map((row) => {
-        const presence = row.local_finding ? 'unverifiable' : manifest.skills[row.skill]?.local_presence;
+      skills: rows(manifest).map((row) => {
+        const presence = manifest.skills[row.skill]?.local_presence;
         const remotePresence = manifest.skills[row.skill]?.remote_presence;
         return {
           name: row.skill,
@@ -240,7 +231,6 @@ export function buildStatusJson(
           recorded_hash: row.recorded_hash,
           ...(presence === undefined ? {} : { local_presence: presence }),
           ...(remotePresence === undefined ? {} : { remote_presence: remotePresence }),
-          ...(row.local_finding === undefined ? {} : { local_finding: row.local_finding }),
           ...unrefreshed
         };
       })
@@ -249,10 +239,10 @@ export function buildStatusJson(
   };
 }
 
-export function formatDiffLines(manifest: ServerManifest, findings?: readonly ManagedSkillFinding[]): string[] {
-  return getDiffRows(manifest, findings).map((row) => {
+export function formatDiffLines(manifest: ServerManifest): string[] {
+  return getDiffRows(manifest).map((row) => {
     const blocked = row.status === 'remote-unverifiable' || row.status === 'local-unverifiable';
-    return `${row.skill}\t${row.direction}\t${row.local_hash ?? '-'}\t${row.remote_hash ?? '-'}\t${row.recorded_hash ?? '-'}${blocked ? `\t${row.status}` : ''}${row.local_finding ? `\t${formatManagedFinding(row.local_finding)}` : ''}`;
+    return `${row.skill}\t${row.direction}\t${row.local_hash ?? '-'}\t${row.remote_hash ?? '-'}\t${row.recorded_hash ?? '-'}${blocked ? `\t${row.status}` : ''}`;
   });
 }
 

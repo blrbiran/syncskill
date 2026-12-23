@@ -4,7 +4,6 @@ import {
   type ManifestStatus,
   type ServerManifest
 } from './manifest.js';
-import type { ManagedSkillFinding } from './local-skills.js';
 
 export interface SkillDeltaClassification {
   direction: ManifestDirection;
@@ -19,7 +18,6 @@ export interface StatusRow {
   local_hash: string | null;
   remote_hash: string | null;
   recorded_hash: string | null;
-  local_finding?: ManagedSkillFinding;
 }
 
 export function classifySkillDelta(
@@ -101,9 +99,9 @@ export function reconcileManifest(manifest: ServerManifest): ServerManifest {
   };
 }
 
-export function getStatusRows(manifest: ServerManifest, findings: readonly ManagedSkillFinding[] = []): StatusRow[] {
+export function getStatusRows(manifest: ServerManifest): StatusRow[] {
   const reconciled = reconcileManifest(manifest);
-  const rows = new Map<string, StatusRow>(Object.entries(reconciled.skills).map(([skill, state]) => [skill, {
+  return Object.entries(reconciled.skills).map(([skill, state]): StatusRow => ({
     skill,
     server: reconciled.server,
     direction: state.direction,
@@ -111,25 +109,11 @@ export function getStatusRows(manifest: ServerManifest, findings: readonly Manag
     local_hash: state.local_hash,
     remote_hash: state.remote_hash,
     recorded_hash: state.recorded_hash
-  }]));
-  for (const finding of findings) {
-    const previous = rows.get(finding.name);
-    rows.set(finding.name, {
-      skill: finding.name,
-      server: manifest.server,
-      direction: 'skip',
-      status: previous?.status === 'remote-unverifiable' ? previous.status : 'local-unverifiable',
-      local_hash: null,
-      remote_hash: previous?.remote_hash ?? null,
-      recorded_hash: previous?.recorded_hash ?? null,
-      local_finding: finding
-    });
-  }
-  return [...rows.values()].sort((left, right) => left.skill.localeCompare(right.skill));
+  })).sort((left, right) => left.skill.localeCompare(right.skill));
 }
 
-export function getDiffRows(manifest: ServerManifest, findings?: readonly ManagedSkillFinding[]): StatusRow[] {
-  return getStatusRows(manifest, findings).filter((row) => row.direction !== 'skip' || row.status !== 'in-sync');
+export function getDiffRows(manifest: ServerManifest): StatusRow[] {
+  return getStatusRows(manifest).filter((row) => row.direction !== 'skip' || row.status !== 'in-sync');
 }
 
 export function keepLocalRefusal(skill: string, server: string): string {

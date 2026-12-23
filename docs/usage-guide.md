@@ -466,6 +466,7 @@ Typical remote flow:
   can be pulled into a managed copy while the checkout stays intact. A skill linked directly to a local source stays
   where it is, and pull skips it with `pull-source-backed`. If a remote deletion would expose a Git checkout copy,
   pull keeps the managed copy and reports `pull-git-checkout-kept`.
+- **`.git` is not skill content**: a `.git` file or directory inside a skill copy, at any depth, is left out of hashes, comparisons and transfers. When syncskill replaces or removes a copy that holds one, it moves the whole old directory to `~/.syncskill/replaced/<skill>-<time>-<id>` (under `<remote_repo>/replaced/` on a server), because it may hold commits that exist nowhere else. A pull names the path with `git-metadata-kept`. Nothing cleans that directory: delete a copy when you no longer need it.
 - **Push failures**: a directory that disappears after planning is skipped (`local-skill-vanished`). Transfer failures are reported by skill in `summary.data.failed` and the command exits 5.
 
 ### Cached and live remote state

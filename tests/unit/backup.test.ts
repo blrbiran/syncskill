@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -123,6 +123,7 @@ describe('backup - sidecar pattern', () => {
       await mkdir(pullBackupDir, { recursive: true });
       await writeFile(join(skillPath, 'SKILL.md'), '# current');
       await writeFile(join(pullBackupDir, 'SKILL.md'), '# backup');
+      await writeFile(join(skillPath, '.git'), 'gitdir: elsewhere');
 
       await restoreSkillFromPullBackup({
         homeDir: tempDir,
@@ -132,6 +133,10 @@ describe('backup - sidecar pattern', () => {
 
       await expect(readFile(join(skillPath, 'SKILL.md'), 'utf8')).resolves.toBe('# backup');
       await expect(readFile(join(restoreBackupDir, 'SKILL.md'), 'utf8')).resolves.toBe('# current');
+      const replaced = join(tempDir, '.syncskill', 'replaced');
+      const [kept] = await readdir(replaced);
+      await expect(readFile(join(replaced, kept!, '.git'), 'utf8')).resolves.toBe('gitdir: elsewhere');
+      await expect(access(join(skillPath, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('still creates a pre-restore snapshot when the target path is missing', async () => {

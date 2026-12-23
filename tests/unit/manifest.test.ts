@@ -53,10 +53,10 @@ describe('manifest hashing', () => {
     await writeFile(join(skillDir, 'constructor'), 'ordinary text\n');
     await mkdir(join(skillDir, 'notes'));
     await writeFile(join(skillDir, 'notes', '__proto__'), 'ordinary text\n');
-    await expect(hashSkillDirectory(skillDir, { excludeGitMetadata: true })).resolves.toMatch(/^[a-f0-9]{32}$/);
+    await expect(hashSkillDirectory(skillDir, { requireJsonPaths: true })).resolves.toMatch(/^[a-f0-9]{32}$/);
 
     await writeFile(join(skillDir, '__proto__'), 'ordinary text\n');
-    await expect(hashSkillDirectory(skillDir, { excludeGitMetadata: true })).rejects.toThrow(/filename/);
+    await expect(hashSkillDirectory(skillDir, { requireJsonPaths: true })).rejects.toThrow(/filename/);
     await expect(hashSkillDirectory(skillDir)).resolves.toMatch(/^[a-f0-9]{32}$/);
   });
 

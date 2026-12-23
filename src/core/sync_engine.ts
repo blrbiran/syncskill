@@ -12,7 +12,6 @@ import {
   finalizePulledSkills,
   finalizePushedSkills,
   hashSkillDirectory,
-  isGitMetadata,
   isRepresentableGitEntry,
   loadManifestHistory,
   loadServerManifest,
@@ -42,10 +41,11 @@ import {
 } from './transport.js';
 import { buildReceiverConfigPayload, createEmptyReceiverBackup, loadReceiverBackupIfExists, mergeConfiguredLinksIntoReceiverBackup, saveReceiverBackup } from './server.js';
 import { backupSkillBeforePull } from '../utils/backup.js';
+import { discardSkillTree, hasSkillContent, isGitMetadata } from '../utils/skill-tree.js';
 import { isNotFoundError } from '../utils/utils.js';
 import { isValidSkillName } from './skill-name.js';
 import { printText } from '../cli/output.js';
-import { buildLocalState, hasReadableSkillFile, isSourceBacked, managedSkillFindingMessage, MANAGED_GIT_METADATA, MANAGED_SKILL_RECOVERY, presenceOf, verifyGitSkill, type ManagedSkillFinding, type ResolvedLocalSkills } from './local-skills.js';
+import { buildLocalState, hasReadableSkillFile, isSourceBacked, presenceOf, verifyGitSkill, type ResolvedLocalSkills } from './local-skills.js';
 import { escapeTerminalText } from '../cli/terminal-text.js';
 import { planPush } from './push-plan.js';
 
@@ -126,7 +126,6 @@ export interface PushResult {
   /** Spec 2026-12-02 §5.4 (#623): skills whose transfer failed; the others were still pushed. Exit 5 when non-empty. */
   failed?: PushFailure[];
   remote_state?: RemoteStateNote;
-  remote_links_deferred?: true;
 }
 
 /** Spec 2026-12-02 §5.3: read-only output says where its remote state came from. */
@@ -151,16 +150,15 @@ export interface PushWarning {
     | 'no-skills-configured'
     | 'included-not-local'
     | 'remote-state-unknown'
-    | 'remote-links-deferred'
     | 'direction-pull'
     | 'receiver-backup-missing'
     | 'no-remote-agents'
     | 'local-presence-unverifiable'
-    | typeof MANAGED_GIT_METADATA
     | 'source-ignored-kept'
     | 'pull-source-backed'
     | 'pull-target-unsafe'
     | 'pull-git-checkout-kept'
+    | 'git-metadata-kept'
     | 'local-skill-vanished'
     | 'remote-unverifiable'
     | 'cross-server-winner-unverified'
@@ -565,20 +563,11 @@ async function pushToServer(
           : []
     ];
     const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
-    const managedBlocks = managedFindingsForServer(config, updated.manifest, updated.resolved.managedFindings, includeState);
-    includeWarnings.push(...managedBlocks.map(managedFindingWarning));
     const blockedPushSkills = options.crossServerPushChoices
       ? crossServerPushBlocks(serverName, options.crossServerPushChoices, updated.manifest, updated.remoteUnreadable)
       : undefined;
     const included = (skill: string): boolean => inPushSet(skill) && direction(skill) !== 'pull' && !blockedPushSkills?.has(skill);
     const savedReceiverBackup = await loadReceiverBackupIfExists(homeDir, serverName);
-    const deferRemoteLinks = updated.resolved.managedFindings.size > 0;
-    if (deferRemoteLinks) {
-      includeWarnings.push({
-        code: 'remote-links-deferred',
-        detail: `Remote agent links and their configuration on ${serverName} ${options.dryRun ? 'would be' : 'were'} left unchanged to protect managed copies with Git metadata: ${[...updated.resolved.managedFindings.keys()].join(', ')}. Inspect and preserve the local copies before retrying.`
-      });
-    }
     let receiverBackup = savedReceiverBackup;
     if (!savedReceiverBackup && options.dryRun) {
       includeWarnings.push({
@@ -586,7 +575,7 @@ async function pushToServer(
         detail: 'This dry-run is not constrained by the receiver link matrix; a first push may push fewer skills.'
       });
     }
-    if (!deferRemoteLinks && receiverBackup) {
+    if (receiverBackup) {
       const mergedBackup = mergeConfiguredLinksIntoReceiverBackup(
         receiverBackup,
         config.links,
@@ -599,7 +588,7 @@ async function pushToServer(
         if (options.dryRun !== true) await saveReceiverBackup(homeDir, mergedBackup);
         receiverBackup = mergedBackup;
       }
-    } else if (!deferRemoteLinks) {
+    } else {
       const initialBackup = createEmptyReceiverBackup(serverName);
       initialBackup.remote_agents = { ...server.remote_agents };
       const seededBackup = mergeConfiguredLinksIntoReceiverBackup(
@@ -689,7 +678,6 @@ async function pushToServer(
         skipped_skills: uniqueSorted([
           ...pullSkills,
           ...updated.remoteUnreadable,
-          ...managedBlocks.map(({ name }) => name),
           ...(blockedPushSkills ?? []),
           ...(options.onConflict === 'skip' ? conflictedSkills : [])
         ]),
@@ -697,7 +685,6 @@ async function pushToServer(
         manifest,
         deleted_skills: pushPlan.deletions,
         ...(includeWarnings.length === 0 ? {} : { warnings: includeWarnings }),
-        ...(deferRemoteLinks ? { remote_links_deferred: true as const } : {}),
         ...(updated.remoteState ? { remote_state: updated.remoteState } : {})
       };
       if (options.json !== true) {
@@ -803,9 +790,7 @@ async function pushToServer(
 
     const observedManifest = rerecordInSync(manifest, updated.observedRemoteHashes, blockedPushSkills);
     const finalizedManifest = finalizeDeletedSkills(finalizePushedSkills(observedManifest, pushedSkills, updated.updatedAt), deletedSkills, updated.updatedAt);
-    // The receiver applies the whole link matrix; only the manifest can be published without touching protected links.
-    if (deferRemoteLinks) await pushManifest(server, finalizedManifest, runtime);
-    else await finishPush(server, runtime, finalizedManifest, receiverConfig, { preserveRemoteSkills });
+    await finishPush(server, runtime, finalizedManifest, receiverConfig, { preserveRemoteSkills });
     await persistManifestState(homeDir, updated.previousManifest, finalizedManifest, updated.updatedAt);
 
     return {
@@ -814,11 +799,9 @@ async function pushToServer(
       deleted_skills: deletedSkills,
       ...(includeWarnings.length === 0 ? {} : { warnings: includeWarnings }),
       ...(failed.length === 0 ? {} : { failed }),
-      ...(deferRemoteLinks ? { remote_links_deferred: true as const } : {}),
       skipped_skills: uniqueSorted([
         ...pullSkills,
         ...updated.remoteUnreadable,
-        ...managedBlocks.map(({ name }) => name),
         ...(blockedPushSkills ?? []),
         ...(options.onConflict === 'skip' ? conflictedSkills : [])
       ]),
@@ -838,11 +821,9 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const runtime = options.runtime ?? createTransportRuntime();
   const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
   if (updated.remoteUnknown && options.json !== true) console.log(`  warning: remote-state-unknown: no syncskill receiver on ${serverName}; a dry run does not install one`);
-  const managedBlocks = managedFindingsForServer(config, updated.manifest, updated.resolved.managedFindings);
   const pullWarnings = [
     ...invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames),
-    ...remoteUnverifiableWarnings(updated.remoteUnreadable),
-    ...managedBlocks.map(managedFindingWarning)
+    ...remoteUnverifiableWarnings(updated.remoteUnreadable)
   ];
   const policy = resolveSingleServerConflictPolicy(config.conflict_resolution, options.onConflict);
   const skippedCrossServerSkills = new Set(options.skipPullSkillsByServer?.[serverName] ?? []);
@@ -873,10 +854,10 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   };
   const emptyDestination = (skill: string) => updated.resolved.emptyManaged.has(skill) && !updated.resolved.skills.has(skill);
   const canWriteEmptyDestination = (skill: string, target: string) => !emptyDestination(skill) ||
-    (emptyRecovery(skill) && readdir(target).then((entries) => entries.length === 0, () => false));
+    (emptyRecovery(skill) && hasSkillContent(target).then((content) => !content, () => false));
   const unverifiedPulls = Object.entries(manifest.skills).flatMap(([skill, state]) =>
     state.remote_presence !== 'unverifiable' && state.local_presence === 'unverifiable' &&
-      !updated.resolved.managedFindings.has(skill) && state.remote_hash !== null && state.remote_hash !== state.recorded_hash ? [skill] : []);
+      state.remote_hash !== null && state.remote_hash !== state.recorded_hash ? [skill] : []);
 
   const selectedPullSkills = uniqueSorted([
     ...listSkillsByDirection(manifest, 'pull'),
@@ -933,7 +914,6 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     ...skippedConflictSkills,
     ...[...directionSkipped],
     ...updated.remoteUnreadable,
-    ...managedBlocks.map(({ name }) => name),
     ...blocked
   ]);
 
@@ -1019,16 +999,22 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
     ? await backupPullTargets(homeDir, serverName, affectedSkills, targets)
     : [];
 
+  const keptTrees: Array<{ skill: string; path: string | null }> = [];
   if (pulledContentSkills.length > 0) {
     await assertTargets(pulledContentSkills);
     const pullTransfers = pulledContentSkills.map((skill) => ({ skill, targetDir: targets.get(skill)! }));
     const transferred = await pullSkillDirectories(server, pullTransfers, runtime);
+    keptTrees.push(...transferred.kept);
     if (transferred.failed.length > 0) throw transferred.failed[0].error;
   }
 
   for (const skill of deletedSkillsForExecution) {
     await assertTargets([skill]);
-    await rm(targets.get(skill)!, { recursive: true, force: true });
+    keptTrees.push({ skill, path: await discardSkillTree(targets.get(skill)!, skill) });
+  }
+
+  for (const { skill, path } of keptTrees) {
+    if (path !== null) pullWarnings.push({ code: 'git-metadata-kept', detail: `${skill}: the replaced copy held .git and was kept at ${path}`, path });
   }
 
   const localHashes = pulledContentSkills.length === 0 && deletedSkillsForExecution.length === 0 ? {} : (await buildLocalState(homeDir)).hashes;
@@ -1575,20 +1561,6 @@ function invalidIncludeWarnings(config: SyncSkillConfig, serverName: string): Pu
   }];
 }
 
-export function managedFindingsForServer(
-  config: SyncSkillConfig,
-  manifest: ServerManifest,
-  findings: ReadonlyMap<string, ManagedSkillFinding>,
-  include = includeStateOf(config, manifest.server)
-): ManagedSkillFinding[] {
-  return [...findings.values()].filter(({ name }) => Object.hasOwn(manifest.skills, name) ||
-    include.kind === 'unset' || (include.kind === 'list' && include.skills.has(name)));
-}
-
-function managedFindingWarning({ reason, name, path }: ManagedSkillFinding): PushWarning {
-  return { code: reason, detail: name, path };
-}
-
 function remoteUnverifiableWarnings(skills: string[]): PushWarning[] {
   return skills.map((detail) => ({ code: 'remote-unverifiable', detail }));
 }
@@ -1607,7 +1579,7 @@ function includeStateOf(config: SyncSkillConfig, serverName: string): IncludeSta
     const skills = new Set(include.skills);
     // Tester #449: an explicitly empty include means "this server carries no skills", which is not the same statement as
     // "delete whatever is there". Reachable only by hand-editing the config (the UI unsets instead), and it used to
-    // authorise `ssh rm -rf` of every remote skill.
+    // authorise the removal of every remote skill.
     return skills.size === 0 ? { kind: 'empty' } : { kind: 'list', skills };
   }
   const linkNames = Object.keys(config.links).filter(isValidSkillName);
@@ -1658,9 +1630,6 @@ function finalizeDeletedSkills(manifest: ServerManifest, skills: string[], updat
 
 /** One warning, one line, in both the dry-run plan and a real push's output (tester #477). */
 export function formatPushWarning(warning: PushWarning): string {
-  if (warning.code === MANAGED_GIT_METADATA && warning.path !== undefined) {
-    return `  warning: ${warning.code}: ${escapeTerminalText(managedSkillFindingMessage(warning.detail))} ${escapeTerminalText(warning.path)}. ${MANAGED_SKILL_RECOVERY}`;
-  }
   return `  warning: ${warning.code}: ${warning.detail}`;
 }
 

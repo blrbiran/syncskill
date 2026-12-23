@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, rm, writeFile, readFile, access } from 'node:fs/promises';
+import { mkdir, rm, writeFile, readFile, readdir, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -453,6 +453,9 @@ describe('update --force source handling', () => {
         await saveSkillsRegistryV2(homeDir, registry);
 
         await writeFile(join(skillsDir, 'http-skill', 'SKILL.md'), '# HTTP local edit\n');
+        // Orca #629: an installed copy may hold a repository from an older version; an update sets it aside whole.
+        await mkdir(join(skillsDir, 'http-skill', '.git'));
+        await writeFile(join(skillsDir, 'http-skill', '.git', 'HEAD'), 'ref: refs/heads/mine\n');
 
         await writeFile(join(sourceDir, 'skills', 'http-skill', 'SKILL.md'), '# HTTP v2\n');
         const updatedArchiveFile = join(homeDir, 'http-source-v2.tar.gz');
@@ -498,6 +501,10 @@ describe('update --force source handling', () => {
         const backupDir = join(syncDir, '.backups', 'sources', 'http-source', 'pre-update');
         await expect(readFile(join(backupDir, 'http-skill', 'SKILL.md'), 'utf8')).resolves.toBe('# HTTP local edit\n');
         await expect(readFile(join(skillsDir, 'http-skill', 'SKILL.md'), 'utf8')).resolves.toBe('# HTTP v2\n');
+        await expect(access(join(skillsDir, 'http-skill', '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
+        const [keptName] = await readdir(join(syncDir, 'replaced'));
+        await expect(readFile(join(syncDir, 'replaced', keptName!, 'SKILL.md'), 'utf8')).resolves.toBe('# HTTP local edit\n');
+        await expect(readFile(join(syncDir, 'replaced', keptName!, '.git', 'HEAD'), 'utf8')).resolves.toBe('ref: refs/heads/mine\n');
 
         const cleanArchiveFile = join(homeDir, 'http-source-v3.tar.gz');
         await writeFile(join(sourceDir, 'skills', 'http-skill', 'SKILL.md'), '# HTTP v3\n');

@@ -274,7 +274,7 @@ describe('git checkout on demand (#629)', { timeout: 60_000 }, () => {
     // Mutation: cp recursively without filtering -> the managed payload is a second checkout.
     expect((await readdir(root)).some((name) => name.toLowerCase() === '.git')).toBe(false);
     expect(await exists(join(checkout, '.git'))).toBe(true);
-    expect(await hashSkillDirectory(root)).toBe(await hashSkillDirectory(checkout, { excludeGitMetadata: true }));
+    expect(await hashSkillDirectory(root)).toBe(await hashSkillDirectory(checkout));
   });
 
   it('update moves a rebuilt checkout to the branch head and records it', async () => {

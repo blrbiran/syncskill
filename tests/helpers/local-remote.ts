@@ -109,7 +109,7 @@ export function remoteWrites(calls: string[]): string[] {
     / finish-push$/.test(call) || // Orca #644: the manifest, config and link writes of a push are this one call
 
     / apply(?:-preserving-skills|-links-only(?: --preserve-remote-skills)?)?$/.test(call) ||
-    / rm -rf /.test(call) ||
+    / (?:rm -rf|remove-skills) /.test(call) ||
     / promote-skills? /.test(call) ||
     / import-skill /.test(call)
   );

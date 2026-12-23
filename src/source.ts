@@ -19,7 +19,8 @@ import {
   getHttpBaselineV2,
   setHttpBaselineV2,
 } from './core/skills-registry.js';
-import { hashSkillDirectory, isGitMetadata } from './core/manifest.js';
+import { hashSkillDirectory } from './core/manifest.js';
+import { discardSkillTree, isGitMetadata } from './utils/skill-tree.js';
 import { isValidSkillName } from './core/skill-name.js';
 import { backupDirtySkillsToSidecar, getSidecarBackupDir } from './utils/backup.js';
 import { execFileAsync, isNotFoundError, pathExists, resolveHomePath, writeJsonAtomic } from './utils/utils.js';
@@ -2065,7 +2066,7 @@ async function removeStaleSkills(
         continue;
       }
 
-      await rm(targetDir, { recursive: true, force: true });
+      await discardSkillTree(targetDir, staleSkill);
       delete ownershipState.owners[staleSkill];
       continue;
     }
@@ -2093,7 +2094,7 @@ async function copySkillDirectory(sourceDir: string, targetDir: string): Promise
   const hadTarget = await pathExists(targetDir);
 
   await rm(stagingDir, { recursive: true, force: true });
-  await rm(backupDir, { recursive: true, force: true });
+  await discardSkillTree(backupDir, targetName);
 
   try {
     await cp(sourceDir, stagingDir, { recursive: true, verbatimSymlinks: true, filter: (path) => path === sourceDir || !isGitMetadata(basename(path)) });
@@ -2113,7 +2114,7 @@ async function copySkillDirectory(sourceDir: string, targetDir: string): Promise
     }
   } finally {
     await rm(stagingDir, { recursive: true, force: true });
-    await rm(backupDir, { recursive: true, force: true });
+    await discardSkillTree(backupDir, targetName);
   }
 }
 
@@ -2124,7 +2125,7 @@ async function recreateSymlink(sourceDir: string, targetDir: string): Promise<vo
     return;
   }
 
-  await rm(targetDir, { recursive: true, force: true });
+  await discardSkillTree(targetDir, basename(targetDir));
   await symlink(sourceDir, targetDir, 'dir');
 }
 

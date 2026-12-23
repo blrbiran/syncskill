@@ -1,9 +1,10 @@
 import { cp, link, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { hashSkillDirectory } from './core/manifest.js';
 import { isValidSkillName } from './core/skill-name.js';
 import { resolveConfiguredSkillSourceDir } from './linker.js';
 import { listSources, loadSkillOwnershipState, loadSourceState } from './source.js';
+import { isGitMetadata } from './utils/skill-tree.js';
 
 const LOCK_FILE_NAME = 'syncskill-lock.json';
 
@@ -78,7 +79,9 @@ export async function injectSkills(
   const placed: string[] = [];
   try {
     for (const skill of skills) {
-      await cp(sourceDirs.get(skill)!, join(staging, skill), { recursive: true, dereference: true });
+      await cp(sourceDirs.get(skill)!, join(staging, skill), {
+        recursive: true, dereference: true, filter: (path) => path === sourceDirs.get(skill) || !isGitMetadata(basename(path))
+      });
     }
     for (const skill of skills) {
       await rename(join(staging, skill), join(target, skill));

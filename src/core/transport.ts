@@ -5,7 +5,8 @@ import { lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, w
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { type ConfiguredServer } from '../config/config.js';
-import { createEmptyManifest, GIT_METADATA_RSYNC_PATTERN, isGitMetadata, isLegacyManifestVersion, isRepresentableGitEntry, legacyVersionTag, rebuildRemoteManifestFromHashes, serializeManifest, type ServerManifest } from './manifest.js';
+import { discardSkillTree, holdsGitMetadata, isGitMetadata } from '../utils/skill-tree.js';
+import { createEmptyManifest, GIT_METADATA_RSYNC_PATTERN, isLegacyManifestVersion, isRepresentableGitEntry, legacyVersionTag, rebuildRemoteManifestFromHashes, serializeManifest, type ServerManifest } from './manifest.js';
 import { execFileAsync } from '../utils/utils.js';
 import { isValidSkillName } from './skill-name.js';
 
@@ -873,8 +874,8 @@ export async function deleteRemoteSkills(
     }
   }
 
-  const paths = skills.map(skill => quoteRemotePath(`${remoteSkillsDir(server)}/${skill}`));
-  await runtime.exec('ssh', buildSshArgs(server, ['rm', '-rf', ...paths]));
+  // The receiver removes them: a tree that holds `.git` is set aside there, not deleted (spec 2026-12-23 rule 3).
+  await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'remove-skills', ...skills.map(quoteRemotePath)]));
 }
 
 export interface RemoteTakeoverAction {
@@ -1339,12 +1340,13 @@ function validateSymlinkTarget(targetDir: string, linkPath: string, target: stri
   }
 }
 
+/** Answers where the replaced tree was kept because it held `.git`, or null. */
 export async function pullSkillDirectory(
   server: ConfiguredServer,
   skill: string,
   targetDir: string,
   runtime: TransportRuntime
-): Promise<void> {
+): Promise<string | null> {
   if (!SAFE_SKILL_NAME.test(skill)) throw new Error(`Invalid skill name: ${skill}`);
   try {
     await mkdir(dirname(targetDir), { recursive: true });
@@ -1355,7 +1357,7 @@ export async function pullSkillDirectory(
       buildRsyncArgs(server, `${buildSshTarget(server)}:${quoteRemotePath(`${remoteSkillsDir(server)}/${skill}/`)}`, `${targetDir}/`, { delete: true }),
       {}
     );
-    return;
+    return null;
   } catch (error) {
     if (!shouldFallbackFromRsync(error)) {
       throw error;
@@ -1370,20 +1372,27 @@ export async function pullSkillDirectory(
     if ([...Object.keys(files), ...Object.keys(symlinks)].some((path) => path.split('/').some(isGitMetadata))) {
       throw new Error(`E_REMOTE_TRANSPORT: ${skill} has Git metadata, not a clean remote skill`);
     }
-    await rm(targetDir, { recursive: true, force: true });
-    await mkdir(targetDir, { recursive: true });
+    // Built beside the target and renamed in, so a payload that is refused half way leaves the old tree live.
+    const staged = join(dirname(targetDir), `.pull.staging-${randomUUID()}`);
+    try {
+      await mkdir(staged, { recursive: true });
+      for (const [relativePath, base64] of Object.entries(files)) {
+        const destination = resolveSkillDestination(staged, relativePath);
+        await mkdir(dirname(destination), { recursive: true });
+        await writeFile(destination, Buffer.from(base64, 'base64'));
+      }
 
-    for (const [relativePath, base64] of Object.entries(files)) {
-      const destination = resolveSkillDestination(targetDir, relativePath);
-      await mkdir(dirname(destination), { recursive: true });
-      await writeFile(destination, Buffer.from(base64, 'base64'));
-    }
-
-    for (const [relativePath, target] of Object.entries(symlinks)) {
-      const destination = resolveSkillDestination(targetDir, relativePath);
-      validateSymlinkTarget(targetDir, relativePath, target);
-      await mkdir(dirname(destination), { recursive: true });
-      await symlink(target, destination);
+      for (const [relativePath, target] of Object.entries(symlinks)) {
+        const destination = resolveSkillDestination(staged, relativePath);
+        validateSymlinkTarget(staged, relativePath, target);
+        await mkdir(dirname(destination), { recursive: true });
+        await symlink(target, destination);
+      }
+      const kept = await discardSkillTree(targetDir, skill);
+      await rename(staged, targetDir);
+      return kept;
+    } finally {
+      await rm(staged, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 }
@@ -1395,6 +1404,8 @@ export interface PullTransfer {
 
 export interface PullTransferResult {
   pulled: string[];
+  /** Replaced copies that held `.git`, and where they are now (spec 2026-12-23 rule 3). */
+  kept: Array<{ skill: string; path: string }>;
   failed: Array<{ skill: string; error: unknown }>;
 }
 
@@ -1410,9 +1421,11 @@ export async function pullSkillDirectories(
   runtime: TransportRuntime
 ): Promise<PullTransferResult> {
   const outcome = new Map<string, { ok: true } | { ok: false; error: unknown }>();
+  const kept: PullTransferResult['kept'] = [];
+  const keep = (skill: string, path: string | null): void => { if (path !== null) kept.push({ skill, path }); };
   const one = async ({ skill, targetDir }: PullTransfer): Promise<void> => {
     try {
-      await pullSkillDirectory(server, skill, targetDir, runtime);
+      keep(skill, await pullSkillDirectory(server, skill, targetDir, runtime));
       outcome.set(skill, { ok: true });
     } catch (error) {
       outcome.set(skill, { ok: false, error });
@@ -1428,7 +1441,8 @@ export async function pullSkillDirectories(
     if (SAFE_SKILL_NAME.test(transfer.skill) && basename(dir) === transfer.skill && (batch.length === 0 || dirname(batch[0].targetDir.replace(/\/+$/, '')) === parent)) batch.push(transfer);
     else single.push(transfer);
   }
-  if (batch.length < 2) single.unshift(...batch.splice(0));
+  // One skill alone is cheaper in place, but in place rsync cannot set aside a tree that holds `.git`.
+  if (batch.length === 1 && !await holdsGitMetadata(batch[0].targetDir)) single.unshift(...batch.splice(0));
   if (batch.length > 0) {
     const root = join(dirname(batch[0].targetDir.replace(/\/+$/, '')), `.pull.staging-${randomUUID()}`);
     try {
@@ -1441,7 +1455,7 @@ export async function pullSkillDirectories(
       for (const { skill, targetDir } of batch) {
         const staged = join(root, skill);
         try {
-          await rm(targetDir, { recursive: true, force: true });
+          keep(skill, await discardSkillTree(targetDir, skill));
           await mkdir(dirname(targetDir), { recursive: true });
           await rename(staged, targetDir);
           outcome.set(skill, { ok: true });
@@ -1465,7 +1479,7 @@ export async function pullSkillDirectories(
     if (result?.ok === true) pulled.push(skill);
     else if (result !== undefined) failed.push({ skill, error: result.error });
   }
-  return { pulled, failed };
+  return { pulled, kept, failed };
 }
 
 interface SkillData {
