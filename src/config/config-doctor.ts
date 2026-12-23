@@ -10,6 +10,7 @@ import {
   scanConfiguredSourceSkills, type SourceSkillScan
 } from '../source.js';
 import { isNotFoundError, pathExists } from '../utils/utils.js';
+import { printText } from '../cli/output.js';
 import { escapeTerminalText, hasTerminalControl } from '../cli/terminal-text.js';
 import { isValidSkillName } from '../core/skill-name.js';
 import {
@@ -865,9 +866,9 @@ export async function autoDiagnoseConfig(
     if (reportIssue) {
       reportIssue(message);
     } else {
-      console.error(message);
+      printText(message, 'error');
       if (!report.canProceed) {
-        console.error('Run `syncskill doctor --fix` to repair.');
+        printText('Run `syncskill doctor --fix` to repair.', 'error');
       }
     }
   }

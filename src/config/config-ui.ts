@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { checkbox, confirm, input, select } from '@inquirer/prompts';
 import { ExitPromptError } from '@inquirer/core';
 
+import { printText } from '../cli/output.js';
 import type { ConflictResolution, SyncSkillConfig } from './config.js';
 import { loadConfig, saveConfig } from './config.js';
 
@@ -301,17 +302,17 @@ async function editSingleServer(
     }
 
     if (result.value === 'test') {
-      console.log(`Testing connection to ${serverName}...`);
+      printText(`Testing connection to ${serverName}...`);
       try {
         const results = await probeServer(homeDir, serverName);
         for (const probe of results) {
-          console.log(`  ${probe.check}: ${probe.ok ? 'OK' : 'FAILED'}`);
+          printText(`  ${probe.check}: ${probe.ok ? 'OK' : 'FAILED'}`);
           if (!probe.ok && probe.detail) {
-            console.log(`    Detail: ${probe.detail}`);
+            printText(`    Detail: ${probe.detail}`);
           }
         }
       } catch (error) {
-        console.log(`  Error: ${(error as Error).message}`);
+        printText(`  Error: ${(error as Error).message}`);
       }
     }
   }
@@ -393,8 +394,8 @@ export async function editServers(config: SyncSkillConfig, prompts: PromptApi, h
       // Show warning when exiting if server count crossed from <3 to ≥3
       const finalServerCount = Object.keys(config.servers).length;
       if (initialServerCount < SLOW_REFRESH_SERVER_THRESHOLD && finalServerCount >= SLOW_REFRESH_SERVER_THRESHOLD) {
-        console.log('\nNote: With 3+ servers, auto-refresh may be slow.');
-        console.log('Use --no-refresh to skip, then run `syncskill refresh` manually.\n');
+        printText('\nNote: With 3+ servers, auto-refresh may be slow.');
+        printText('Use --no-refresh to skip, then run `syncskill refresh` manually.\n');
       }
       return;
     }
@@ -410,21 +411,21 @@ export async function editServers(config: SyncSkillConfig, prompts: PromptApi, h
       let defaultIdentityFile = '';
 
       if (sshConfig) {
-        console.log(`Found SSH config for "${name}":`);
+        printText(`Found SSH config for "${name}":`);
         if (sshConfig.hostname) {
-          console.log(`  HostName: ${sshConfig.hostname}`);
+          printText(`  HostName: ${sshConfig.hostname}`);
           defaultHost = sshConfig.hostname;
         }
         if (sshConfig.user) {
-          console.log(`  User: ${sshConfig.user}`);
+          printText(`  User: ${sshConfig.user}`);
           defaultUser = sshConfig.user;
         }
         if (sshConfig.port) {
-          console.log(`  Port: ${sshConfig.port}`);
+          printText(`  Port: ${sshConfig.port}`);
           defaultPort = String(sshConfig.port);
         }
         if (sshConfig.identityFile) {
-          console.log(`  IdentityFile: ${sshConfig.identityFile}`);
+          printText(`  IdentityFile: ${sshConfig.identityFile}`);
           defaultIdentityFile = sshConfig.identityFile;
         }
       }
@@ -450,8 +451,8 @@ export async function editServers(config: SyncSkillConfig, prompts: PromptApi, h
       // Show hint when adding 3rd+ server
       const serverCount = Object.keys(config.servers).length;
       if (serverCount >= SLOW_REFRESH_SERVER_THRESHOLD) {
-        console.log('\nNote: With 3+ servers, auto-refresh may be slow.');
-        console.log('Use --no-refresh to skip, then run `syncskill refresh` manually.\n');
+        printText('\nNote: With 3+ servers, auto-refresh may be slow.');
+        printText('Use --no-refresh to skip, then run `syncskill refresh` manually.\n');
       }
 
       continue;
@@ -521,7 +522,7 @@ async function editRemote(config: SyncSkillConfig, homeDir: string): Promise<voi
   const servers = Object.keys(config.servers);
 
   if (servers.length === 0) {
-    console.log('No servers configured. Add remotes first with "syncskill remote".');
+    printText('No servers configured. Add remotes first with "syncskill remote".');
     return;
   }
 
@@ -632,9 +633,9 @@ async function editSources(homeDir: string, prompts: PromptApi): Promise<void> {
     }
 
     if (result.value === 'update-all') {
-      console.log('Updating all sources...');
+      printText('Updating all sources...');
       await updateAllSources(homeDir);
-      console.log('Done.');
+      printText('Done.');
       continue;
     }
 
@@ -653,9 +654,9 @@ async function editSources(homeDir: string, prompts: PromptApi): Promise<void> {
     }
 
     if (actionResult.value === 'update') {
-      console.log(`Updating source: ${sourceName}...`);
+      printText(`Updating source: ${sourceName}...`);
       await updateSource(homeDir, sourceName);
-      console.log('Done.');
+      printText('Done.');
       continue;
     }
 
@@ -667,7 +668,7 @@ async function editSources(homeDir: string, prompts: PromptApi): Promise<void> {
 
       if (confirmed) {
         await removeSource(homeDir, sourceName, { action: RemovalAction.RemoveConfigKeepFiles });
-        console.log(`Removed source: ${sourceName}`);
+        printText(`Removed source: ${sourceName}`);
       }
     }
   }

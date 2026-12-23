@@ -7,6 +7,7 @@ import { checkbox, select, confirm } from '@inquirer/prompts';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import { createRequire } from 'node:module';
 import { createOutput, setGlobalOutput, getGlobalOutput, printText } from './cli/index.js';
+import { escapeTerminalText } from './cli/terminal-text.js';
 import { canPromptInteractively, isNonInteractive, loadEnvConfig, mergeWithFlags } from './cli/env.js';
 import { ExitCode, errorCodeToExitCode } from './cli/exit-codes.js';
 import { createPlan, addAction, serializePlan, type Plan } from './cli/plan.js';
@@ -17,7 +18,6 @@ interface SelectServersOptions {
   all?: boolean;
   yes?: boolean;
   noInteractive?: boolean;
-  json?: boolean;
 }
 
 async function selectTargetServers(
@@ -39,25 +39,18 @@ async function selectTargetServers(
   }
 
   if (allServers.length === 0) {
-    if (options.json) {
-      return failWithOutputError('E_CONFIG_NO_SERVERS', 'No servers configured.', 'Use `syncskill remote add` to configure a remote');
-    }
-    console.error('No servers configured.');
-    getGlobalOutput().exit(ExitCode.CONFIG_ERROR);
-    return null; // unreachable, but satisfies TypeScript
+    return failWithOutputError('E_CONFIG_NO_SERVERS', 'No servers configured.', 'Use `syncskill remote add` to configure a remote', 'No servers configured.');
   }
 
   if (allServers.length === 1 || options.yes) {
     return allServers;
   }
 
-  if (options.json) {
-    return failForNoInteractive('Pass a server name, --all, or -y where supported');
-  }
   if (options.noInteractive) {
-    console.error('Error: This command requires interactive input. Use --no-interactive only with non-interactive commands.');
-    getGlobalOutput().exit(ExitCode.NEEDS_INPUT);
-    return null;
+    return failForNoInteractive(
+      'Pass a server name, --all, or -y where supported',
+      'Error: This command requires interactive input. Use --no-interactive only with non-interactive commands.'
+    );
   }
 
   const message = action === 'push'
@@ -80,7 +73,7 @@ async function selectTargetServers(
   }
 
   if (selected.length === 0) {
-    console.log('No servers selected. Cancelled.');
+    printText('No servers selected. Cancelled.');
     return null;
   }
 
@@ -344,14 +337,16 @@ async function executeRemoveAllSkillLinks(
   const agents = getLinkedAgentsForSkill(config, skill);
 
   if (agents.length === 0 && behavior.showNoLinksMessage) {
-    console.log(`No links found for "${skill}".`);
+    printText(`No links found for "${skill}".`);
+    getGlobalOutput().setResultSummary({ skill, unlinked_agents: [] });
     return;
   }
 
   if (options.dryRun) {
     for (const line of behavior.getDryRunLines(skill, agents)) {
-      console.log(line);
+      printText(line);
     }
+    getGlobalOutput().setResultSummary({ skill, dry_run: true, unlinked_agents: agents });
     return;
   }
 
@@ -363,13 +358,14 @@ async function executeRemoveAllSkillLinks(
       default: false,
     });
     if (!confirmed) {
-      console.log('Cancelled.');
+      printText('Cancelled.');
       return;
     }
   }
 
   await removeAllSkillLinks(homeDir, skill, config);
   logLinkRemovalSummary(skill, agents);
+  getGlobalOutput().setResultSummary({ skill, dry_run: false, unlinked_agents: agents });
 }
 
 async function removeReceiverAgentLinks(homeDir: string, serverName: string, agentName: string): Promise<{
@@ -443,66 +439,40 @@ function emitReceiverBackupNoOp(serverName: string): void {
   output.info(formatNoReceiverBackupNoOp(serverName));
 }
 
-function emitReceiverBackupNoOpResult(program: Command, serverName: string, op: string): void {
+function emitReceiverBackupNoOpResult(serverName: string, op: string): void {
   emitReceiverBackupNoOp(serverName);
-  if (hasJsonOutputEnabled(program)) {
-    getGlobalOutput().setResultSummary({
-      server: serverName,
-      op,
-      noop: true,
-      reason: 'receiver-backup-missing'
-    });
-  }
+  getGlobalOutput().setResultSummary({
+    server: serverName,
+    op,
+    noop: true,
+    reason: 'receiver-backup-missing'
+  });
 }
 
 function emitReceiverBackupMutationResult(
-  program: Command,
   backup: ReceiverBackupSnapshot,
   payload: { server: string; op: string; before: Record<string, unknown>; after: Record<string, unknown> },
   formatLines: (backup: ReceiverBackupSnapshot) => string[]
 ): void {
-  if (hasJsonOutputEnabled(program)) {
-    getGlobalOutput().setResultSummary({
-      data: JSON.parse(JSON.stringify(payload)) as Record<string, unknown>
-    });
-    return;
-  }
-
+  getGlobalOutput().setResultSummary({
+    data: JSON.parse(JSON.stringify(payload)) as Record<string, unknown>
+  });
   for (const line of formatLines(backup)) {
-    console.log(line);
+    printText(line);
   }
 }
 
 function logLinkRemovalSummary(skill: string, agents: string[]): void {
-  console.log(`✓ Unlinked ${skill} from all agents (${agents.join(', ')})`);
-  console.log(`✓ Removed "${skill}" from config links.`);
+  printText(`✓ Unlinked ${skill} from all agents (${agents.join(', ')})`);
+  printText(`✓ Removed "${skill}" from config links.`);
 }
 
 function hasJsonOutputEnabled(program: Command): boolean {
-  return program.opts<{ json?: boolean }>().json === true;
-}
-
-/**
- * Tester #521: `scan` and `update` print their human report from several layers (`updateAllSources` in source.ts writes
- * twenty lines of its own). Under `--json` the contract is one JSON document on stdout, so those prints are swallowed for
- * the duration and the command emits a single result event afterwards. The originals are always restored, including when
- * the wrapped command throws.
- */
-async function withHumanOutputSilenced<T>(run: () => Promise<T>, warnings?: string[]): Promise<T> {
-  const original = { log: console.log, error: console.error, warn: console.warn, info: console.info };
-  const noop = (): void => undefined;
-  // What would have gone to stderr is kept for the result event's `warnings` instead of being dropped.
-  const keep = (...args: unknown[]): void => { warnings?.push(args.map(String).join(' ')); };
-  console.log = noop; console.error = keep; console.warn = keep; console.info = noop;
-  try {
-    return await run();
-  } finally {
-    Object.assign(console, original);
-  }
+  return program.opts<{ json?: boolean }>().json === true || loadEnvConfig().json;
 }
 
 function shouldSkipLinkRemovalPrompt(program: Command, options: { yes?: boolean }): boolean {
-  return options.yes === true || isNoInteractive(program) === true || hasJsonOutputEnabled(program);
+  return options.yes === true || isNoInteractive(program) === true;
 }
 
 function shouldSkipInstallPreflight(command: Command): boolean {
@@ -762,10 +732,9 @@ function formatPushRows(result: PushResult): string[] {
   ];
 }
 
-function formatSkillRows(action: 'pull', result: PullResult): string[];
-function formatSkillRows(action: 'push', result: PushResult): string[];
-function formatSkillRows(action: 'pull' | 'push', result: PullResult | PushResult): string[] {
-  return action === 'pull' ? formatPullRows(result as PullResult) : formatPushRows(result as PushResult);
+function printSkillRows(...args: ['pull', PullResult] | ['push', PushResult]): void {
+  const lines = args[0] === 'pull' ? formatPullRows(args[1]) : formatPushRows(args[1]);
+  for (const line of lines) printText(escapeTerminalText(line, { keepLayout: true }));
 }
 
 /** Spec 2026-12-02 §5.3: a read-only result names its remote state as the cache, as of the oldest server's last read.
@@ -955,9 +924,10 @@ function refuseAcceptEmpty(command: string, server: string | undefined): never {
   );
 }
 
+/** --json counts: a prompt would draw on the stdout that carries the events. */
 function isNoInteractive(program: Command): true | undefined {
   const options = program.opts<{ noInteractive?: boolean; interactive?: boolean }>();
-  return options.noInteractive === true || options.interactive === false ? true : undefined;
+  return options.noInteractive === true || options.interactive === false || hasJsonOutputEnabled(program) ? true : undefined;
 }
 
 function isStrictMode(): boolean {
@@ -970,8 +940,7 @@ function isYesDestructiveEnabled(program: Command): boolean {
 }
 
 function ensureDestructiveVerbAllowed(program: Command, verb: string, options: { yes?: boolean }): void {
-  const rootOptions = program.opts<{ json?: boolean }>();
-  const requiresNonInteractiveOverride = options.yes === true || isNoInteractive(program) === true || rootOptions.json === true;
+  const requiresNonInteractiveOverride = options.yes === true || isNoInteractive(program) === true;
 
   if (!requiresNonInteractiveOverride || isYesDestructiveEnabled(program)) {
     return;
@@ -1043,11 +1012,14 @@ function hasSuccessfulSyncTarget(result: { pull: PullResult; push: PushResult })
   );
 }
 
-function failForNoInteractive(hint?: string): never {
+function failForNoInteractive(hint?: string, text?: string): never {
   return failWithOutputError(
     'E_NEEDS_INPUT',
     'This command requires interactive input',
-    hint ?? 'Use non-interactive flags or remove --no-interactive'
+    hint ?? (getGlobalOutput().json
+      ? 'Use non-interactive flags, or run it in a terminal without --json'
+      : 'Use non-interactive flags or remove --no-interactive'),
+    text
   );
 }
 
@@ -1075,9 +1047,10 @@ function parseOnDeletion(value: string): 'keep-local' | 'delete' | 'prompt' {
   throw new InvalidArgumentError('Expected one of: keep-local, delete, prompt');
 }
 
-function failWithOutputError(code: string, message: string, hint?: string): never {
+/** `text` replaces the text-mode lines of the error; the JSON event always carries `message` and `hint`. */
+function failWithOutputError(code: string, message: string, hint?: string, text?: string): never {
   const output = getGlobalOutput();
-  return output.exit(output.error(code, message, hint ? { hint } : undefined));
+  return output.exit(output.error(code, message, { ...(hint ? { hint } : {}), ...(text === undefined ? {} : { text }) }));
 }
 
 function parseStructuredError(error: unknown): { code: string; message: string } | null {
@@ -1604,11 +1577,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .option('--no-refresh', 'Skip automatic manifest refresh before commands')
     .configureHelp({
       formatHelp: (cmd, helper) => {
-        const rootOpts = cmd.parent?.opts() ?? cmd.opts();
-        if (rootOpts.json) {
-          const introspection = buildHelpIntrospection(cmd);
-          return JSON.stringify(introspection, null, 2);
-        }
+        // --json is an option of the root program at any depth; one line, so stdout stays JSONL.
+        if (hasJsonOutputEnabled(program)) return `${JSON.stringify(buildHelpIntrospection(cmd))}\n`;
 
         const formatter = Object.getPrototypeOf(helper).formatHelp as (this: object, cmd: Command, helper: object) => string;
         return formatter.call(helper, cmd, helper);
@@ -1752,10 +1722,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
   if (exit) {
     const jsonUsageError = (message: string, command: Command = program): boolean => {
-      const env = loadEnvConfig();
-      if (!hasJsonOutputEnabled(program) && !env.json) return false;
+      if (!hasJsonOutputEnabled(program)) return false;
 
-      const output = createOutput({ json: true, noColor: env.noColor, exit });
+      const output = createOutput({ json: true, noColor: loadEnvConfig().noColor, exit });
       output.setCommand(getCommandPath(command) || command.name());
       return output.exit(output.error('E_USAGE', message));
     };
@@ -1765,9 +1734,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       }
     });
     program.on('beforeAllHelp', ({ error, command }: { error: boolean; command: Command }) => {
-      if (error && command.args.length === 0 && command.commands.length > 0) {
-        jsonUsageError(`Missing subcommand for ${getCommandPath(command) || command.name()}`, command);
-      }
+      if (!error) return;
+      const name = getCommandPath(command) || command.name();
+      jsonUsageError(command.args.length === 0 ? `Missing subcommand for ${name}` : `Unknown command for ${name}: ${command.args.at(-1)}`, command);
     });
   }
 
@@ -1783,6 +1752,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         skipSelf: Boolean(options.skipSelf),
         yes: Boolean(options.yes)
       });
+      getGlobalOutput().setResultSummary({ sync_dir: getSyncPaths(resolvedHomeDir).syncDir });
     });
 
   program
@@ -1891,7 +1861,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
               return available.map((skill) => skill.name);
             }
 
-            console.log(`\nFound ${skills.length} skill(s):\n`);
+            printText(`\nFound ${skills.length} skill(s):\n`);
 
             const selected = await checkbox({
               message: 'Select skills to install:',
@@ -1935,7 +1905,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         });
 
         if (result.planOnly && result.plan) {
-          console.log(serializePlan(result.plan));
+          printText(serializePlan(result.plan));
+          output.setResultSummary({ data: { ...result.plan } });
         }
       } catch (error) {
         return handleInstallCommandError(error);
@@ -1961,11 +1932,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const config = await loadConfig(homeDir);
       // Tester #521: one result event, not a bare JSON object. The config lives under `summary.config` so the envelope
       // shape matches link list / source list (#491) and a reader can tell a success from a refusal by `ok`.
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary({ config });
-        return;
-      }
-      console.log(JSON.stringify(config, null, 2));
+      getGlobalOutput().setResultSummary({ config });
+      printText(JSON.stringify(config, null, 2));
     });
 
   configCommand
@@ -1976,14 +1944,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const current = await loadConfig(homeDir);
 
       if (options.showPaths) {
-        for (const { path, value: configValue } of getConfigPaths(current)) {
-          console.log(`${path}\t${JSON.stringify(configValue)}`);
+        const paths = getConfigPaths(current);
+        for (const { path, value: configValue } of paths) {
+          printText(`${path}\t${JSON.stringify(configValue)}`);
         }
+        getGlobalOutput().setResultSummary({ paths });
         return;
       }
 
       if (key === undefined || value === undefined) {
-        throw new Error('config set requires <key> and <value>, or use --show-paths');
+        return failWithOutputError('E_USAGE', 'config set requires <key> and <value>, or use --show-paths');
       }
 
       try {
@@ -1995,6 +1965,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const parsed = parseConfigValue(value);
       const next = setConfigValue(current, key, parsed);
       await saveConfig(next, homeDir);
+      getGlobalOutput().setResultSummary({ key, value: parsed });
     });
 
   configCommand
@@ -2005,7 +1976,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         return failForNoInteractive();
       }
 
-      console.log('Note: "config link" is deprecated. Use "syncskill link" instead.');
+      printText('Note: "config link" is deprecated. Use "syncskill link" instead.');
       await runConfigUi(resolvedHomeDir, createPromptApi(), { directEntry: 'link' });
     });
 
@@ -2029,13 +2000,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const config = await loadConfig(resolvedHomeDir);
 
       const isDryRun = Boolean(options.dryRun);
-      // Tester #521: under --json the whole report is one result event. The body below prints as it always has; the
-      // prints are swallowed for the JSON case and the envelope is emitted after it completes.
-      const json = hasJsonOutputEnabled(program);
-      const performScan = async () => {
-
       if (isDryRun) {
-        console.log('[dry-run] Scanning for skills...\n');
+        printText('[dry-run] Scanning for skills...\n');
       }
 
       // Discover skills from sources and manual directory. Tester #488: under --sync-dir the home boundary is the
@@ -2048,9 +2014,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       });
 
       if (addedSkills.length > 0) {
-        console.log(isDryRun ? 'Would add new skills from the sync skills directory and configured sources:' : 'Found new skills in the sync skills directory and configured sources:');
+        printText(isDryRun ? 'Would add new skills from the sync skills directory and configured sources:' : 'Found new skills in the sync skills directory and configured sources:');
         for (const skillName of addedSkills) {
-          console.log(`  + ${isDryRun ? 'Would add' : 'Added'} "${skillName}"`);
+          printText(`  + ${isDryRun ? 'Would add' : 'Added'} "${skillName}"`);
         }
       }
 
@@ -2068,14 +2034,14 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       });
 
       if (unmanaged.length > 0) {
-        console.log('\nFound unmanaged skills in agent directories:');
+        printText('\nFound unmanaged skills in agent directories:');
         for (const skill of unmanaged) {
-          console.log(`  ${skill.path}`);
+          printText(`  ${skill.path}`);
         }
 
         if (isDryRun) {
           if (options.migrateUnmanaged) {
-            console.log(`\n[dry-run] Would migrate ${unmanaged.length} skill(s) to ~/.syncskill/skills/`);
+            printText(`\n[dry-run] Would migrate ${unmanaged.length} skill(s) to ~/.syncskill/skills/`);
           }
         } else if (options.migrateUnmanaged) {
           if (isNoInteractive(program)) {
@@ -2096,14 +2062,14 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
               // Check if skill already exists in managed directory
               try {
                 await stat(targetPath);
-                console.log(`  ⚠ Skipping "${skill.name}" - already exists in managed skills`);
+                printText(`  ⚠ Skipping "${skill.name}" - already exists in managed skills`);
                 continue;
               } catch {
                 // Target doesn't exist, safe to copy
               }
 
               await cp(skill.path, targetPath, { recursive: true });
-              console.log(`  ✓ Migrated "${skill.name}"`);
+              printText(`  ✓ Migrated "${skill.name}"`);
             }
 
             // Re-run scan to register migrated skills
@@ -2113,7 +2079,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
             });
           }
         } else {
-          console.log('\nUse `syncskill scan --migrate-unmanaged` to migrate unmanaged skills.');
+          printText('\nUse `syncskill scan --migrate-unmanaged` to migrate unmanaged skills.');
         }
       }
 
@@ -2122,18 +2088,13 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         const registry = await rebuildRegistryV2(resolvedHomeDir, config);
         await saveSkillsRegistryV2(resolvedHomeDir, registry);
       }
-      return {
+      getGlobalOutput().setResultSummary({
         dry_run: isDryRun,
         added: addedSkills,
         unmanaged: unmanaged.map((skill) => ({ name: skill.name, path: skill.path })),
-        migrated: isDryRun ? 0 : undefined
-      };
-      };
-      if (json) {
-        const warnings: string[] = [];
-        getGlobalOutput().setResultSummary({ ...(await withHumanOutputSilenced(performScan, warnings)), warnings });
-      }
-      else await performScan();
+        migrated: isDryRun ? 0 : undefined,
+        warnings: getGlobalOutput().diagnostics
+      });
     });
 
   async function ensureLinkCommandReady(): Promise<SyncSkillConfig> {
@@ -2177,7 +2138,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
   async function applySkillLinks(skill: string, options: { dryRun?: boolean; yes?: boolean }): Promise<void> {
     if (options.dryRun) {
-      console.log(`[dry-run] Would link ${skill}`);
+      printText(`[dry-run] Would link ${skill}`);
       const staleBySkill = await findStaleLinks(resolvedHomeDir, [skill]);
       await displayStaleLinksPreview(staleBySkill);
       return;
@@ -2186,9 +2147,10 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     const results = await linkConfiguredSkills(resolvedHomeDir, { all: false, skillName: skill });
     const agents = results.map((result) => result.agent);
     if (agents.length > 0) {
-      console.log(`✓ Linked ${skill} to: ${agents.join(', ')}`);
+      printText(`✓ Linked ${skill} to: ${agents.join(', ')}`);
     }
-    await handleStaleLinksReconciliation(resolvedHomeDir, [skill], { ...options, targetChange: true });
+    const cleanup = await handleStaleLinksReconciliation(resolvedHomeDir, [skill], { ...options, targetChange: true });
+    getGlobalOutput().setResultSummary({ skill, dry_run: false, linked_agents: agents, removed_links: cleanup.removed });
   }
 
   const linkCommand = program
@@ -2217,11 +2179,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .action(async (options: { verbose?: boolean }) => {
       const config = await ensureLinkCommandReady();
       const statuses = await collectLinkStatus(resolvedHomeDir);
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary(buildLinkMatrixJson(statuses));
-        return;
-      }
-      console.log(formatLinkStatusMatrix(statuses, options.verbose ?? false, config.private_agents));
+      getGlobalOutput().setResultSummary(buildLinkMatrixJson(statuses));
+      printText(formatLinkStatusMatrix(statuses, options.verbose ?? false, config.private_agents));
     });
 
   linkCommand
@@ -2273,7 +2232,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       if (unlinkedAgents.length > 0) {
         changes.push(`unlinked from ${unlinkedAgents.join(', ')}`);
       }
-      console.log(`✓ Updated ${skill}${changes.length > 0 ? `: ${changes.join(', ')}` : ''}`);
+      printText(`✓ Updated ${skill}${changes.length > 0 ? `: ${changes.join(', ')}` : ''}`);
     });
 
   linkCommand
@@ -2287,7 +2246,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       validateTargetAgents(config, expandMaterializedTargetAgents(config, nextTargets));
 
       if (options.dryRun) {
-        console.log(`[dry-run] Would set ${skill} targets to ${nextTargets.join(', ')}`);
+        printText(`[dry-run] Would set ${skill} targets to ${nextTargets.join(', ')}`);
+        getGlobalOutput().setResultSummary({ skill, dry_run: true, targets: nextTargets });
         return;
       }
 
@@ -2313,9 +2273,10 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       validateTargetAgents(config, expandMaterializedTargetAgents(config, nextTargets));
 
       if (options.dryRun) {
-        console.log(`[dry-run] Would link ${skill} to ${agents.join(', ')}`);
+        printText(`[dry-run] Would link ${skill} to ${agents.join(', ')}`);
         const staleBySkill = await findStaleLinks(resolvedHomeDir, [skill]);
         await displayStaleLinksPreview(staleBySkill);
+        getGlobalOutput().setResultSummary({ skill, dry_run: true, targets: nextTargets });
         return;
       }
 
@@ -2337,7 +2298,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const nextTargets = currentTargets.filter((target) => !agents.includes(target));
 
       if (options.dryRun) {
-        console.log(`[dry-run] Would remove ${agents.join(', ')} from ${skill}`);
+        printText(`[dry-run] Would remove ${agents.join(', ')} from ${skill}`);
+        getGlobalOutput().setResultSummary({ skill, dry_run: true, targets: nextTargets });
         return;
       }
 
@@ -2350,7 +2312,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       for (const agent of agents) {
         await unlinkSkillFromAgent(resolvedHomeDir, skill, agent);
       }
-      console.log(`✓ Removed ${agents.join(', ')} from ${skill}`);
+      printText(`✓ Removed ${agents.join(', ')} from ${skill}`);
+      getGlobalOutput().setResultSummary({ skill, dry_run: false, targets: nextTargets });
     });
 
   linkCommand
@@ -2397,6 +2360,10 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         output.info('[dry-run] Would link all configured skills');
         const staleBySkill = await findStaleLinks(resolvedHomeDir);
         await displayStaleLinksPreview(staleBySkill);
+        output.setResultSummary({
+          dry_run: true,
+          stale_links: Object.values(staleBySkill).flat().map(({ skill, agent }) => ({ skill, agent }))
+        });
         return;
       }
 
@@ -2504,23 +2471,20 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
       const agents = getLinkedAgentsForSkill(config, name);
       if (options.dryRun) {
-        if (hasJsonOutputEnabled(program)) {
-          getGlobalOutput().setResultSummary({
-            skill: name,
-            dry_run: true,
-            keep_files: Boolean(options.keepFiles),
-            unlinked_agents: agents,
-            files_deleted: false
-          });
-          return;
-        }
-        console.log(`[dry-run] Would unlink ${name} from agents (${agents.join(', ')})`);
-        console.log(`[dry-run] Would ${options.keepFiles ? 'keep' : 'remove'} managed skill files for ${name}`);
-        console.log(`[dry-run] Would remove "${name}" from config links.`);
+        getGlobalOutput().setResultSummary({
+          skill: name,
+          dry_run: true,
+          keep_files: Boolean(options.keepFiles),
+          unlinked_agents: agents,
+          files_deleted: false
+        });
+        printText(`[dry-run] Would unlink ${name} from agents (${agents.join(', ')})`);
+        printText(`[dry-run] Would ${options.keepFiles ? 'keep' : 'remove'} managed skill files for ${name}`);
+        printText(`[dry-run] Would remove "${name}" from config links.`);
         return;
       }
 
-      const nonInteractive = isNoInteractive(program) === true || hasJsonOutputEnabled(program) || !process.stdin.isTTY;
+      const nonInteractive = isNoInteractive(program) === true || !process.stdin.isTTY;
       if (!options.keepFiles) {
         ensureDestructiveVerbAllowed(program, 'skill remove', { yes: nonInteractive });
       }
@@ -2531,7 +2495,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           default: false
         });
         if (!confirmed) {
-          console.log('Cancelled.');
+          printText('Cancelled.');
           return;
         }
       }
@@ -2544,17 +2508,14 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       }
       delete config.links[name];
       await saveConfig(config, resolvedHomeDir);
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary({
-          skill: name,
-          dry_run: false,
-          keep_files: Boolean(options.keepFiles),
-          unlinked_agents: agents,
-          files_deleted: !options.keepFiles && existingManagedPath !== null
-        });
-        return;
-      }
-      console.log(`✓ Removed skill "${name}"${options.keepFiles ? ' (files kept)' : ''}`);
+      getGlobalOutput().setResultSummary({
+        skill: name,
+        dry_run: false,
+        keep_files: Boolean(options.keepFiles),
+        unlinked_agents: agents,
+        files_deleted: !options.keepFiles && existingManagedPath !== null
+      });
+      printText(`✓ Removed skill "${name}"${options.keepFiles ? ' (files kept)' : ''}`);
     });
 
   const profileCommand = program.command('profile').description('Manage named skill profiles');
@@ -2675,16 +2636,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     const allStale = Object.values(staleBySkill).flat();
     if (allStale.length === 0) return;
 
-    console.log('\nLinks to remove (no longer in config):');
+    printText('\nLinks to remove (no longer in config):');
     for (const [skillName, links] of Object.entries(staleBySkill)) {
       const agents = links.map(l => l.agent).join(', ');
-      console.log(`  ${skillName}: ${agents}`);
+      printText(`  ${skillName}: ${agents}`);
     }
-    console.log(`\n[dry-run] Would remove ${allStale.length} link${allStale.length !== 1 ? 's' : ''}`);
+    printText(`\n[dry-run] Would remove ${allStale.length} link${allStale.length !== 1 ? 's' : ''}`);
   }
 
   function cannotPromptForTargetChange(): boolean {
-    const disabled = isNonInteractive(program.opts<{ noInteractive?: boolean; interactive?: boolean }>());
+    const disabled = hasJsonOutputEnabled(program) || isNonInteractive(program.opts<{ noInteractive?: boolean; interactive?: boolean }>());
     return !canPromptInteractively(disabled, process.stdin.isTTY, process.stdout.isTTY);
   }
 
@@ -2827,12 +2788,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .description('List configured sources')
     .action(async () => {
       const sources = await listSourcesWithDetails(resolvedHomeDir);
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary(buildSourceListJson(sources));
-        return;
-      }
+      getGlobalOutput().setResultSummary(buildSourceListJson(sources));
       for (const line of formatSourceListLines(sources)) {
-        console.log(line);
+        printText(line);
       }
     });
 
@@ -2847,31 +2805,20 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .option('--dry-run', 'Preview update without making changes')
     .action(async (name: string | undefined, options: { all?: boolean; yes?: boolean; force?: boolean; dryRun?: boolean }) => {
       const strict = isStrictMode();
-      // Tester #521: updateAllSources/updateSource print their own report from source.ts; under --json those prints are
-      // swallowed and this command emits one result event carrying the same outcome.
-      const json = hasJsonOutputEnabled(program);
       const updateOptions = { yes: options.yes, force: options.force, dryRun: options.dryRun };
 
       if (options.all || name === undefined) {
         const updatedAt = new Date().toISOString();
-        const runAll = () => updateAllSources(resolvedHomeDir, updatedAt, updateOptions);
-        const warnings: string[] = [];
-        const outcome = json ? await withHumanOutputSilenced(runAll, warnings) : await runAll();
-        if (json) {
-          const results = [];
-          for (const { sourceName, status, reason, addedSkills, removedSkills } of outcome.results) {
-            results.push({
-              source: sourceName, status, ...(reason === undefined ? {} : { reason }), added: addedSkills, removed: removedSkills,
-              // The source's recorded update time: this run's for a success, the previous one for a skip or failure.
-              updated_at: (await loadSourceState(resolvedHomeDir, sourceName))?.updated_at ?? null
-            });
-          }
-          getGlobalOutput().setResultSummary({
-            dry_run: Boolean(options.dryRun),
-            results,
-            warnings
+        const outcome = await updateAllSources(resolvedHomeDir, updatedAt, updateOptions);
+        const results = [];
+        for (const { sourceName, status, reason, addedSkills, removedSkills } of outcome.results) {
+          results.push({
+            source: sourceName, status, ...(reason === undefined ? {} : { reason }), added: addedSkills, removed: removedSkills,
+            // The source's recorded update time: this run's for a success, the previous one for a skip or failure.
+            updated_at: (await loadSourceState(resolvedHomeDir, sourceName))?.updated_at ?? null
           });
         }
+        getGlobalOutput().setResultSummary({ dry_run: Boolean(options.dryRun), results, warnings: getGlobalOutput().diagnostics });
 
         const hasFailure = outcome.results.some((result) => result.status === 'failed');
         if ((!hasFailure || strict) && shouldExitDirtySkip(outcome.results, {
@@ -2889,18 +2836,14 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       }
 
       const updatedAt = new Date().toISOString();
-      const runOne = () => updateSource(resolvedHomeDir, name, updateOptions, updatedAt);
-      const warnings: string[] = [];
-      const result = json ? await withHumanOutputSilenced(runOne, warnings) : await runOne();
-      if (json) {
-        getGlobalOutput().setResultSummary({
-          dry_run: Boolean(options.dryRun),
-          source: name,
-          skills: result.materialized_skills ?? [],
-          updated_at: result.updated_at ?? null,
-          warnings
-        });
-      }
+      const result = await updateSource(resolvedHomeDir, name, updateOptions, updatedAt);
+      getGlobalOutput().setResultSummary({
+        dry_run: Boolean(options.dryRun),
+        source: name,
+        skills: result.materialized_skills ?? [],
+        updated_at: result.updated_at ?? null,
+        warnings: getGlobalOutput().diagnostics
+      });
 
       if (!options.dryRun && result.updated_at !== updatedAt) {
         getGlobalOutput().exit(ExitCode.DIRTY_SKIP);
@@ -2966,6 +2909,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           },
         ];
 
+        if (output.json) return failForNoInteractive('Pass --force to remove the source and its files, or run it in a terminal without --json');
+
         const choice = await select({
           message: `How do you want to remove source "${name}" (type: ${sourceType})?`,
           choices,
@@ -2974,6 +2919,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       }
 
       if (action === RemovalAction.RemoveAll && orphans.length > 0) {
+        if (output.json) return failForNoInteractive('This deletes orphan skills and asks first; run it in a terminal without --json');
+
         const confirmed = await confirm({
           message: `This will permanently delete ${orphans.length} orphan skill(s). Continue?`,
           default: false,
@@ -3060,19 +3007,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       await saveConfig(config, resolvedHomeDir);
 
       const op = existingRecord === null ? 'remote.add' : 'remote.update';
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary({
-          name,
-          op,
-          mode: existingRecord === null ? 'create' : 'merge',
-          changed_fields: changedFields,
-          data: { server }
-        });
-        return;
-      }
+      getGlobalOutput().setResultSummary({
+        name,
+        op,
+        mode: existingRecord === null ? 'create' : 'merge',
+        changed_fields: changedFields,
+        data: { server }
+      });
 
       const summary = changedFields.length === 0 ? 'no fields changed' : changedFields.join(', ');
-      console.log(existingRecord === null
+      printText(existingRecord === null
         ? `Added remote "${name}": ${summary}`
         : `Updated remote "${name}" (merge): ${summary}`);
     });
@@ -3088,7 +3032,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
       delete config.servers[name];
       await saveConfig(config, resolvedHomeDir);
-      console.log(name);
+      printText(name);
+      getGlobalOutput().setResultSummary({ name, op: 'remote.rm' });
     });
 
   remoteCommand
@@ -3097,12 +3042,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .description('List configured remotes')
     .action(async () => {
       const servers = await listServers(resolvedHomeDir);
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary({ servers });
-        return;
-      }
+      getGlobalOutput().setResultSummary({ servers });
       for (const line of formatServerListLines(servers)) {
-        console.log(line);
+        printText(line);
       }
     });
 
@@ -3112,15 +3054,11 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .action(async (name: string) => {
       const backup = await showServer(resolvedHomeDir, name);
 
-      if (program.opts<{ json?: boolean }>().json) {
-        getGlobalOutput().setResultSummary({
-          data: JSON.parse(JSON.stringify(backup)) as Record<string, unknown>
-        });
-        return;
-      }
-
+      getGlobalOutput().setResultSummary({
+        data: JSON.parse(JSON.stringify(backup)) as Record<string, unknown>
+      });
       for (const line of formatServerShowLines(backup)) {
-        console.log(line);
+        printText(line);
       }
     });
 
@@ -3145,8 +3083,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       }
 
       for (const check of checks) {
-        console.log(`${check.status}\t${check.check}\t${check.detail}`);
-        for (const command of check.commands ?? []) console.log(`  ${command}`);
+        printText(`${check.status}\t${check.check}\t${check.detail}`);
+        for (const command of check.commands ?? []) printText(`  ${command}`);
       }
       if (failed) {
         getGlobalOutput().exit(errorCodeToExitCode(failed.code ?? 'E_UNEXPECTED'));
@@ -3169,11 +3107,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         return handleSyncCommandError(error);
       }
       const receiver = replaced ? 'upgraded' : 'current';
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary({ server: name, data: { server: name, receiver } });
-        return;
-      }
-      console.log(replaced ? `${name}: receiver upgraded to this CLI's version` : `${name}: receiver already matches this CLI; nothing changed`);
+      getGlobalOutput().setResultSummary({ server: name, data: { server: name, receiver } });
+      printText(replaced ? `${name}: receiver upgraded to this CLI's version` : `${name}: receiver already matches this CLI; nothing changed`);
     });
 
   // servers.<name>.skills.include had no command of its own: only `config set` with a JSON array, where a typo in the
@@ -3198,11 +3133,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     await saveConfig(target.config, resolvedHomeDir);
     const output = getGlobalOutput();
     for (const warning of warnings) output.warning(warning.code, warning.message);
-    if (hasJsonOutputEnabled(program)) {
-      output.setResultSummary({ op, server: serverName, data: { server: serverName, include } });
-      return;
-    }
-    console.log(`servers.${serverName}.skills.include: ${include.length === 0 ? '[] (this remote carries no skills; that deletes nothing)' : include.join(', ')}`);
+    output.setResultSummary({ op, server: serverName, data: { server: serverName, include } });
+    printText(`servers.${serverName}.skills.include: ${include.length === 0 ? '[] (this remote carries no skills; that deletes nothing)' : include.join(', ')}`);
   };
 
   remoteIncludeCommand
@@ -3211,15 +3143,14 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .description('List the skills a remote carries (nothing listed: the link matrix decides)')
     .action(async (serverName: string) => {
       const { include } = await loadIncludeTarget(serverName);
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary({ server: serverName, data: { server: serverName, include } });
-        return;
-      }
+      const output = getGlobalOutput();
+      output.setResultSummary({ server: serverName, data: { server: serverName, include } });
+      if (output.json) return;
       if (include === null) {
-        console.error(`servers.${serverName}.skills.include is not set; the link matrix decides what ${serverName} carries`);
+        printText(`servers.${serverName}.skills.include is not set; the link matrix decides what ${serverName} carries`, 'error');
         return;
       }
-      for (const skill of include) console.log(skill);
+      for (const skill of include) printText(skill);
     });
 
   remoteIncludeCommand
@@ -3259,15 +3190,11 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .action(async (serverName: string) => {
       const backup = await loadReceiverBackup(resolvedHomeDir, serverName);
 
-      if (program.opts<{ json?: boolean }>().json) {
-        getGlobalOutput().setResultSummary({
-          data: JSON.parse(JSON.stringify(backup.remote_agents)) as Record<string, unknown>
-        });
-        return;
-      }
-
+      getGlobalOutput().setResultSummary({
+        data: JSON.parse(JSON.stringify(backup.remote_agents)) as Record<string, unknown>
+      });
       for (const line of formatRemoteAgentLines(backup)) {
-        console.log(line);
+        printText(line);
       }
     });
 
@@ -3289,7 +3216,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         return;
       }
 
-      emitReceiverBackupMutationResult(program, backup, {
+      emitReceiverBackupMutationResult(backup, {
         server: serverName,
         op: 'agent.add',
         before,
@@ -3304,15 +3231,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const { backup, before, changed } = await removeReceiverAgentLinks(resolvedHomeDir, serverName, agentName);
 
       if (backup === null) {
-        emitReceiverBackupNoOpResult(program, serverName, 'agent.rm');
+        emitReceiverBackupNoOpResult(serverName, 'agent.rm');
         return;
       }
 
       if (before === null || !changed) {
+        getGlobalOutput().setResultSummary({ server: serverName, op: 'agent.rm', noop: true, reason: 'not-present' });
         return;
       }
 
-      emitReceiverBackupMutationResult(program, backup, {
+      emitReceiverBackupMutationResult(backup, {
         server: serverName,
         op: 'agent.rm',
         before,
@@ -3328,15 +3256,11 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .action(async (serverName: string) => {
       const backup = await loadReceiverBackup(resolvedHomeDir, serverName);
 
-      if (program.opts<{ json?: boolean }>().json) {
-        getGlobalOutput().setResultSummary({
-          data: JSON.parse(JSON.stringify(backup.links)) as Record<string, unknown>
-        });
-        return;
-      }
-
+      getGlobalOutput().setResultSummary({
+        data: JSON.parse(JSON.stringify(backup.links)) as Record<string, unknown>
+      });
       for (const line of formatRemoteLinkLines(backup)) {
-        console.log(line);
+        printText(line);
       }
     });
 
@@ -3366,7 +3290,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         return;
       }
 
-      emitReceiverBackupMutationResult(program, backup, {
+      emitReceiverBackupMutationResult(backup, {
         server: serverName,
         op: 'link.add',
         before,
@@ -3381,15 +3305,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       const { backup, before, changed } = await removeReceiverSkillLink(resolvedHomeDir, serverName, skill, agentName);
 
       if (backup === null) {
-        emitReceiverBackupNoOpResult(program, serverName, 'link.rm');
+        emitReceiverBackupNoOpResult(serverName, 'link.rm');
         return;
       }
 
       if (before === null || !changed) {
+        getGlobalOutput().setResultSummary({ server: serverName, op: 'link.rm', noop: true, reason: 'not-present' });
         return;
       }
 
-      emitReceiverBackupMutationResult(program, backup, {
+      emitReceiverBackupMutationResult(backup, {
         server: serverName,
         op: 'link.rm',
         before,
@@ -3404,8 +3329,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .option('--dry-run', 'Preview takeover without making changes')
     .option('-y, --yes', 'Skip confirmation prompts')
     .action(async (serverName: string, skill: string, options: { agent?: string; dryRun?: boolean; yes?: boolean }) => {
-      const rootOptions = program.opts<{ json?: boolean }>();
-      const destructiveBlocked = (options.yes === true || isNoInteractive(program) === true || rootOptions.json === true)
+      const destructiveBlocked = (options.yes === true || isNoInteractive(program) === true)
         && !isYesDestructiveEnabled(program);
       if (destructiveBlocked) {
         ensureDestructiveVerbAllowed(program, 'remote takeover', options);
@@ -3451,23 +3375,19 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           }
         );
 
-        if (program.opts<{ json?: boolean }>().json) {
-          getGlobalOutput().setResultSummary({
-            data: JSON.parse(JSON.stringify(result)) as Record<string, unknown>
-          });
-          return;
-        }
-
+        getGlobalOutput().setResultSummary({
+          data: JSON.parse(JSON.stringify(result)) as Record<string, unknown>
+        });
         for (const entry of result.takeovers) {
-          console.log(`${options.dryRun ? 'would-takeover' : 'takeover'}\t${entry.agent}\t${entry.path}\t${entry.remote_type}`);
+          printText(`${options.dryRun ? 'would-takeover' : 'takeover'}\t${entry.agent}\t${entry.path}\t${entry.remote_type}`);
         }
 
         for (const entry of result.skipped) {
-          console.log(`skip\t${entry.agent}\t${entry.path}\t${entry.reason}`);
+          printText(`skip\t${entry.agent}\t${entry.path}\t${entry.reason}`);
         }
 
         if (result.takeovers.length === 0 && result.skipped.length === 0) {
-          console.log('No remote takeover actions needed.');
+          printText('No remote takeover actions needed.');
         }
       } catch (error) {
         const parsed = parseStructuredError(error);
@@ -3500,12 +3420,12 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         // #561: printed for the person to copy; refresh never adopts them.
         onAgentSuggestions: (name, suggestions) => {
           const message = `${name} declares no remote agents; these skill directories exist on it. To link skills into one, run:`;
-          if (hasJsonOutputEnabled(program)) {
+          if (getGlobalOutput().json) {
             getGlobalOutput().info(message, { server: name, suggested_agents: suggestions });
             return;
           }
-          console.log(message);
-          for (const suggestion of suggestions) console.log(`  ${suggestion.command}`);
+          printText(message);
+          for (const suggestion of suggestions) printText(`  ${suggestion.command}`);
         },
         onInvalidSkillNames: (name, names) => {
           getGlobalOutput().warning(
@@ -3516,13 +3436,10 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         }
       }).catch(handleSyncCommandError);
 
-      if (hasJsonOutputEnabled(program)) {
-        getGlobalOutput().setResultSummary({ data: buildStatusJson(manifests) });
-        return;
-      }
+      getGlobalOutput().setResultSummary({ data: buildStatusJson(manifests) });
       if (showStatus) {
         for (const line of formatStatusLines(manifests)) {
-          console.log(line);
+          printText(line);
         }
       }
     });
@@ -3567,12 +3484,12 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       }
 
       for (const line of formatStatusLines(manifests)) {
-        console.log(line);
+        printText(line);
       }
-      if (unrefreshed) console.error('Stored local state (--no-refresh).');
+      if (unrefreshed) printText('Stored local state (--no-refresh).', 'error');
       // #620: the same note a dry run prints; on stderr so the tab-separated rows on stdout stay parseable.
       for (const [index, manifest] of manifests.entries()) {
-        console.error(`${manifest.server}: ${formatRemoteStateNote(manifest.server, notes[index]!).trim()}`);
+        printText(`${manifest.server}: ${formatRemoteStateNote(manifest.server, notes[index]!).trim()}`, 'error');
       }
       exitForRemoteFallback(notes);
     });
@@ -3595,10 +3512,10 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         return;
       }
       for (const line of formatDiffLines(manifest)) {
-        console.log(line);
+        printText(line);
       }
-      if (historical) console.error(`${manifest.server}: remote side is historical/cached (as of ${asOf ?? 'never'}); not a configured remote`);
-      if (unrefreshed) console.error('Stored local state (--no-refresh).');
+      if (historical) printText(`${manifest.server}: remote side is historical/cached (as of ${asOf ?? 'never'}); not a configured remote`, 'error');
+      if (unrefreshed) printText('Stored local state (--no-refresh).', 'error');
     });
 
   program
@@ -3651,8 +3568,8 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         const servers = await listTrackedServers(resolvedHomeDir);
 
         if (servers.length === 0) {
-          console.error('No tracked servers found. Run "syncskill refresh" first to track server manifests.');
-          return getGlobalOutput().exit(1);
+          const message = 'No tracked servers found. Run "syncskill refresh" first to track server manifests.';
+          return failWithOutputError('E_UNEXPECTED', message, undefined, message);
         }
 
         const diffOnly = options.diff && !side && !showDiffThenAsk;
@@ -3686,9 +3603,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
               const remoteHash = current?.remote_hash ?? '-';
               const recordedHash = current?.recorded_hash ?? '-';
               const remoteLabel = current?.status === 'remote-unverifiable' ? 'remote-unverifiable (cached)' : 'remote';
-              console.log(`${skill}\t${server}\tlocal:${localHash}\t${remoteLabel}:${remoteHash}\tbase:${recordedHash}`);
+              printText(`${skill}\t${server}\tlocal:${localHash}\t${remoteLabel}:${remoteHash}\tbase:${recordedHash}`);
             }
-            if (unrefreshed) console.error('Stored local state (--no-refresh).');
+            if (unrefreshed && !json) printText('Stored local state (--no-refresh).', 'error');
           }
         }
 
@@ -3732,8 +3649,13 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         for (const manifest of resolutions) {
           await saveServerManifest(resolvedHomeDir, manifest);
           const updatedSkill = manifest.skills[skill];
-          console.log(`${skill}\t${manifest.server}\t${updatedSkill.direction}\t${updatedSkill.status}`);
+          printText(`${skill}\t${manifest.server}\t${updatedSkill.direction}\t${updatedSkill.status}`);
         }
+        getGlobalOutput().setResultSummary({
+          skill,
+          side,
+          servers: resolutions.map(({ server, skills }) => ({ server, action: skills[skill].direction, status: skills[skill].status }))
+        });
       }
     );
 
@@ -3846,7 +3768,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         }
         const noInteractive = isNoInteractive(program);
         const json = hasJsonOutputEnabled(program);
-        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive, json }, 'push');
+        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive }, 'push');
         if (!targetServers) return;
 
         const results = await pushToServers(resolvedHomeDir, targetServers, {
@@ -3863,13 +3785,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
 
         // Tester #477: a dry run's plan (warnings included) was printed from this same result; rows would restate it as
         // "in-sync" pushes that did not happen.
-        if (!json && !options.dryRun) {
-          for (const result of results) {
-            for (const line of formatSkillRows('push', result)) {
-              printText('log', line);
-            }
-          }
-        }
+        for (const result of options.dryRun ? [] : results) printSkillRows('push', result);
 
         getGlobalOutput().setResultSummary(summarizePushResults(results));
         exitForRemoteFallback(results.map((result) => result.remote_state));
@@ -3924,7 +3840,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       try {
         const noInteractive = isNoInteractive(program);
         const json = hasJsonOutputEnabled(program);
-        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive, json }, 'pull');
+        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive }, 'pull');
         if (!targetServers) return;
 
         const results = await pullFromServers(resolvedHomeDir, targetServers, {
@@ -3940,13 +3856,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           onDeletion: options.onRemoteDeletion ?? options.onDeletion
         });
 
-        if (!json) {
-          for (const result of results) {
-            for (const line of formatSkillRows('pull', result)) {
-              printText('log', line);
-            }
-          }
-        }
+        for (const result of results) printSkillRows('pull', result);
 
         getGlobalOutput().setResultSummary(summarizePullResults(results, options.dryRun));
         exitForRemoteFallback(results.map((result) => result.remote_state));
@@ -4008,7 +3918,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         const noInteractive = isNoInteractive(program);
         const globalOptions = program.opts<{ refresh: boolean }>();
         const json = hasJsonOutputEnabled(program);
-        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive, json }, 'sync');
+        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive }, 'sync');
         if (!targetServers) return;
 
         const results = await syncServers(resolvedHomeDir, targetServers, {
@@ -4026,20 +3936,9 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           onDeletion: options.onRemoteDeletion ?? options.onDeletion
         });
 
-        if (!json) {
-          for (const result of results) {
-            for (const line of formatSkillRows('pull', result.pull)) {
-              printText('log', line);
-            }
-          }
-
-          // Tester #477: under --dry-run the push plan was printed from this result already.
-          for (const result of options.dryRun ? [] : results) {
-            for (const line of formatSkillRows('push', result.push)) {
-              printText('log', line);
-            }
-          }
-        }
+        for (const result of results) printSkillRows('pull', result.pull);
+        // Tester #477: under --dry-run the push plan was printed from this result already.
+        for (const result of options.dryRun ? [] : results) printSkillRows('push', result.push);
 
         const allConflicts: Array<{ server: string; skill: string }> = [];
         for (const result of results) {
@@ -4053,12 +3952,12 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           }
         }
 
-        if (!program.opts<{ json?: boolean }>().json && allConflicts.length > 0) {
-          console.log('\nConflicts skipped:');
+        if (allConflicts.length > 0) {
+          printText('\nConflicts skipped:');
           for (const c of allConflicts) {
-            console.log(`  ${c.skill} (${c.server})`);
+            printText(`  ${c.skill} (${c.server})`);
           }
-          console.log('\nRun `syncskill resolve <skill>` to resolve conflicts.');
+          printText('\nRun `syncskill resolve <skill>` to resolve conflicts.');
         }
 
         getGlobalOutput().setResultSummary(summarizeSyncResults(results));
@@ -4096,7 +3995,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     .action(async (server: string | undefined, options: { all?: boolean; apply?: boolean; olderThan?: number; recoverBackups?: boolean }) => {
       try {
         const noInteractive = isNoInteractive(program);
-        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive, json: hasJsonOutputEnabled(program) }, 'prune');
+        const targetServers = await prepareSyncTargetServers(resolvedHomeDir, server, { ...options, noInteractive }, 'prune');
         if (!targetServers) return;
 
         const config = await loadConfig(resolvedHomeDir);
@@ -4138,40 +4037,33 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           getGlobalOutput().exit(exitCode);
         };
 
-        const json = program.opts<{ json?: boolean }>().json === true;
-        if (json) {
-          finishFailures();
-          getGlobalOutput().setResultSummary({ servers: serversPayload() });
-          return;
-        }
-
         let total = 0;
         for (const { server: name, result } of results) {
           if (result.pruned.length === 0) {
             const note = result.skipped.length > 0 ? ` (${result.skipped.length} not old enough)` : '';
-            console.log(`${name}: no stale staging trees${note}`);
+            printText(`${name}: no stale staging trees${note}`);
             continue;
           }
           for (const row of result.pruned) {
             total += row.bytes;
-            console.log(`${name}: ${options.apply ? 'removed' : 'would remove'} ${row.name} (${formatAge(row.age_ms)}, ${row.bytes} B)`);
+            printText(`${name}: ${options.apply ? 'removed' : 'would remove'} ${row.name} (${formatAge(row.age_ms)}, ${row.bytes} B)`);
           }
         }
         for (const { server: name, backups } of results) {
           if (backups === undefined) continue;
           for (const row of backups.recovered) {
-            console.log(`${name}: ${options.apply ? 'restored' : 'would restore'} ${row.skill} from ${row.from} (its live tree is gone)`);
+            printText(`${name}: ${options.apply ? 'restored' : 'would restore'} ${row.skill} from ${row.from} (its live tree is gone)`);
           }
           for (const row of backups.skipped) {
             // A live tree is real content; two backups are a judgement call. Neither is code's to delete.
-            console.log(`${name}: left ${row.skill} alone (${row.reason}); backups: ${row.backups.join(', ')}`);
+            printText(`${name}: left ${row.skill} alone (${row.reason}); backups: ${row.backups.join(', ')}`);
           }
         }
         if (!options.apply && total > 0) {
-          console.log(`Dry run: ${total} B reclaimable. Re-run with --apply to delete.`);
+          printText(`Dry run: ${total} B reclaimable. Re-run with --apply to delete.`);
         }
         finishFailures();
-        getGlobalOutput().setResultSummary({ applied: options.apply === true, total_bytes: total });
+        getGlobalOutput().setResultSummary({ servers: serversPayload() });
       } catch (error) {
         handleSyncCommandError(error);
       }
@@ -4190,26 +4082,26 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       try {
         config = await loadConfig(resolvedHomeDir);
       } catch (error) {
-        console.error('Failed to load config:', error instanceof Error ? error.message : error);
         const parsed = parseStructuredError(error);
-        return getGlobalOutput().exit(parsed ? errorCodeToExitCode(parsed.code) : ExitCode.GENERAL_ERROR);
+        const message = error instanceof Error ? error.message : String(error);
+        return failWithOutputError(parsed?.code ?? 'E_UNEXPECTED', parsed?.message ?? message, undefined, `Failed to load config: ${message}`);
       }
 
       const report = await diagnoseConfig(config, skillsDir, resolvedHomeDir);
 
-      if (!options.fix) {
-        if (hasJsonOutputEnabled(program)) {
-          getGlobalOutput().setResultSummary({
-            errors: report.errors,
-            warnings: report.warnings,
-            fixed: [],
-            skipped: []
-          });
-          getGlobalOutput().exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
-          return;
-        }
+      // `errors` and `warnings` are what this run found; `fixed` and `skipped` are the paths a --fix run went through.
+      const fixed: string[] = [];
+      const skipped: string[] = [];
+      getGlobalOutput().setResultSummary({
+        errors: report.errors,
+        warnings: report.warnings,
+        fixed,
+        skipped,
+        ...(options.fix ? { dry_run: Boolean(options.dryRun) } : {})
+      });
 
-        console.log(formatDiagnosticReport(report));
+      if (!options.fix) {
+        printText(formatDiagnosticReport(report));
         if (Object.keys(config.servers).some((name) => {
           try {
             getConfiguredServer(config, name);
@@ -4218,13 +4110,13 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
             return false;
           }
         })) {
-          console.log('\nDoctor did not check remotes. To check SSH, Node, receiver and manifest, run `syncskill remote check` with a configured server name. Reuse the same config selection (--sync-dir, --config, or environment overrides).');
+          printText('\nDoctor did not check remotes. To check SSH, Node, receiver and manifest, run `syncskill remote check` with a configured server name. Reuse the same config selection (--sync-dir, --config, or environment overrides).');
         }
         getGlobalOutput().exit(report.canProceed ? ExitCode.SUCCESS : ExitCode.CONFIG_ERROR);
       }
 
       if (report.isHealthy) {
-        console.log('✓ No issues found. Config is healthy.');
+        printText('✓ No issues found. Config is healthy.');
         return;
       }
 
@@ -4245,37 +4137,37 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       );
       const manualItems = allItems.filter((item) => !autoFixableItems.includes(item));
 
-      console.log(`Found ${autoFixableItems.length} auto-fixable issue${autoFixableItems.length !== 1 ? 's' : ''}.\n`);
+      printText(`Found ${autoFixableItems.length} auto-fixable issue${autoFixableItems.length !== 1 ? 's' : ''}.\n`);
 
       if (autoFixableItems.length === 0) {
         if (manualItems.length > 0) {
-          console.log('Remaining manual issues:');
+          printText('Remaining manual issues:');
           for (const item of manualItems) {
             const displayed = formatDiagnosticItem(item);
-            console.log(`⚠ ${displayed.path}`);
-            console.log(`  ${displayed.message}`);
-            if (displayed.suggestion) console.log(`  Fix: ${displayed.suggestion}`);
+            printText(`⚠ ${displayed.path}`);
+            printText(`  ${displayed.message}`);
+            if (displayed.suggestion) printText(`  Fix: ${displayed.suggestion}`);
           }
-          console.log('');
+          printText('');
         }
 
         if (options.dryRun) {
-          console.log('[dry-run] No auto-fixable issues would be applied.');
+          printText('[dry-run] No auto-fixable issues would be applied.');
         } else {
-          console.log('No auto-fixable issues were applied.');
+          printText('No auto-fixable issues were applied.');
         }
         return;
       }
 
       if (manualItems.length > 0) {
-        console.log('Manual issues requiring user attention:');
+        printText('Manual issues requiring user attention:');
         for (const item of manualItems) {
           const displayed = formatDiagnosticItem(item);
-          console.log(`⚠ ${displayed.path}`);
-          console.log(`  ${displayed.message}`);
-          if (displayed.suggestion) console.log(`  Fix: ${displayed.suggestion}`);
+          printText(`⚠ ${displayed.path}`);
+          printText(`  ${displayed.message}`);
+          if (displayed.suggestion) printText(`  Fix: ${displayed.suggestion}`);
         }
-        console.log('');
+        printText('');
       }
 
 
@@ -4286,7 +4178,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
         const displayed = formatDiagnosticItem(item);
         const shouldFix = options.yes || (await (async () => {
           if (isNoInteractive(program)) {
-            return failForNoInteractive();
+            return failForNoInteractive(getGlobalOutput().json ? 'Pass -y to fix every auto-fixable issue' : undefined);
           }
 
           return confirm({
@@ -4335,9 +4227,11 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
               configChanged = true;
             }
           }
-          console.log(`✓ Fixed ${displayed.path}`);
+          fixed.push(item.path);
+          printText(`✓ Fixed ${displayed.path}`);
         } else {
-          console.log(`⊘ Skipped ${displayed.path}`);
+          skipped.push(item.path);
+          printText(`⊘ Skipped ${displayed.path}`);
         }
       }
 
@@ -4346,18 +4240,19 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
           await saveConfig(config, resolvedHomeDir);
         }
         if (configChanged || registryChanged) {
-          console.log('\nChanges saved.');
+          printText('\nChanges saved.');
         } else {
-          console.log('\nNo auto-fixable issues were applied.');
+          printText('\nNo auto-fixable issues were applied.');
         }
       } else {
-        console.log('\n[dry-run] No changes written.');
+        printText('\n[dry-run] No changes written.');
       }
     });
 
   program.action(async () => {
     const summary = await loadDashboardSummary(resolvedHomeDir);
-    console.log(formatDashboardSummary(summary));
+    printText(formatDashboardSummary(summary));
+    getGlobalOutput().setResultSummary({ ...summary });
   });
 
   return program;

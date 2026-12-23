@@ -1,6 +1,9 @@
 // tests/unit/cli-output.test.ts
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
-import { Output, createOutput } from '../../src/cli/output.js';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Output, canPrompt, createOutput, printText, setGlobalOutput } from '../../src/cli/output.js';
 import { ExitCode } from '../../src/cli/exit-codes.js';
 
 describe('cli/output', () => {
@@ -67,6 +70,66 @@ describe('cli/output', () => {
         data_schema_version: 1,
         summary: { pushed: 3, skipped: 0 },
       });
+    });
+  });
+
+  describe('human text', () => {
+    afterEach(() => {
+      setGlobalOutput(createOutput({ json: false, noColor: false }));
+    });
+
+    it('is printed as given in text mode and kept off stdout in JSON mode', () => {
+      printText('a\u001b[1mb');
+      expect(consoleLogSpy.mock.calls).toEqual([['a\u001b[1mb']]);
+      consoleLogSpy.mockClear();
+      setGlobalOutput(createOutput({ json: true, noColor: false }));
+      printText('table row');
+      printText('diagnostic', 'error');
+      expect(consoleLogSpy).not.toHaveBeenCalled();
+      expect(consoleErrorSpy.mock.calls).toEqual([['diagnostic']]);
+    });
+
+    it('an error with its own text prints only that in text mode and stays out of the event', () => {
+      createOutput({ json: false, noColor: false }).error('E_X', 'message', { hint: 'hint', text: 'Failed: message' });
+      expect(consoleErrorSpy.mock.calls).toEqual([['Failed: message']]);
+      createOutput({ json: true, noColor: false }).error('E_X', 'message', { hint: 'hint', text: 'Failed: message' });
+      expect(JSON.parse(consoleLogSpy.mock.calls[0]![0] as string)).toEqual({ type: 'error', code: 'E_X', message: 'message', hint: 'hint' });
+    });
+
+    it('finish emits exactly one result even when the command set no summary', () => {
+      const output = createOutput({ json: true, noColor: false });
+      output.setCommand('x');
+      output.finish(0);
+      output.finish(0);
+      expect(consoleLogSpy.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([
+        { type: 'result', command: 'x', ok: true, data_schema_version: 1, summary: {} }
+      ]);
+    });
+
+    it('no prompt is allowed under --json, even on a terminal', () => {
+      const tty = [process.stdin, process.stdout].map((stream) => ({ stream, value: Object.getOwnPropertyDescriptor(stream, 'isTTY') }));
+      for (const { stream } of tty) Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+      try {
+        expect(canPrompt()).toBe(true);
+        setGlobalOutput(createOutput({ json: true, noColor: false }));
+        expect(canPrompt()).toBe(false);
+      } finally {
+        for (const { stream, value } of tty) {
+          if (value) Object.defineProperty(stream, 'isTTY', value);
+          else delete (stream as { isTTY?: boolean }).isTTY;
+        }
+      }
+    });
+
+    it('nothing in src/ writes to the console except Output', () => {
+      const src = fileURLToPath(new URL('../../src/', import.meta.url));
+      const writers = readdirSync(src, { recursive: true, encoding: 'utf8' })
+        .filter((file) => file.endsWith('.ts') && file !== join('cli', 'output.ts'))
+        .flatMap((file) => readFileSync(join(src, file), 'utf8').split('\n')
+          .filter((line) => /\bconsole\s*[.[]|process\.std(out|err)\.write/.test(line))
+          .map((line) => `${file}: ${line.trim()}`));
+      // The one left is inside the script transport.ts sends to the remote's node.
+      expect(writers).toEqual([`${join('core', 'transport.ts')}: console.error(error.message);`]);
     });
   });
 

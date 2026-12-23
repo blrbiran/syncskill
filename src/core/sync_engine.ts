@@ -640,10 +640,8 @@ async function pushToServer(
     }
 
     // Print warnings for skills that have remote changes (tester #477: not into --json's stdout)
-    if (options.json !== true) {
-      for (const skill of pullSkills) {
-        console.log(`  Skipping ${skill}: remote has changes. Use \`syncskill pull\` to update local.`);
-      }
+    for (const skill of pullSkills) {
+      printText(`  Skipping ${skill}: remote has changes. Use \`syncskill pull\` to update local.`);
     }
 
     const useLiveScan = options.dryRun !== true || updated.remoteState?.source === 'remote';
@@ -687,9 +685,7 @@ async function pushToServer(
         ...(includeWarnings.length === 0 ? {} : { warnings: includeWarnings }),
         ...(updated.remoteState ? { remote_state: updated.remoteState } : {})
       };
-      if (options.json !== true) {
-        for (const line of formatPushPlan(plan)) printText('log', line);
-      }
+      for (const line of formatPushPlan(plan)) printText(escapeTerminalText(line, { keepLayout: true }));
       return plan;
     }
 
@@ -750,15 +746,13 @@ async function pushToServer(
     let deletedSkills: string[] = [];
 
     if (orphanSkills.length > 0 && !options.dryRun) {
-      if (options.json !== true) {
-        console.log(`\nRemote skills to remove (no longer in local config):`);
-        for (const skill of orphanSkills) {
-          console.log(`  - ${skill}`);
-        }
+      printText(`\nRemote skills to remove (no longer in local config):`);
+      for (const skill of orphanSkills) {
+        printText(`  - ${skill}`);
       }
 
       cleanupEnsureAllowed(updated.previousManifest, serverName, orphanSkills, options);
-      if (options.json !== true) cleanupRiskWarning(updated.previousManifest, serverName, orphanSkills);
+      cleanupRiskWarning(updated.previousManifest, serverName, orphanSkills);
 
       let shouldDelete = cleanupShouldDelete(options);
       if (!shouldDelete && cleanupShouldPrompt(options)) {
@@ -775,15 +769,14 @@ async function pushToServer(
       if (shouldDelete) {
         await deleteRemoteSkills(server, orphanSkills, runtime);
         deletedSkills = [...orphanSkills];
-        if (options.json !== true) console.log(`  Removed ${orphanSkills.length} remote skill(s)`);
+        printText(`  Removed ${orphanSkills.length} remote skill(s)`);
       } else {
+        printText(cleanupSkippedMessage(updated.previousManifest, serverName, orphanSkills));
         if (options.json === true) {
           includeWarnings.push({
             code: 'destructive-not-confirmed',
             detail: `Kept ${orphanSkills.join(', ')} on ${serverName}; unattended remote cleanup requires -y and --yes-destructive`
           });
-        } else {
-          console.log(cleanupSkippedMessage(updated.previousManifest, serverName, orphanSkills));
         }
       }
     }
@@ -820,7 +813,7 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
   const server = getConfiguredServer(config, serverName);
   const runtime = options.runtime ?? createTransportRuntime();
   const updated = await prepareManifest(homeDir, server, runtime, options.now, options.dryRun === true, options.remoteRead === true);
-  if (updated.remoteUnknown && options.json !== true) console.log(`  warning: remote-state-unknown: no syncskill receiver on ${serverName}; a dry run does not install one`);
+  if (updated.remoteUnknown) printText(`  warning: remote-state-unknown: no syncskill receiver on ${serverName}; a dry run does not install one`);
   const pullWarnings = [
     ...invalidRemoteNameWarnings(serverName, updated.remoteInvalidNames),
     ...remoteUnverifiableWarnings(updated.remoteUnreadable)
@@ -928,44 +921,42 @@ async function pullFromServerWork(homeDir: string, serverName: string, options: 
       modified: pulledContentSkills.length - added,
       keptLocal: keptLocalDeletionSkills.length
     };
-    if (options.json !== true) {
-      console.log(`\n[dry-run] pull from ${serverName}:\n`);
-      if (updated.remoteState) console.log(formatRemoteStateNote(serverName, updated.remoteState));
+    printText(`\n[dry-run] pull from ${serverName}:\n`);
+    if (updated.remoteState) printText(formatRemoteStateNote(serverName, updated.remoteState));
 
-      for (const skill of preview.pulled) {
-        console.log(isNew(skill) ? `  + ${skill} (new)` : `  ~ ${skill} (modified)`);
-      }
-      for (const skill of preview.deleted) {
-        console.log(`  - ${skill} (deleted)`);
-      }
+    for (const skill of preview.pulled) {
+      printText(isNew(skill) ? `  + ${skill} (new)` : `  ~ ${skill} (modified)`);
+    }
+    for (const skill of preview.deleted) {
+      printText(`  - ${skill} (deleted)`);
+    }
 
-      for (const skill of keptLocalDeletionSkills) {
-        console.log(`  = ${skill} (kept local)`);
-      }
+    for (const skill of keptLocalDeletionSkills) {
+      printText(`  = ${skill} (kept local)`);
+    }
 
-      for (const skill of reportedConflicts) {
-        console.log(`  ! ${skill} (conflict)`);
-      }
+    for (const skill of reportedConflicts) {
+      printText(`  ! ${skill} (conflict)`);
+    }
 
-      if (
-        pulledContentSkills.length === 0 &&
-        deletedSkillsForExecution.length === 0 &&
-        keptLocalDeletionSkills.length === 0 &&
-        reportedConflicts.length === 0
-      ) {
-        console.log('  (no changes)');
-      } else {
-        const parts: string[] = [];
-        if (preview.added > 0) parts.push(`${preview.added} added`);
-        if (preview.modified > 0) parts.push(`${preview.modified} modified`);
-        if (preview.deleted.length > 0) parts.push(`${preview.deleted.length} deleted`);
-        if (preview.keptLocal > 0) parts.push(`${preview.keptLocal} kept local`);
-        if (reportedConflicts.length > 0) parts.push(`${reportedConflicts.length} conflict(s)`);
+    if (
+      pulledContentSkills.length === 0 &&
+      deletedSkillsForExecution.length === 0 &&
+      keptLocalDeletionSkills.length === 0 &&
+      reportedConflicts.length === 0
+    ) {
+      printText('  (no changes)');
+    } else {
+      const parts: string[] = [];
+      if (preview.added > 0) parts.push(`${preview.added} added`);
+      if (preview.modified > 0) parts.push(`${preview.modified} modified`);
+      if (preview.deleted.length > 0) parts.push(`${preview.deleted.length} deleted`);
+      if (preview.keptLocal > 0) parts.push(`${preview.keptLocal} kept local`);
+      if (reportedConflicts.length > 0) parts.push(`${reportedConflicts.length} conflict(s)`);
 
-        const skillCount =
-          pulledContentSkills.length + deletedSkillsForExecution.length + keptLocalDeletionSkills.length + reportedConflicts.length;
-        console.log(`\nSummary: ${skillCount} skill(s), ${parts.join(', ')}`);
-      }
+      const skillCount =
+        pulledContentSkills.length + deletedSkillsForExecution.length + keptLocalDeletionSkills.length + reportedConflicts.length;
+      printText(`\nSummary: ${skillCount} skill(s), ${parts.join(', ')}`);
     }
 
     return {
@@ -1347,7 +1338,7 @@ function cleanupEnsureAllowed(
 function cleanupRiskWarning(previousManifest: ServerManifest, serverName: string, orphanSkills: string[]): void {
   const riskySkills = listNoBaselineRemoteSkills(previousManifest, orphanSkills);
   if (riskySkills.length > 0) {
-    console.log(formatNoBaselineWarning(serverName, riskySkills));
+    printText(formatNoBaselineWarning(serverName, riskySkills));
   }
 }
 

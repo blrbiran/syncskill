@@ -8,6 +8,7 @@ import { type ConfiguredServer } from '../config/config.js';
 import { discardSkillTree, holdsGitMetadata, isGitMetadata } from '../utils/skill-tree.js';
 import { createEmptyManifest, GIT_METADATA_RSYNC_PATTERN, isLegacyManifestVersion, isRepresentableGitEntry, legacyVersionTag, rebuildRemoteManifestFromHashes, serializeManifest, type ServerManifest } from './manifest.js';
 import { execFileAsync } from '../utils/utils.js';
+import { printText } from '../cli/output.js';
 import { isValidSkillName } from './skill-name.js';
 
 export interface ServerProbeResult {
@@ -1298,7 +1299,7 @@ async function discardRemoteStaging(server: ConfiguredServer, staging: string, r
   try {
     await runtime.exec('ssh', buildSshArgs(server, [remoteNode(server), quoteRemotePath(remoteReceiver(server)), 'remove-staging', quoteRemotePath(staging)]));
   } catch {
-    console.warn(`W_STAGING_LEFTOVER: ${staging} on ${server.name} (cleanup failed)`);
+    printText(`W_STAGING_LEFTOVER: ${staging} on ${server.name} (cleanup failed)`, 'warn');
   }
 }
 

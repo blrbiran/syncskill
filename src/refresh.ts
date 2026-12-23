@@ -4,6 +4,7 @@ import { relative, isAbsolute, join } from 'node:path';
 
 import { getConfiguredServer, loadConfig, getSyncPaths, type ConfiguredServer } from './config/config.js';
 import type { SyncSkillConfig } from './config/types.js';
+import { printText } from './cli/output.js';
 import { isNotFoundError } from './utils/utils.js';
 import { getDiffRows, getStatusRows, reconcileManifest } from './core/conflict.js';
 import {
@@ -262,7 +263,7 @@ export async function autoRefreshManifests(homeDir: string, enabled: boolean, op
     return localState;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.warn(`WARNING: auto refresh failed: ${message}`);
+    printText(`WARNING: auto refresh failed: ${message}`, 'warn');
   }
 }
 

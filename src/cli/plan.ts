@@ -56,8 +56,22 @@ export function serializePlan(plan: Plan): string {
   return JSON.stringify(plan, null, 2);
 }
 
+/** The plan inside a saved `--json --plan` stream (its result event's `summary.data`), or null for a bare plan document. */
+function planFromResultEvent(content: string): Plan | null {
+  for (const line of content.split('\n')) {
+    let event: { type?: unknown; summary?: { data?: unknown } } | null;
+    try {
+      event = JSON.parse(line) as typeof event;
+    } catch {
+      continue;
+    }
+    if (event?.type === 'result' && event.summary?.data) return event.summary.data as Plan;
+  }
+  return null;
+}
+
 export function parsePlan(content: string): Plan {
-  const parsed = JSON.parse(content) as Plan;
+  const parsed = planFromResultEvent(content) ?? JSON.parse(content) as Plan;
   if (parsed.version !== 1) {
     throw new Error(`Unsupported plan version: ${parsed.version}`);
   }

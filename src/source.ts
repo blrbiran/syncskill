@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 
 import { select } from '@inquirer/prompts';
 
+import { canPrompt, printText } from './cli/output.js';
 import type { SyncSkillConfig } from './config/config.js';
 import { getSyncPaths, isAgentPathContained, loadConfig, saveConfig } from './config/config.js';
 import { ensureDefaultLinkTargets } from './core/private-agents.js';
@@ -63,11 +64,11 @@ async function performStashOrBackup(opts: PerformStashOrBackupOptions): Promise<
   const { homeDir, sourceName, sourceType, dirtySkills, sourcePath, checkoutDir, updatedAt, options } = opts;
 
   if (sourceType === 'git' && checkoutDir) {
-    console.log('⚠ Stashing local changes before update...');
+    printText('⚠ Stashing local changes before update...');
     const { stashCommit } = await gitStashAndRecord(checkoutDir, updatedAt);
-    console.log(`  ✓ Stashed changes (${stashCommit.slice(0, 7)})`);
+    printText(`  ✓ Stashed changes (${stashCommit.slice(0, 7)})`);
   } else if (dirtySkills.length > 0) {
-    console.log('⚠ Backing up dirty skills before update...');
+    printText('⚠ Backing up dirty skills before update...');
     const backupResult = await backupDirtySkillsToSidecar({
       homeDir,
       sourceName,
@@ -77,10 +78,10 @@ async function performStashOrBackup(opts: PerformStashOrBackupOptions): Promise<
       }))
     });
     for (const backed of backupResult.backedUp) {
-      console.log(`  ✓ Backed up ${backed.name} to ${backed.backupPath}`);
+      printText(`  ✓ Backed up ${backed.name} to ${backed.backupPath}`);
     }
     if (sourceType === 'http' && backupResult.backedUp.length > 0) {
-      console.log(`  Backup directory: ${getSidecarBackupDir(homeDir, sourceName)}`);
+      printText(`  Backup directory: ${getSidecarBackupDir(homeDir, sourceName)}`);
     }
   }
 }
@@ -626,8 +627,7 @@ type HttpConfirmResult = 'yes' | 'no' | 'all' | 'quit';
  * Returns 'yes', 'no', 'all' (yes to all), or 'quit'.
  */
 async function confirmHttpUpdate(sourceName: string, sourceUrl: string): Promise<HttpConfirmResult> {
-  const isTTY = process.stdin.isTTY && process.stdout.isTTY;
-  if (!isTTY) {
+  if (!canPrompt()) {
     // Non-interactive: default to yes
     return 'yes';
   }
@@ -660,7 +660,6 @@ async function handleRemovedSkills(
 ): Promise<void> {
   const { syncDir, configFile } = getSyncPaths(homeDir);
   const manualSkillsDir = join(syncDir, 'skills');
-  const isTTY = process.stdin.isTTY && process.stdout.isTTY;
 
   // Try to load config, but don't fail if it doesn't exist
   let config: SyncSkillConfig | null = null;
@@ -682,7 +681,7 @@ async function handleRemovedSkills(
     // Default behavior with -y: keep as manual skill
     let keepAsManual = options.yes ?? false;
 
-    if (!options.yes && isTTY) {
+    if (!options.yes && canPrompt()) {
       const answer = await select({
         message: `Skill "${skillName}" was removed from source "${sourceName}". Keep it as a local skill?`,
         choices: [
@@ -707,14 +706,14 @@ async function handleRemovedSkills(
       // Update ownership to manual (remove from source ownership so removeStaleSkills skips it)
       delete ownershipState.owners[skillName];
 
-      console.log(`  ✓ Kept "${skillName}" as local skill`);
+      printText(`  ✓ Kept "${skillName}" as local skill`);
     } else {
       // Will be removed by removeStaleSkills
       // Also remove from links if config exists
       if (config) {
         delete config.links[skillName];
       }
-      console.log(`  ✓ Removed "${skillName}"`);
+      printText(`  ✓ Removed "${skillName}"`);
     }
   }
 
@@ -750,15 +749,15 @@ export async function updateAllSources(
   const results: UpdateResult[] = [];
 
   if (updatableSources.length === 0) {
-    console.log(options.dryRun ? '[dry-run] No updatable sources found.' : 'No updatable sources found.');
+    printText(options.dryRun ? '[dry-run] No updatable sources found.' : 'No updatable sources found.');
     return { states, results };
   }
 
   if (options.dryRun) {
-    console.log('\n[dry-run] Updatable sources:');
+    printText('\n[dry-run] Updatable sources:');
     for (const source of updatableSources) {
       const urlDisplay = source.url ? ` — ${source.url}` : '';
-      console.log(`  ${source.name} (${source.type})${urlDisplay}`);
+      printText(`  ${source.name} (${source.type})${urlDisplay}`);
     }
 
     const dirtySummaries: Array<{ source: SourceEntry; dirtySkills: string[]; hasNonSkillDirty: boolean }> = [];
@@ -798,7 +797,7 @@ export async function updateAllSources(
     }
 
     if (dirtySummaries.length > 0) {
-      console.log('\n[dry-run] Dirty sources:');
+      printText('\n[dry-run] Dirty sources:');
       for (const summary of dirtySummaries) {
         const details: string[] = [];
         if (summary.dirtySkills.length > 0) {
@@ -807,23 +806,23 @@ export async function updateAllSources(
         if (summary.hasNonSkillDirty) {
           details.push('non-skill changes present');
         }
-        console.log(`  ${summary.source.name} (${summary.source.type})${details.length > 0 ? ` — ${details.join('; ')}` : ''}`);
+        printText(`  ${summary.source.name} (${summary.source.type})${details.length > 0 ? ` — ${details.join('; ')}` : ''}`);
       }
     }
 
-    console.log('\n[dry-run] No changes were made.');
-    console.log('[dry-run] Without --force, dirty sources would be skipped.');
-    console.log('[dry-run] With --force, syncskill would back up or stash local changes before updating.');
+    printText('\n[dry-run] No changes were made.');
+    printText('[dry-run] Without --force, dirty sources would be skipped.');
+    printText('[dry-run] With --force, syncskill would back up or stash local changes before updating.');
     return { states, results };
   }
 
   // Show list of sources to be updated
-  console.log('\nUpdatable sources:');
+  printText('\nUpdatable sources:');
   for (const source of updatableSources) {
     const urlDisplay = source.url ? ` — ${source.url}` : '';
-    console.log(`  ${source.name} (${source.type})${urlDisplay}`);
+    printText(`  ${source.name} (${source.type})${urlDisplay}`);
   }
-  console.log('');
+  printText('');
 
   // Track "Yes to all" state for HTTP sources
   let httpYesToAll = false;
@@ -839,7 +838,7 @@ export async function updateAllSources(
         const confirm = await confirmHttpUpdate(source.name, source.url);
 
         if (confirm === 'quit') {
-          console.log('\nUpdate cancelled by user.');
+          printText('\nUpdate cancelled by user.');
           break;
         }
 
@@ -853,7 +852,7 @@ export async function updateAllSources(
             addedSkills: [],
             removedSkills: [],
           });
-          console.log(`Skipped: ${source.name}`);
+          printText(`Skipped: ${source.name}`);
           continue;
         }
 
@@ -890,7 +889,7 @@ export async function updateAllSources(
           addedSkills: [],
           removedSkills: [],
         });
-        console.log('\nUpdate cancelled by user.');
+        printText('\nUpdate cancelled by user.');
         break;
       }
       // Record failure
@@ -919,9 +918,9 @@ function printUpdateSummary(results: UpdateResult[]): void {
   const skipped = results.filter(r => r.status === 'skipped');
   const failed = results.filter(r => r.status === 'failed');
 
-  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('Update Summary');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
+  printText('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  printText('Update Summary');
+  printText('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
 
   for (const result of successful) {
     const changes: string[] = [];
@@ -932,22 +931,22 @@ function printUpdateSummary(results: UpdateResult[]): void {
       changes.push(`-${result.removedSkills.length} removed`);
     }
     const changeStr = changes.length > 0 ? ` (${changes.join(', ')})` : '';
-    console.log(`✓ ${result.sourceName}${changeStr}`);
+    printText(`✓ ${result.sourceName}${changeStr}`);
 
     if (result.addedSkills.length > 0) {
-      console.log(`    + ${result.addedSkills.join(', ')}`);
+      printText(`    + ${result.addedSkills.join(', ')}`);
     }
     if (result.removedSkills.length > 0) {
-      console.log(`    - ${result.removedSkills.join(', ')}`);
+      printText(`    - ${result.removedSkills.join(', ')}`);
     }
   }
 
   for (const result of skipped) {
-    console.log(`⚠ ${result.sourceName}: skipped (${result.reason})`);
+    printText(`⚠ ${result.sourceName}: skipped (${result.reason})`);
   }
 
   for (const result of failed) {
-    console.log(`✗ ${result.sourceName}: failed (${result.reason})`);
+    printText(`✗ ${result.sourceName}: failed (${result.reason})`);
   }
 
   // Summary line
@@ -955,7 +954,7 @@ function printUpdateSummary(results: UpdateResult[]): void {
   if (successful.length > 0) parts.push(`${successful.length} updated`);
   if (skipped.length > 0) parts.push(`${skipped.length} skipped`);
   if (failed.length > 0) parts.push(`${failed.length} failed`);
-  console.log(`\n${parts.join(', ')}`);
+  printText(`\n${parts.join(', ')}`);
 }
 
 export interface RemoveSourceOptions {
@@ -1112,13 +1111,13 @@ async function handleDirtySource(opts: HandleDirtySourceOptions): Promise<DirtyD
   if (options.yes) {
     if (hasSkillDirty) {
       // Skill dirty with -y: skip (safe default)
-      console.log(`⚠ Skipped: ${sourceName} (dirty — ${dirtyResult.dirtySkills.length} skills have local modifications)`);
-      console.log(`  Dirty skills: ${dirtySkillNames}`);
+      printText(`⚠ Skipped: ${sourceName} (dirty — ${dirtyResult.dirtySkills.length} skills have local modifications)`);
+      printText(`  Dirty skills: ${dirtySkillNames}`);
       if (sourceType === 'git' && allSkills.length > dirtyResult.dirtySkills.length) {
-        console.log(`  All skills in source: ${allSkillNames}`);
-        console.log(`  Skipping this source will skip ALL ${allSkills.length} skills, not just the dirty ones.`);
+        printText(`  All skills in source: ${allSkillNames}`);
+        printText(`  Skipping this source will skip ALL ${allSkills.length} skills, not just the dirty ones.`);
       }
-      console.log('  Use --force to bypass dirty protection, or --yes to auto-skip.');
+      printText('  Use --force to bypass dirty protection, or --yes to auto-skip.');
       return 'skip';
     } else if (hasNonSkillDirty) {
       // Non-skill dirty with -y: update (doesn't affect skills)
@@ -1127,34 +1126,33 @@ async function handleDirtySource(opts: HandleDirtySourceOptions): Promise<DirtyD
   }
 
   // Interactive mode
-  const isTTY = process.stdin.isTTY && process.stdout.isTTY;
-  if (!isTTY) {
+  if (!canPrompt()) {
     // Non-interactive: skip with message
     if (hasSkillDirty) {
-      console.log(`⚠ Skipped: ${sourceName} (dirty — ${dirtyResult.dirtySkills.length} skills have local modifications)`);
-      console.log(`  Dirty skills: ${dirtySkillNames}`);
+      printText(`⚠ Skipped: ${sourceName} (dirty — ${dirtyResult.dirtySkills.length} skills have local modifications)`);
+      printText(`  Dirty skills: ${dirtySkillNames}`);
       if (sourceType === 'git' && allSkills.length > dirtyResult.dirtySkills.length) {
-        console.log(`  All skills in source: ${allSkillNames}`);
-        console.log(`  Skipping this source will skip ALL ${allSkills.length} skills, not just the dirty ones.`);
+        printText(`  All skills in source: ${allSkillNames}`);
+        printText(`  Skipping this source will skip ALL ${allSkills.length} skills, not just the dirty ones.`);
       }
     } else {
-      console.log(`⚠ Skipped: ${sourceName} (uncommitted non-skill changes)`);
+      printText(`⚠ Skipped: ${sourceName} (uncommitted non-skill changes)`);
     }
-    console.log('  `--force` only bypasses dirty protection; use `-y` to auto-confirm prompts.');
+    printText('  `--force` only bypasses dirty protection; use `-y` to auto-confirm prompts.');
     return 'skip';
   }
 
   // Interactive prompt
   if (hasSkillDirty) {
-    console.log(`\n⚠ Source "${sourceName}" has local modifications:`);
-    console.log(`  Dirty skills: ${dirtySkillNames}`);
+    printText(`\n⚠ Source "${sourceName}" has local modifications:`);
+    printText(`  Dirty skills: ${dirtySkillNames}`);
     if (sourceType === 'git' && allSkills.length > 0) {
-      console.log(`  All skills in source: ${allSkillNames}`);
+      printText(`  All skills in source: ${allSkillNames}`);
       if (allSkills.length > dirtyResult.dirtySkills.length) {
-        console.log(`  ⚠ Updating or skipping will affect ALL ${allSkills.length} skills, not just the dirty ones.`);
+        printText(`  ⚠ Updating or skipping will affect ALL ${allSkills.length} skills, not just the dirty ones.`);
       }
     }
-    console.log('');
+    printText('');
 
     const choice = await select({
       message: 'Choose action:',
@@ -1182,9 +1180,9 @@ async function handleDirtySource(opts: HandleDirtySourceOptions): Promise<DirtyD
     return choice;
   } else if (hasNonSkillDirty) {
     // Non-skill dirty: different message, default to update
-    console.log(`\n⚠ Source "${sourceName}" has uncommitted changes (not in skills):`);
-    console.log(`  These files are not skills, but \`git reset --hard\` will discard them.`);
-    console.log('');
+    printText(`\n⚠ Source "${sourceName}" has uncommitted changes (not in skills):`);
+    printText(`  These files are not skills, but \`git reset --hard\` will discard them.`);
+    printText('');
 
     const choice = await select({
       message: 'Choose action:',

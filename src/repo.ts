@@ -14,6 +14,7 @@ import {
   saveConfig,
   type SyncSkillConfig
 } from './config/config.js';
+import { canPrompt, printText } from './cli/output.js';
 import { ensureDefaultLinkTargets } from './core/private-agents.js';
 import { installSyncskillSkill } from './install.js';
 
@@ -60,10 +61,7 @@ export async function initializeRepo(homeDir: string, options: InitializeRepoOpt
     if (!alreadyExists) {
       let shouldInstall = options.yes ?? false;
 
-      // Skip interactive prompt if not a TTY (e.g., in tests or CI)
-      const isTTY = process.stdin.isTTY && process.stdout.isTTY;
-
-      if (!options.yes && isTTY) {
+      if (!options.yes && canPrompt()) {
         shouldInstall = await confirm({
           message: 'Would you like to install the syncskill skill?\nThis skill helps AI agents manage skills using syncskill commands.',
           default: true
@@ -73,21 +71,21 @@ export async function initializeRepo(homeDir: string, options: InitializeRepoOpt
       if (shouldInstall) {
         const result = await installSyncskillSkill(homeDir);
         if (!result.alreadyInstalled) {
-          console.log('✓ Installed syncskill skill');
+          printText('✓ Installed syncskill skill');
           if (result.linkedAgents && result.linkedAgents.length > 0) {
-            console.log(`✓ Linked to: ${result.linkedAgents.join(', ')}`);
+            printText(`✓ Linked to: ${result.linkedAgents.join(', ')}`);
           }
         }
       } else {
-        console.log('You can install later with: syncskill install');
+        printText('You can install later with: syncskill install');
       }
     }
   }
 
   const serverCount = Object.keys(config.servers).length;
   if (serverCount >= 3) {
-    console.log(`\nDetected ${serverCount} servers. Auto-refresh may be slow.`);
-    console.log('Use --no-refresh to skip refresh, then run "syncskill refresh" manually as needed.');
+    printText(`\nDetected ${serverCount} servers. Auto-refresh may be slow.`);
+    printText('Use --no-refresh to skip refresh, then run "syncskill refresh" manually as needed.');
   }
 }
 

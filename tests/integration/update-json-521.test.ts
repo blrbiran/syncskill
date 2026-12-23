@@ -1,5 +1,5 @@
 // Tester #521 tails: `update --all --json` gave each source's status but not when it was last updated, and under --json
-// every console.warn/console.error printed while the update ran was swallowed with the human text. The result event now
+// every stderr line printed while the update ran was swallowed with the human text. The result event now
 // carries each source's `updated_at` and those lines as `warnings`.
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
@@ -17,10 +17,11 @@ import { useTempDirs } from '../helpers/temp-dir.js';
 // A warning printed from inside the update, the way a lower layer reports one.
 vi.mock('../../src/source.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/source.js')>();
+  const { printText } = await import('../../src/cli/output.js');
   return {
     ...actual,
     updateAllSources: async (...args: Parameters<typeof actual.updateAllSources>) => {
-      console.warn('WARNING: source team: something worth knowing');
+      printText('WARNING: source team: something worth knowing', 'warn');
       return actual.updateAllSources(...args);
     }
   };
@@ -52,6 +53,7 @@ describe('update --all --json (#521)', () => {
 
     const lines: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     await createProgram(homeDir).parseAsync(['node', 'syncskill', '--json', 'update', '--all', '-y'], { from: 'node' });
 
