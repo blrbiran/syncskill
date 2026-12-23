@@ -103,31 +103,37 @@ describe('install local source derived', () => {
     }
   });
 
-  // #462: in a home without ~/.agents/skills, init does not register `agents`, yet install links it by default.
-  e2eTest('install local source into a home without the shared agents dir leaves doctor clean', async () => {
-    const ctx = await new E2EScenario()
-      .withAgents('claude')
-      .withInit({ skipScan: true, skipSelf: true })
-      .setup();
+  // #462: in a home without ~/.agents/skills, init does not register `agents`. Install links it there only when asked
+  // (c80a3e8, --shared-agents); either way doctor has nothing to report about what install wrote.
+  for (const { flags, targets } of [
+    { flags: [], targets: ['claude'] },
+    { flags: ['--shared-agents'], targets: ['agents', 'claude'] }
+  ]) {
+    e2eTest(`install local source into a home without the shared agents dir leaves doctor clean ${JSON.stringify(flags)}`, async () => {
+      const ctx = await new E2EScenario()
+        .withAgents('claude')
+        .withInit({ skipScan: true, skipSelf: true })
+        .setup();
 
-    try {
-      const sourceRoot = join(ctx.homeDir, 'llmfusion');
-      await mkdir(join(sourceRoot, 'skills', 'llmfusion'), { recursive: true });
-      await writeFile(join(sourceRoot, 'skills', 'llmfusion', 'SKILL.md'), '# llmfusion', 'utf8');
+      try {
+        const sourceRoot = join(ctx.homeDir, 'llmfusion');
+        await mkdir(join(sourceRoot, 'skills', 'llmfusion'), { recursive: true });
+        await writeFile(join(sourceRoot, 'skills', 'llmfusion', 'SKILL.md'), '# llmfusion', 'utf8');
 
-      const installResult = await ctx.run('syncskill', 'install', sourceRoot, '-y');
-      expect(installResult.success).toBe(true);
+        const installResult = await ctx.run('syncskill', 'install', sourceRoot, '-y', ...flags);
+        expect(installResult.success).toBe(true);
 
-      const config = (await ctx.readConfig()) as { agents: Record<string, string> };
-      expect(Object.keys(config.agents)).not.toContain('agents');
-      await ctx.assertLinksConfig('llmfusion', ['agents', 'claude']);
+        const config = (await ctx.readConfig()) as { agents: Record<string, string> };
+        expect(Object.keys(config.agents)).not.toContain('agents');
+        await ctx.assertLinksConfig('llmfusion', targets);
 
-      const doctorResult = await ctx.run('syncskill', 'doctor');
-      expect(doctorResult.success).toBe(true);
-      expect(doctorResult.stdout + doctorResult.stderr).not.toContain('not configured in agents');
-      ctx.assertOutputContains(doctorResult, 'No issues found');
-    } finally {
-      await ctx.cleanup();
-    }
-  });
+        const doctorResult = await ctx.run('syncskill', 'doctor');
+        expect(doctorResult.success).toBe(true);
+        expect(doctorResult.stdout + doctorResult.stderr).not.toContain('not configured in agents');
+        ctx.assertOutputContains(doctorResult, 'No issues found');
+      } finally {
+        await ctx.cleanup();
+      }
+    });
+  }
 });
