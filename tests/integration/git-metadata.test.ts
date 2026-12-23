@@ -148,6 +148,16 @@ describe('Git metadata is not skill content', { timeout: 60_000 }, () => {
     expect((await readdir(join(remote.syncDir, 'skills'))).sort()).toEqual(['other', 's']);
   });
 
+  it('a nested .git alone is enough to set the replaced copy aside', async () => {
+    const { remote, local, far } = await world();
+    await write(local, { 'sub/.git': 'gitdir: elsewhere' });
+    await write(far, { 'SKILL.md': '# edited there\n' });
+    const answer = await pullSkillDirectories({ name: 'alpha', host: 'alpha.test', remote_repo: remote.remoteRoot, remote_agents: {} } as never,
+      [{ skill: 's', targetDir: local }], localRuntime(remote));
+    expect(await readFile(join(answer.kept[0]!.path, 'sub', '.git'), 'utf8')).toBe('gitdir: elsewhere');
+    expect(await readFile(join(local, 'SKILL.md'), 'utf8')).toBe('# edited there\n');
+  });
+
   it('a transfer that fails leaves the old tree live', async () => {
     const { remote, local } = await world();
     await addGit(local);
