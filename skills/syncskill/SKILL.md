@@ -157,7 +157,7 @@ Do not assume every configured agent skills path is a distinct physical director
 
 | Option | Description |
 |--------|-------------|
-| `--json` | Emit machine-readable JSON output when supported; prefer this for agent automation |
+| `--json` | Emit JSONL on stdout for every command, ending in one `result` event; never prompts (`E_NEEDS_INPUT`, exit 4). With `--help`, print the command's JSON description. Prefer this for agent automation |
 | `--no-interactive` | Disable interactive prompts; commands that require TTY input fail fast instead of prompting |
 | `--no-refresh` | Skip automatic manifest refresh |
 | `-y, --yes` | Skip confirmation prompts |

@@ -8,8 +8,8 @@ Use `--plan` with `install` to review what would change. Save the plan for `--ap
 happens in a separate run. Run both commands against the same runtime root.
 
 From a [built source checkout](../README.md#install-from-source), make a fresh store for the bundled skill. The plan is
-one JSON document, not the JSONL event stream described below. Run the next block only if planning succeeds and you
-approve the plan.
+one JSON document; with `--json` it is the `summary.data` of the result event instead, and `--apply` accepts either
+file. Run the next block only if planning succeeds and you approve the plan.
 
 ```bash
 ss() { env -u SYNCSKILL_CONFIG node dist/index.js --no-interactive --sync-dir "${work:?Create a temporary root first}/store" "$@"; }
@@ -45,9 +45,13 @@ Use the same flags with `install <url-or-path>` for external sources. If the pla
 
 ## Reading JSONL output
 
-Commands such as `refresh`, `status`, `push`, `pull`, and `sync` write one JSON object per stdout line. Parse each line independently. Warnings and errors can appear before the single final `result` event. On these commands, the final result reports `ok: true` when the command exits 0. On failure, read the error events or the details in the result's `summary`.
+With `--json`, every command writes one JSON object per stdout line and nothing else, on success, refusal and usage errors. Parse each line independently. Other events can appear before the single final `result` event, which reports `ok: true` when the command exits 0. On failure, read the error events or the details in the result's `summary`.
 
-Capture stderr separately to keep diagnostics available while parsing stdout. Save the command's exit status before running the parser.
+`syncskill --json <command> --help` prints one JSON document describing that command, at any depth and with the two flags in either order. It is not an event, and no `result` follows it. `--version` prints the bare version in both modes.
+
+A command that needs a person, such as `config`, `link edit`, `source remove` without `--force`, or `doctor --fix` without `-y` when something can be fixed, exits 4 with `E_NEEDS_INPUT` under `--json` instead of prompting, even in a terminal.
+
+stderr is not part of the contract. Capture it separately to keep diagnostics available while parsing stdout. Save the command's exit status before running the parser.
 
 ```sh
 syncskill --json status >events.jsonl 2>diagnostics.log
@@ -70,7 +74,7 @@ CLI commands use the following exit codes:
 | `1` | Unclassified error (for example `E_UNEXPECTED`, `E_RESTORE_FAILED`) |
 | `2` | Usage error: bad arguments, or a named skill, source, profile, agent or remote that does not exist |
 | `3` | Config error: corrupt config or manifest history, a path outside the sync dir, no servers configured, or `doctor` found an error |
-| `4` | Needs input that `--no-interactive` cannot give |
+| `4` | Needs input that `--no-interactive` or `--json` cannot give |
 | `5` | Network or SSH error, timeout |
 | `6` | Dirty source or safety protection skipped the operation |
 | `7` | Unresolved conflict, or the target is already occupied |

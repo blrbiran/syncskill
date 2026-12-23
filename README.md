@@ -8,7 +8,7 @@ Use Syncskill if you maintain skills across multiple agent directories, such as 
 
 ## For agents and automation
 
-Start with the [Automation guide](docs/automation.md): use `--no-interactive`, parse JSONL on supported commands, and
+Start with the [Automation guide](docs/automation.md): use `--no-interactive`, parse the JSONL that `--json` writes, and
 check the exit code as well as the final result. Review `--plan install` output before applying the saved plan with
 `--apply`. The [isolated plan → snapshot example](docs/automation.md#plan-and-apply) verifies the copied bundled skill
 and its lock file under a temporary root, without linking into your usual agent directories or connecting over SSH.

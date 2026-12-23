@@ -117,7 +117,7 @@ Link command options:
 | `--dry-run` | `link set`, `link add`, `link remove`, `link clear`, `link build`, `unlink` | Preview what would change |
 | `-v, --verbose` | `link list` | Show text status instead of symbols |
 | `--no-interactive` | global | Disable prompts for automation |
-| `--json` | global | Emit JSON output for script-friendly commands |
+| `--json` | global | Emit JSONL instead of text, on every command |
 
 Note: `link edit` requires an interactive terminal. If you pass `--no-interactive`, use `link set`, `link add`, or `link remove` instead.
 
@@ -568,7 +568,7 @@ The doctor command checks for:
 
 | Option | Description |
 |--------|-------------|
-| `--json` | Output JSONL events instead of human-readable text |
+| `--json` | Output JSONL events instead of human-readable text, on every command; never prompts |
 | `--no-interactive` | Disable interactive prompts and fail if input is required |
 | `--plan` | Print a plan without executing it |
 | `--apply <path>` | Execute a previously generated plan file |

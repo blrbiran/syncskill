@@ -4,6 +4,18 @@
 
 ---
 
+## v2.7.12（2026-12-23 — 分支 `fix/1223-json-output`，基于 `d0ff322`；issue #788/#789/#794）
+
+- **`--json` 下 stdout 只有 JSONL（用户可见）**：过去每个命令各自判断 `--json`，`doctor --fix`、`link set/add/remove/clear`、`unlink`、`init`、`remote rm`、`config set --show-paths`、dashboard 等打印人类文本或什么都不打印。现在人类文本统一经 `Output.text`，JSON 模式下不写 stdout；每个结束的命令恰有一个 `result` 事件（事件 schema 不变）。文本模式输出不变。
+- **`--json <命令> --help` 在任意层级、两种 flag 顺序下都是自省 JSON（用户可见）**，单行输出；`SYNCSKILL_JSON=1` 同样生效。
+- **`config set` 缺参数为 `E_USAGE`、exit 2（两种模式，用户可见）**；过去是 `E_UNEXPECTED`、exit 1。
+- **`doctor --json` 配置加载失败与 `status` 同码**（`E_UNEXPECTED` / `E_CONFIG_CORRUPT`）；`--fix` 的 `summary.fixed` / `skipped` 为处理过的路径，`dry_run` 标明是否预览。
+- **`--json` 从不弹提示（用户可见）**：需要人选择的命令以 `E_NEEDS_INPUT`（exit 4）拒绝，附着终端时也一样；过去非 TTY 的 `--json link` 打印帮助并 exit 0，`--json source remove <name>` 会把提示画到 stdout。
+- **`--json --plan install` 的计划在 `result.summary.data`**；`--apply` 接受该 JSONL 文件，也接受原来的单文档计划。
+- 判据：`tests/integration/json-output-walk.test.ts`（遍历全部已注册命令）、`tests/unit/cli-output.test.ts`（`src/` 中除 `Output` 外没有 console 写入）。
+
+---
+
 ## v2.7.11（2026-12-23 — Orca 会话，分支 `fix/git-metadata-boundary`；设计 `2026-12-23-git-metadata-invisible-design.md`）
 
 - **`.git` 不是 skill 内容（Orca #758/#629，用户可见）**：已安装副本或远端副本里的 `.git`（任意大小写、任意层级）在哈希、比较、复制、传输中一律忽略。过去这样的副本会被标成 `local-unverifiable` / `remote-unverifiable`，整台服务器的链接发布也因此暂停；现在内容相同就是 `in-sync`，内容不同就照常 push/pull/冲突。去掉了 `managed-git-metadata`、`remote-links-deferred` 两个警告、`remote_links_deferred` 与 `local_finding` 字段。
