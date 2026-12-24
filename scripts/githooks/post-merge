@@ -1,0 +1,15 @@
+#!/bin/sh
+# The installed `syncskill` is a link to this checkout's dist/, so a merge into main is live only once dist/ is rebuilt
+# (tester #804: a fix sat in main while the installed CLI still ran the build before it).
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+[ "$(git symbolic-ref --quiet --short HEAD)" = main ] || exit 0
+[ "$(git rev-parse --absolute-git-dir)" = "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" ] || exit 0
+built=$(sed -n 's/^ *"commit": "\([0-9a-f]*\)",*$/\1/p' dist/build-info.json 2>/dev/null)
+if [ -n "$built" ] && ! grep -q '"dirty": true' dist/build-info.json &&
+  git diff --quiet "$built" HEAD -- src skills scripts/write-build-info.mjs package.json package-lock.json tsconfig.json tsconfig.build.json 2>/dev/null; then exit 0; fi
+# Compile first without writing: `npm run build` clears dist/, and a source that does not compile must leave it working.
+if ! ./node_modules/.bin/tsc -p tsconfig.build.json --noEmit; then
+  echo "post-merge: main does not compile; the installed CLI still runs the previous build" >&2
+  exit 1
+fi
+npm run --silent build || { echo "post-merge: the build failed and the installed CLI may be broken; run: npm run build" >&2; exit 1; }

@@ -12,6 +12,7 @@
     "skills"
   ],
   "scripts": {
+    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath scripts/githooks || true",
     "build": "shx rm -rf dist && tsc -p tsconfig.build.json && shx chmod 755 dist/index.js && shx cp -r skills dist/ && shx cp -r src/receiver dist/receiver && node scripts/write-build-info.mjs",
     "dev": "tsx src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",

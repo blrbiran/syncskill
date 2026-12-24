@@ -71,6 +71,8 @@ npm run build && npm link
 syncskills <args>
 ```
 
+A merge into `main` in the main checkout rebuilds `dist/` by itself (`scripts/githooks/post-merge`, enabled by `npm install`).
+
 ## Reporting and wrap-up
 - When reporting, state what changed, what was verified and what comes next.
 - When a milestone is complete, continue with the merge and worktree cleanup by default.
