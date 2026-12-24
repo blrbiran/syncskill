@@ -118,6 +118,20 @@ describe('errors no command handled go through the failure output', () => {
     });
   });
 
+  it('status with nothing to compare says why instead of printing nothing', async () => {
+    const env = await syncDir();
+    await writeFile(join(env.dir, 'config.json'), JSON.stringify({ version: 1, conflict_resolution: 'manual', agents: {}, links: {}, servers: {}, sources: {} }), 'utf8');
+    for (const args of [['status'], ['status', '--remote']]) {
+      const none = run(env, ['--sync-dir', env.dir, ...args]);
+      // mutation: drop the empty-state line -> both streams are empty, red
+      expect(none).toMatchObject({ status: 0, stdout: '', stderr: expect.stringContaining('syncskill remote add') });
+    }
+    await withServer(env.dir);
+    const untracked = run(env, ['--sync-dir', env.dir, 'status']);
+    expect(untracked).toMatchObject({ status: 0, stderr: expect.stringMatching(/lab/) });
+    expect(untracked.stderr).not.toContain('No servers configured');
+  });
+
   it('a corrupt config without --json prints the message and the .bak path, no stack', async () => {
     const env = await syncDir();
     await writeFile(join(env.dir, 'config.json'), '{"version":1,"agents":{', 'utf8');

@@ -3486,6 +3486,11 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       for (const line of formatStatusLines(manifests)) {
         printText(line);
       }
+      // Nothing to compare is an answer too; on stderr, as the other notes, so stdout stays the rows alone.
+      if (manifests.length === 0) {
+        printText(configuredNames.size === 0 ? 'No servers configured. Add one with `syncskill remote add <name>`.'
+          : `Nothing tracked yet for ${[...configuredNames].join(', ')}. Run \`syncskill push\` or \`syncskill pull\`.`, 'error');
+      }
       if (unrefreshed) printText('Stored local state (--no-refresh).', 'error');
       // #620: the same note a dry run prints; on stderr so the tab-separated rows on stdout stay parseable.
       for (const [index, manifest] of manifests.entries()) {
