@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,6 +77,7 @@ describe.skipIf(process.platform === 'win32')('a merge into main rebuilds the in
     expect(existsSync(join(r.root, 'dist'))).toBe(false);
     const linked = join(r.root, '..', 'linked');
     r.git(r.root, 'worktree', 'add', '-q', linked, 'main');
+    symlinkSync(join(r.root, 'node_modules'), join(linked, 'node_modules')); // it could build, so only the guard stops it
     r.git(linked, 'merge', '-q', '--ff-only', 'work');
     expect(existsSync(join(linked, 'dist'))).toBe(false);
   });
