@@ -357,7 +357,11 @@ export function setConfigValue(
 
   cursor[segments.at(-1) as string] = value;
 
-  return validateConfig(next);
+  const edited = validateConfig(next);
+  // The edit is a copy, and saveConfig looks up what was read by object: without this it would save over another command's change.
+  const loaded = loadedConfigText.get(config);
+  if (loaded !== undefined) loadedConfigText.set(edited, loaded);
+  return edited;
 }
 
 export function expandTargetAgents(config: SyncSkillConfig, targets: string[]): string[] {

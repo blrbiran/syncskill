@@ -74,7 +74,8 @@ import {
   resolveAgentPath,
   saveConfig,
   setAgentContainmentBoundary,
-  validateConfig
+  validateConfig,
+  setConfigValue
 } from '../../src/config/config.js';
 import { useTempDirs } from '../helpers/temp-dir.js';
 import { makeConfig } from '../helpers/config.js';
@@ -412,6 +413,21 @@ describe('config persistence', () => {
       fsHarness.failure = { operation: 'write', error };
       fsHarness.failCloseAndCleanup = true;
       await expect(saveConfig(createDefaultConfig(homeDir, {}), homeDir)).rejects.toBe(error);
+    });
+
+    it('refuses for an edit made by setConfigValue too: `config set` saves a copy of what it read (#489)', async () => {
+      const homeDir = await mkdtemp(join(tmpdir(), 'syncskill-config-'));
+      tempDirs.push(homeDir);
+      const { configFile } = getSyncPaths(homeDir);
+      await saveConfig(createDefaultConfig(homeDir, {}), homeDir);
+      const read = await loadConfig(homeDir);
+      await saveConfig(setConfigValue(read, 'links.mine', ['claude']), homeDir);
+
+      const mine = setConfigValue(await loadConfig(homeDir), 'links.mine', ['codex']);
+      await writeFile(configFile, `${JSON.stringify({ ...read, links: { theirs: ['claude'] } }, null, 2)}\n`);
+      const theirs = await readFile(configFile, 'utf8');
+      await expect(saveConfig(mine, homeDir)).rejects.toThrow(/^E_CONFIG_CHANGED/);
+      expect(await readFile(configFile, 'utf8')).toBe(theirs);
     });
 
     // #489 criterion 2: atomic writes keep the file whole but not both writers' changes. Two commands that each load,
