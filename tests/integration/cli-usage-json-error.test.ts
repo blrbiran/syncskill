@@ -40,11 +40,32 @@ describe('CLI usage errors under --json', () => {
     expect(result.status).toBe(2);
   });
 
-  it('preserves the text error without --json', async () => {
-    const result = await run(['status', '--unknown-option']);
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain("unknown option '--unknown-option'");
+  // Tester #804: every way to misuse the command line ends the same way in both output modes, and names its command.
+  it.each([
+    { args: ['bogus'], command: 'syncskill', message: "unknown command 'bogus'" },
+    { args: ['--bogus'], command: 'syncskill', message: "unknown option '--bogus'" },
+    { args: ['status', '--bogus'], command: 'status', message: "unknown option '--bogus'" },
+    { args: ['source', 'remove'], command: 'source remove', message: "missing required argument 'name'" },
+    { args: ['source', 'remove', 'a', '--bogus'], command: 'source remove', message: "unknown option '--bogus'" },
+    { args: ['install', '--name'], command: 'install', message: "option '--name <name>' argument missing" },
+    { args: ['link', 'edit', 'a', 'b'], command: 'link edit', message: 'too many arguments' },
+  ])('exits 2 and names the command for $args', async ({ args, command, message }) => {
+    const text = await run(args);
+    // mutation: drop exitOverride -> commander's exit 1, red
+    expect({ status: text.status, stdout: text.stdout }).toEqual({ status: 2, stdout: '' });
+    expect(text.stderr).toContain(`error: ${message}`);
+    const json = await run(['--json', ...args]);
+    expect({ status: json.status, stderr: json.stderr }).toEqual({ status: 2, stderr: '' });
+    const events = json.stdout.trim().split('\n').map(line => JSON.parse(line));
+    // mutation: one outputError on the program only -> every command reads `syncskill`, red
+    expect(events.at(-1)).toMatchObject({ type: 'result', ok: false, command });
+    expect(events[0].message.startsWith(message)).toBe(true);
+  });
+
+  it('exits 2 for a missing subcommand without --json', async () => {
+    const result = await run(['source']);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('Usage: syncskill source');
   });
 
   it('keeps JSON help as an introspection document and exits 0', async () => {

@@ -1549,6 +1549,20 @@ function packageVersion(): string {
   return (createRequire(import.meta.url)('../package.json') as { version: string }).version;
 }
 
+/** Each command reports its own usage errors, so the result names the command that was misused, at any depth. */
+function reportUsageErrors(command: Command, jsonUsageError: (message: string, command: Command) => boolean): void {
+  command.configureOutput({
+    outputError: (message, write) => {
+      // The root takes no arguments, so one it did not expect is a command that does not exist.
+      const shown = command.parent === null && message.startsWith('error: too many arguments')
+        ? `error: unknown command '${command.args[0]}'\n`
+        : message;
+      if (!jsonUsageError(shown.trimEnd().replace(/^error: /, ''), command)) write(shown);
+    }
+  });
+  for (const child of command.commands) reportUsageErrors(child, jsonUsageError);
+}
+
 export function createProgram(homeDir?: string, exit?: (code: number) => never): Command {
   // Tester #488: a --sync-dir override relocates the whole runtime, so the home boundary (agent directories, registry)
   // has to move with it. The override is only known after flags are parsed, so this is assigned in preAction.
@@ -1720,19 +1734,16 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
       getGlobalOutput().finish(Number(process.exitCode ?? ExitCode.SUCCESS));
     });
 
-  if (exit) {
-    const jsonUsageError = (message: string, command: Command = program): boolean => {
-      if (!hasJsonOutputEnabled(program)) return false;
+  const jsonUsageError = (message: string, command: Command): boolean => {
+    if (!exit || !hasJsonOutputEnabled(program)) return false;
 
-      const output = createOutput({ json: true, noColor: loadEnvConfig().noColor, exit });
-      output.setCommand(getCommandPath(command) || command.name());
-      return output.exit(output.error('E_USAGE', message));
-    };
-    program.configureOutput({
-      outputError: (message, write) => {
-        if (!jsonUsageError(message.trimEnd())) write(message);
-      }
-    });
+    const output = createOutput({ json: true, noColor: loadEnvConfig().noColor, exit });
+    output.setCommand(getCommandPath(command) || command.name());
+    return output.exit(output.error('E_USAGE', message));
+  };
+  if (exit) {
+    // Tester #804: a usage error is exit 2 in both output modes. Set before the commands exist, so each inherits it.
+    program.exitOverride((error) => exit(error.exitCode === 0 ? ExitCode.SUCCESS : ExitCode.USAGE_ERROR));
     program.on('beforeAllHelp', ({ error, command }: { error: boolean; command: Command }) => {
       if (!error) return;
       const name = getCommandPath(command) || command.name();
@@ -4260,6 +4271,7 @@ export function createProgram(homeDir?: string, exit?: (code: number) => never):
     getGlobalOutput().setResultSummary({ ...summary });
   });
 
+  if (exit) reportUsageErrors(program, jsonUsageError);
   return program;
 }
 
